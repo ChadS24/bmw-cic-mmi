@@ -1,0 +1,755 @@
+/* CarPlay screen -> the CIC's DM642 DSP (implements video.h).
+ *
+ * Writes the /cicaa_live ring that cicaalive (the Android Auto plugin's DSP
+ * writer, aa/src/cicaalive) reads, in libcicaa's format
+ * (dsp_ring.h), so cicaalive drives the DSP unchanged:
+ *   - the phone's avcC -> the one-SPS/one-PPS avcC libcicaa builds, in the
+ *     ring header (cfg, cfg_len, cfg_gen++), with the SPS's size in
+ *     width/height; the same avcC again leaves the ring as it is;
+ *   - each Annex B access unit -> one frame record of 4-byte-length-prefixed
+ *     NAL units without SPS/PPS, PTS = CLOCK_MONOTONIC at arrival, idr flag;
+ *   - nothing is written while no reader is attached (reader_pid), and after
+ *     any drop nothing until the next IDR, as libcicaa;
+ *   - want_idr (set by cicaalive when it attaches or resyncs) -> the key frame
+ *     request hook (dsp_hooks.h), from a poller thread every 50 ms, because
+ *     the phone may send no frame at all while its screen is still. A drop
+ *     with a reader attached asks for a key frame too (at most once a second);
+ *     libcicaa does not, it waits for the reader's request. */
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/uio.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "cp_log.h"
+#include "cpl_paths.h"
+#include "dsp_h264.h"
+#include "dsp_hooks.h"
+#include "dsp_ring.h"
+#include "file_writer.h"
+#include "video.h"
+#include "rgb_mailbox.h"
+
+#define TAG "video-dsp"
+
+#ifndef VIDEO_DSP_RING_NAME          /* the host test maps its own */
+#define VIDEO_DSP_RING_NAME DSP_VRING_NAME
+#endif
+#ifndef VIDEO_DSP_LOGS_ON
+#define VIDEO_DSP_LOGS_ON CPL_LOGS_ON
+#endif
+#ifndef VIDEO_DSP_DUMP_ON
+#define VIDEO_DSP_DUMP_ON CPL_DUMP_ON
+#endif
+#ifndef VIDEO_DSP_DUMP_PATH
+#define VIDEO_DSP_DUMP_PATH DUMP_PATH
+#endif
+
+/* cicaalive's want_idr is shared memory with no wake-up, so it is polled
+ * every 50 ms (~25 ms average latency, for one load per poll). */
+#define POLL_MS 50
+#define TIMING_WINDOW_US 5000000u    /* one timing line every 5 s */
+#define ALIVE_CHECK_US 500000u
+#define SELF_IDR_US 1000000u
+/* DM642 vddAssembleDecodeUnit_H264 rejects any single NAL unit above 256 KiB
+ * (0x40000). cicaalive's on-demand 1 MiB ES ring padding handles pictures up
+ * to ~1 MiB cleanly, so track proximity to vdd's 256 KiB single-NAL ceiling. */
+#define DSP_VDD_NAL_WARN 0x38000u   /* 229,376 B (87.5% of vdd's 256 KiB ceiling) */
+#define DSP_VDD_NAL_MAX  0x40000u   /* 262,144 B (hard vdd single-NAL ceiling) */
+/* DM642 limits with dspload's coded-width gate raised to 1280 (0x81f199c4) and
+ * the c64avc decoder (arena sized for 2400 MBs = 1280x480). Pictures wider
+ * than 800 are squeezed by the shim into vdd's 720-wide frame; up to 800 the
+ * left 720 columns are shown. */
+#define DSP_MAX_WIDTH 1280u
+#define DSP_MAX_MBS 2400u
+#define DSP_VISIBLE_WIDTH 720u
+#define DSP_SQUEEZE_WIDTH 800u
+#define PARAM_MAX 256u
+/* Room kept in front of each converted access unit for the RGB route's bootstrap SEI
+ * (rgb_mailbox.h): a 4-byte length + the 45-byte NAL, put before the slice of every IDR. */
+#define SEI_ROOM (4u + CPR_SEI_LEN)
+
+struct video {
+    dsp_vring_hdr *ring;
+    pthread_t poller;
+    int poller_running;
+    volatile int quit;
+
+    pthread_mutex_t lock;          /* configured, self_idr between the two threads */
+    int configured;                /* an avcC is in the ring for this session */
+    int self_idr;                  /* screen thread asks the poller for a key frame */
+    volatile int reader_alive;
+
+    /* Screen stream thread only. */
+    int need_idr;
+    uint8_t sps[PARAM_MAX], pps[PARAM_MAX];
+    size_t nsps, npps;
+    uint8_t *buf;
+    size_t cap;
+    unsigned long frames, written, dropped, malformed, nal_warn, nal_over;
+    unsigned long long bytes;
+    uint32_t max_frame, max_nal;
+    uint32_t logged_drop;
+    unsigned long same_cfg;        /* avcC the phone sent again unchanged: ring left as it was */
+    unsigned long sei_sent;        /* RGB route bootstrap SEIs put in the ring (one per IDR) */
+
+    /* Timing of video_frame over one window (screen thread): microseconds. */
+    struct {
+        uint64_t start_us;
+        unsigned frames, written, dropped;
+        unsigned long long conv_sum, dump_sum, put_sum;
+        unsigned conv_max, dump_max, put_max;
+        uint32_t backlog_max;      /* bytes in the ring not yet read by cicaalive, before a put */
+    } t;
+    volatile unsigned long idr_asks;   /* poller: cicaalive's want_idr served */
+
+    /* Optional Annex B stream capture (when CPL_LOGS_ON and CPL_DUMP_ON exist)
+     * for offline decoder analysis. */
+    struct cp_fw *dump;
+    int dump_ended;                /* limit, no room or a failed write: nothing more goes in */
+    unsigned long dump_bytes;
+};
+
+#define DUMP_PATH CPL_LOGDIR "/carplay.h264"
+#define DUMP_MAX (8ul << 20)           /* per session, about 4 minutes of CarPlay UI */
+#define DUMP_BUF (1u << 20)            /* buffers ~3 s of high-bitrate video while waiting for disk writes */
+#define WRITER_PRIO 10                 /* the writer threads: below the receive threads (11) */
+
+static void dump_stop(struct video *v)
+{
+    cp_fw_close(v->dump);              /* waits for what is buffered: the disk, at the limit only */
+    v->dump = NULL;
+}
+
+/* Hand bytes to the dump's writer thread (file_writer.h) so the screen thread never waits on disk I/O.
+ * At the limit, or without room, the dump ends rather than recording a stream with holes. */
+static void dump_writev(struct video *v, const struct iovec *iov, int k, size_t total)
+{
+    if (!v->dump || v->dump_ended)
+        return;
+    if (v->dump_bytes + total > DUMP_MAX) {
+        LOGI(TAG, "stream dump stopped at %lu bytes (limit)", v->dump_bytes);
+        v->dump_ended = 1;             /* closed by video_close */
+        return;
+    }
+    if (cp_fw_put(v->dump, iov, k)) {
+        struct cp_fw_stats s;
+        cp_fw_get_stats(v->dump, &s, 0);
+        LOGW(TAG, "stream dump stopped at %lu bytes: %s (errno %d, longest write %u ms)", v->dump_bytes,
+             s.err ? "write failed" : "the disk is too slow", s.err, s.write_max_us / 1000);
+        v->dump_ended = 1;
+        return;
+    }
+    v->dump_bytes += total;
+}
+
+static void dump_nal(struct video *v, const uint8_t *nal, size_t n)
+{
+    static const uint8_t start[4] = {0, 0, 0, 1};
+    struct iovec iov[2];
+    iov[0].iov_base = (void *)start;
+    iov[0].iov_len = 4;
+    iov[1].iov_base = (void *)nal;
+    iov[1].iov_len = n;
+    dump_writev(v, iov, 2, 4 + n);
+}
+
+/* buf: 4-byte big-endian length-prefixed NAL units (dsp_au_to_length4), as
+ * Annex B in pieces of 16 NAL units, each whole or not at all. */
+static void dump_length4(struct video *v, const uint8_t *buf, size_t len)
+{
+    static const uint8_t start[4] = {0, 0, 0, 1};
+    struct iovec iov[32];
+    size_t at = 0, total = 0;
+    int k = 0;
+    while (v->dump && !v->dump_ended && at + 4 <= len) {
+        size_t n = (size_t)buf[at] << 24 | (size_t)buf[at + 1] << 16 | (size_t)buf[at + 2] << 8 |
+                   buf[at + 3];
+        if (n > len - at - 4)
+            break;
+        iov[k].iov_base = (void *)start;
+        iov[k++].iov_len = 4;
+        iov[k].iov_base = (void *)(buf + at + 4);
+        iov[k++].iov_len = n;
+        total += 4 + n;
+        at += 4 + n;
+        if (k == 32 || at + 4 > len) {
+            dump_writev(v, iov, k, total);
+            k = 0;
+            total = 0;
+        }
+    }
+    if (k)
+        dump_writev(v, iov, k, total);
+}
+
+/* ---------------- DSP clock block offer ----------------
+ * The ring header's pad[0..2]: pad[1] is the mailbox's physical address, pad[2] is the
+ * stream session whose clock control is on, then pad[0] CPC_OFFER_MAGIC; pad[0] 0 = no offer.
+ * cicaalive maps the page read-only and reads the DSP clock block at +0xa0 (rgb_mailbox.h). Written at
+ * video_open and before every IDR record (its SEI carries the session the DSP then publishes for, also
+ * after rgb_route.c started a new session), withdrawn at video_close. */
+static void clock_offer(dsp_vring_hdr *r)
+{
+    volatile uint32_t *pad = (volatile uint32_t *)r->pad;
+    uint32_t phys = 0, session = 0;
+    if (cpr_clock_offer(&phys, &session)) {
+        if (pad[0] == CPC_OFFER_MAGIC && pad[1] == phys && pad[2] == session)
+            return;
+        pad[1] = phys;
+        pad[2] = session;
+        pad[0] = CPC_OFFER_MAGIC;
+        LOGI(TAG, "DSP clock block offered to cicaalive: mailbox phys 0x%08X, session 0x%08X", (unsigned)phys,
+             (unsigned)session);
+    } else if (pad[0]) {
+        pad[0] = 0;
+        LOGI(TAG, "DSP clock block offer withdrawn (no RGB route, no session or " CPL_CLKBLK_OFF ")");
+    }
+}
+
+/* ---------------- key frame hook (dsp_hooks.h) ---------------- */
+static pthread_mutex_t g_hook_lock = PTHREAD_MUTEX_INITIALIZER;
+static void (*g_hook)(void *user);
+static void *g_hook_user;
+
+void video_dsp_set_key_frame_request(void (*request)(void *user), void *user)
+{
+    pthread_mutex_lock(&g_hook_lock);
+    g_hook = request;
+    g_hook_user = request ? user : NULL;
+    pthread_mutex_unlock(&g_hook_lock);
+}
+
+/* 1 if the hook was there. Called with the lock held, so once
+ * video_dsp_set_key_frame_request(NULL, ...) returns no call is running. */
+static int request_key_frame(void)
+{
+    int done = 0;
+    pthread_mutex_lock(&g_hook_lock);
+    if (g_hook) {
+        g_hook(g_hook_user);
+        done = 1;
+    }
+    pthread_mutex_unlock(&g_hook_lock);
+    return done;
+}
+
+int video_dsp_request_key_frame(void) { return request_key_frame(); }
+
+/* ---------------- poller thread ---------------- */
+static int pid_alive(uint32_t pid)
+{
+    if (!pid)
+        return 0;
+    return kill((pid_t)pid, 0) == 0 || errno == EPERM;
+}
+
+static void *poller_main(void *arg)
+{
+    struct video *v = arg;
+    uint64_t last_alive = 0, last_self = 0;
+    uint32_t last_pid = 0;
+    while (!v->quit) {
+        struct timespec t = {0, POLL_MS * 1000000L};
+        uint64_t now = dsp_now_us();
+        int configured, self;
+        /* cicaalive sets reader_pid before want_idr when it attaches: look at
+         * the pid at once then, or the IDR asked for below can arrive while
+         * reader_alive is still 0 and be dropped (up to ALIVE_CHECK_US). */
+        if (now - last_alive >= ALIVE_CHECK_US || (v->ring->want_idr && !v->reader_alive)) {
+            uint32_t pid = v->ring->reader_pid;
+            int alive = pid_alive(pid);
+            last_alive = now;
+            if (alive != v->reader_alive || (alive && pid != last_pid))
+                LOGI(TAG, alive ? "reader attached (cicaalive pid %u)"
+                                : "no reader (reader_pid %u): frames are dropped",
+                     (unsigned)pid);
+            v->reader_alive = alive;
+            last_pid = pid;
+        }
+        cpr_reader_dropped(((volatile uint32_t *)v->ring->pad)[3]);   /* cicaalive caught up: sent follows at once */
+        pthread_mutex_lock(&v->lock);
+        configured = v->configured;
+        self = v->self_idr;
+        pthread_mutex_unlock(&v->lock);
+        /* Served only once a screen stream is configured: before that the
+         * phone's first frame is an IDR anyway, and the request stays set. */
+        if (configured && v->ring->want_idr) {
+            if (request_key_frame()) {
+                v->ring->want_idr = 0;
+                v->idr_asks++;
+                pthread_mutex_lock(&v->lock);
+                v->self_idr = 0;
+                pthread_mutex_unlock(&v->lock);
+                last_self = now;
+                LOGI(TAG, "key frame requested (cicaalive asked)");
+            }
+        } else if (configured && self && now - last_self >= SELF_IDR_US) {
+            if (request_key_frame()) {
+                last_self = now;
+                LOGD(TAG, "key frame requested (frames dropped, waiting for an IDR)");
+            }
+            pthread_mutex_lock(&v->lock);
+            v->self_idr = 0;
+            pthread_mutex_unlock(&v->lock);
+        }
+        nanosleep(&t, NULL);
+    }
+    return NULL;
+}
+
+/* ---------------- video.h ---------------- */
+struct video *video_open(struct display *display, const char *dump_path)
+{
+    struct video *v = calloc(1, sizeof(*v));
+    (void)display;
+    if (!v)
+        return NULL;
+    pthread_mutex_init(&v->lock, NULL);
+    (void)dump_path;
+    if (access(VIDEO_DSP_LOGS_ON, F_OK) == 0) {
+        if (access(VIDEO_DSP_DUMP_ON, F_OK) == 0) {
+            int fd = open(VIDEO_DSP_DUMP_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            v->dump = fd >= 0 ? cp_fw_open(fd, DUMP_BUF, WRITER_PRIO) : NULL;
+            if (!v->dump) {
+                LOGW(TAG, "stream dump %s: errno %d", VIDEO_DSP_DUMP_PATH, errno);
+                if (fd >= 0)
+                    close(fd);
+            } else {
+                LOGI(TAG, "stream dump to %s (Annex B, up to %lu bytes)", VIDEO_DSP_DUMP_PATH, DUMP_MAX);
+            }
+        } else {
+            LOGI(TAG, "stream dump off (create " CPL_DUMP_ON " to capture " DUMP_PATH ")");
+        }
+    }
+    v->ring = dsp_vring_map(VIDEO_DSP_RING_NAME);
+    if (!v->ring) {
+        LOGE(TAG, "%s could not be mapped (errno %d): the picture is dropped", VIDEO_DSP_RING_NAME,
+             errno);
+        return v;
+    }
+    /* As libcicaa's av_native_start: no config until the phone sends one. */
+    v->ring->width = CPL_WIDTH;
+    v->ring->height = CPL_HEIGHT;
+    v->ring->cfg_len = 0;
+    v->need_idr = 1;
+    v->reader_alive = pid_alive(v->ring->reader_pid);
+    /* RGB route (only when this Connect offered it): a new session id for the DSP, sent in
+     * the SEI before every IDR of this stream. */
+    if (cpr_stream_on() && !cpr_session_begin())
+        LOGE(TAG, "rgb.sei.no_session: RGB route on but no session id: no SEI, no picture");
+    clock_offer(v->ring);
+    if (pthread_create(&v->poller, NULL, poller_main, v) == 0)
+        v->poller_running = 1;
+    else
+        LOGE(TAG, "poller thread not started: key frame requests from cicaalive are not served");
+    LOGI(TAG, "ring %s ready (reader pid %u)", VIDEO_DSP_RING_NAME, (unsigned)v->ring->reader_pid);
+    return v;
+}
+
+static void check_limits(const struct dsp_sps *s, int cabac)
+{
+    unsigned mbs = s->width_mbs * s->height_mbs;
+    LOGI(TAG, "SPS: profile %u (constraints 0x%02x) level %u.%u, %ux%u (%ux%u MB = %u), "
+              "chroma %u, %u/%u bit, refs %u, poc type %u, %s, %s",
+         s->profile_idc, s->constraint_flags, s->level_idc / 10, s->level_idc % 10, s->width,
+         s->height, s->width_mbs, s->height_mbs, mbs, s->chroma_format_idc, s->bit_depth_luma,
+         s->bit_depth_chroma, s->max_num_ref_frames, s->poc_type,
+         s->frame_mbs_only ? "progressive" : "INTERLACED",
+         cabac < 0 ? "entropy ?" : cabac ? "CABAC" : "CAVLC");
+    if (s->width_mbs * 16 > DSP_MAX_WIDTH)
+        LOGW(TAG, "coded width %u > %u: vdd refuses it even with dspload's patch",
+             s->width_mbs * 16, DSP_MAX_WIDTH);
+    if (mbs > DSP_MAX_MBS)
+        LOGW(TAG, "%u macroblocks > %u: more than the DSP decoder's arena is sized for", mbs,
+             DSP_MAX_MBS);
+    if (cpr_stream_on() && (s->width != 1280 || s->height != 480))
+        LOGW(TAG, "RGB route offered 1280x480 but the phone sends %ux%u: the DSP writes it at 0,0 of "
+                  "the 1280x480 displayable; the rest of the buffer is not cleared",
+             s->width, s->height);
+    if (s->width > DSP_SQUEEZE_WIDTH)
+        LOGI(TAG, "width %u > %u: %s", s->width, DSP_SQUEEZE_WIDTH,
+             cpr_stream_on() ? "RGB route: the DSP writes ARGB8888 into the displayable (squeezed into "
+                               "720 columns only for vdd's own pool, which nothing shows)"
+                             : "the DSP squeezes each picture into 720 columns (Wide mode)");
+    else if (s->width > DSP_VISIBLE_WIDTH)
+        LOGI(TAG, "columns past %u are not shown by the DSP's output", DSP_VISIBLE_WIDTH);
+    if (s->profile_idc != 66 && s->profile_idc != 77)
+        LOGW(TAG, "profile %u: not known whether the DM642 decodes it (Android Auto's stream "
+                  "is the only one tried)", s->profile_idc);
+    if (s->chroma_format_idc != 1 || s->bit_depth_luma != 8 || !s->frame_mbs_only)
+        LOGW(TAG, "not 8-bit 4:2:0 progressive: the DM642 is not expected to decode it");
+}
+
+/* Stores sps/pps (raw NAL units) as the ring's avcC. Screen thread. */
+static int store_params(struct video *v, const uint8_t *sps, size_t nsps, const uint8_t *pps,
+                        size_t npps)
+{
+    uint8_t avcc[DSP_VRING_CFGMAX];
+    struct dsp_sps s;
+    size_t n;
+    if (nsps > PARAM_MAX || npps > PARAM_MAX) {
+        LOGE(TAG, "SPS %lu / PPS %lu bytes: too long", (unsigned long)nsps, (unsigned long)npps);
+        return -1;
+    }
+    n = dsp_avcc_build(sps, nsps, pps, npps, avcc, sizeof(avcc));
+    if (!n) {
+        LOGE(TAG, "avcC of SPS %lu + PPS %lu bytes does not fit the ring's %u", (unsigned long)nsps,
+             (unsigned long)npps, DSP_VRING_CFGMAX);
+        return -1;
+    }
+    if (sps != v->sps)
+        memcpy(v->sps, sps, nsps);
+    if (pps != v->pps)
+        memcpy(v->pps, pps, npps);
+    v->nsps = nsps;
+    v->npps = npps;
+    dump_nal(v, sps, nsps);
+    dump_nal(v, pps, npps);
+    /* The phone repeats its codec configuration unchanged before every
+     * requested IDR (SPS PPS SPS PPS IDR after forceKeyFrame). Incrementing
+     * cfg_gen would make cicaalive re-send the DSP stream header and skip
+     * frames until an IDR, so leave the ring as it is when avcC is identical.
+     * The first configuration of a ring session always goes in (video_open
+     * sets cfg_len 0). */
+    if (v->ring->cfg_len == n && memcmp(v->ring->cfg, avcc, n) == 0) {
+        if (v->same_cfg++ % 50 == 0)
+            LOGD(TAG, "avcC unchanged (%lu so far): ring keeps gen %u", v->same_cfg,
+                 (unsigned)v->ring->cfg_gen);
+        return 0;
+    }
+    if (dsp_sps_parse(sps, nsps, &s) == 0) {
+        check_limits(&s, dsp_pps_cabac(pps, npps));
+        v->ring->width = s.width;
+        v->ring->height = s.height;
+    } else {
+        LOGW(TAG, "SPS not parsed: size left at %ux%u", (unsigned)v->ring->width,
+             (unsigned)v->ring->height);
+    }
+    dsp_vring_set_config(v->ring, avcc, (uint32_t)n);
+    v->need_idr = 1;
+    LOGI(TAG, "avcC %lu bytes -> ring (gen %u, %ux%u)", (unsigned long)n,
+         (unsigned)v->ring->cfg_gen, (unsigned)v->ring->width, (unsigned)v->ring->height);
+    return 0;
+}
+
+int video_configure(struct video *v, enum video_codec codec, const uint8_t *config, size_t len)
+{
+    const uint8_t *sps, *pps;
+    size_t nsps, npps;
+    unsigned cs = 0, cp = 0;
+    if (!v || codec != VIDEO_H264)
+        return -1;
+    if (!v->ring)
+        return 0;                    /* dropping everything; the session may go on */
+    if (!config || !len) {
+        LOGI(TAG, "no codec configuration: waiting for in-band SPS/PPS");
+        return 0;
+    }
+    if (dsp_avcc_parse(config, len, &sps, &nsps, &pps, &npps, &cs, &cp)) {
+        LOGE(TAG, "codec configuration (%lu bytes) is not a usable avcC", (unsigned long)len);
+        return -1;
+    }
+    if (cs != 1 || cp != 1)
+        LOGW(TAG, "avcC lists %u SPS and %u PPS: only the first of each goes to the DSP", cs, cp);
+    if (store_params(v, sps, nsps, pps, npps))
+        return -1;
+    pthread_mutex_lock(&v->lock);
+    v->configured = 1;
+    pthread_mutex_unlock(&v->lock);
+    return 0;
+}
+
+static void ask_key_frame(struct video *v)
+{
+    pthread_mutex_lock(&v->lock);
+    v->self_idr = 1;
+    pthread_mutex_unlock(&v->lock);
+}
+
+static unsigned us_since(uint64_t *mark)
+{
+    uint64_t now = dsp_now_us(), d = now - *mark;
+    *mark = now;
+    return (unsigned)d;
+}
+
+static void timing_log(struct video *v, uint64_t now)
+{
+    unsigned n = v->t.frames ? v->t.frames : 1;
+    LOGI(TAG, "timing ring %.1f s: %u frames, %u to the ring, %u dropped | AU->ring format "
+              "%.2f/%.2f ms, dump %.2f/%.2f ms, ring put %.2f/%.2f ms (avg/max) | ring backlog max "
+              "%u KB | cicaalive's IDR requests so far %lu, phone's repeated avcC %lu",
+         (double)(now - v->t.start_us) / 1e6, v->t.frames, v->t.written, v->t.dropped,
+         (double)v->t.conv_sum / n / 1000.0, v->t.conv_max / 1000.0,
+         (double)v->t.dump_sum / n / 1000.0, v->t.dump_max / 1000.0,
+         (double)v->t.put_sum / n / 1000.0, v->t.put_max / 1000.0,
+         (unsigned)(v->t.backlog_max / 1024), v->idr_asks, v->same_cfg);
+    memset(&v->t, 0, sizeof(v->t));
+    v->t.start_us = now;
+}
+
+/* Bytes written to the ring that cicaalive has not read yet. */
+static uint32_t ring_backlog(const dsp_vring_hdr *r)
+{
+    uint32_t w = r->wpos, rd = r->rpos;
+    return w >= rd ? w - rd : r->size - rd + w;
+}
+
+static void timing_tick(struct video *v, uint64_t start_us)
+{
+    if (!v->t.start_us)
+        v->t.start_us = start_us;
+    if (start_us - v->t.start_us >= TIMING_WINDOW_US)
+        timing_log(v, start_us);
+}
+
+static int ensure_buf(struct video *v, size_t need)
+{
+    if (need <= v->cap)
+        return 0;
+    uint8_t *grown = realloc(v->buf, need);
+    if (!grown)
+        return -1;
+    v->buf = grown;
+    v->cap = need;
+    return 0;
+}
+
+static void video_frame_submit(struct video *v, const uint8_t *data, size_t len, int length4)
+{
+    struct dsp_au au;
+    const uint8_t *src = NULL;
+    size_t src_len = 0, rec_len, sei_len;
+    uint8_t sei[SEI_ROOM];
+    uint32_t sei_session = 0, sei_bus = 0;
+    uint64_t start = 0, mark = 0, put_us;
+    unsigned d;
+    /* The timing below only feeds the 5 s timing line: none of it with logging off. */
+    const int timing = CP_LOG_ON(CP_LOG_INFO);
+    if (!v)
+        return;
+    v->frames++;
+    v->bytes += len;
+    if (!v->ring)
+        return;
+    if (timing) {
+        start = mark = dsp_now_us();
+        timing_tick(v, start);
+    }
+    v->t.frames++;
+    if (length4 && dsp_au_inspect_length4(data, len, &au) == 0) {
+        if (au.passthrough) {
+            src = data;
+            src_len = len;
+        } else if (au.out_len > 0) {
+            if (ensure_buf(v, au.out_len) != 0) {
+                v->dropped++;
+                v->t.dropped++;
+                v->need_idr = 1;
+                return;
+            }
+            if (dsp_au_filter_length4(data, len, v->buf, v->cap, &au) != 0) {
+                if (v->malformed++ % 100 == 0)
+                    LOGW(TAG, "access unit of %lu bytes failed length4 filter (%lu so far): dropped",
+                         (unsigned long)len, v->malformed);
+                v->need_idr = 1;
+                return;
+            }
+            src = v->buf;
+            src_len = au.out_len;
+        }
+    } else {
+        if (ensure_buf(v, len + len / 3 + 8) != 0) {
+            v->dropped++;
+            v->t.dropped++;
+            v->need_idr = 1;
+            return;
+        }
+        if (dsp_au_to_length4(data, len, v->buf, v->cap, &au)) {
+            if (v->malformed++ % 100 == 0)
+                LOGW(TAG, "access unit of %lu bytes is neither Annex B nor length-prefixed "
+                          "(%lu so far): dropped", (unsigned long)len, v->malformed);
+            v->need_idr = 1;
+            return;
+        }
+        src = v->buf;
+        src_len = au.out_len;
+    }
+    if (timing) {
+        d = us_since(&mark);
+        v->t.conv_sum += d;
+        if (d > v->t.conv_max)
+            v->t.conv_max = d;
+    }
+    /* In-band parameter sets (CarPlay is not expected to send any): a change
+     * becomes the ring's new avcC, as in libcicaa. */
+    if ((au.sps && (au.sps_len != v->nsps || memcmp(au.sps, v->sps, au.sps_len))) ||
+        (au.pps && (au.pps_len != v->npps || memcmp(au.pps, v->pps, au.pps_len)))) {
+        const uint8_t *sps = au.sps ? au.sps : v->sps, *pps = au.pps ? au.pps : v->pps;
+        size_t nsps = au.sps ? au.sps_len : v->nsps, npps = au.pps ? au.pps_len : v->npps;
+        if (nsps && npps) {
+            LOGI(TAG, "in-band SPS/PPS changed");
+            if (store_params(v, sps, nsps, pps, npps) == 0) {
+                pthread_mutex_lock(&v->lock);
+                v->configured = 1;
+                pthread_mutex_unlock(&v->lock);
+            }
+        } else if (au.sps && au.sps_len <= PARAM_MAX) {
+            memcpy(v->sps, au.sps, au.sps_len);  /* PPS still to come */
+            v->nsps = au.sps_len;
+        } else if (au.pps && au.pps_len <= PARAM_MAX) {
+            memcpy(v->pps, au.pps, au.pps_len);
+            v->npps = au.pps_len;
+        }
+    }
+    if (!au.vcl)
+        return;                      /* SEI/AUD only: nothing to decode */
+    pthread_mutex_lock(&v->lock);
+    if (!v->configured) {
+        pthread_mutex_unlock(&v->lock);
+        v->dropped++;
+        v->t.dropped++;
+        return;
+    }
+    pthread_mutex_unlock(&v->lock);
+    if (v->dump && !v->dump_ended) {
+        if (timing)
+            mark = dsp_now_us();
+        /* every coded picture, also those dropped below; the phone's NAL units only (no SEI) */
+        dump_length4(v, src, src_len);
+        if (timing) {
+            d = us_since(&mark);
+            v->t.dump_sum += d;
+            if (d > v->t.dump_max)
+                v->t.dump_max = d;
+        }
+    }
+    v->ring->frames_in++;
+    if (src_len > v->max_frame)
+        v->max_frame = (uint32_t)src_len;
+    if (au.max_nal > v->max_nal)
+        v->max_nal = au.max_nal;
+    if (au.max_nal >= DSP_VDD_NAL_MAX) {
+        if (v->nal_over++ % 20 == 0)
+            LOGE(TAG, "[video.vdd.nal_limit] single NAL of %u bytes (>= %u, %lu so far): "
+                      "exceeds DM642 vdd's 256 KiB single-NAL ceiling",
+                 (unsigned)au.max_nal, DSP_VDD_NAL_MAX, v->nal_over);
+    } else if (au.max_nal >= DSP_VDD_NAL_WARN) {
+        if (v->nal_warn++ % 50 == 0)
+            LOGW(TAG, "[video.vdd.nal_near] single NAL of %u bytes (>= %u, %lu so far): "
+                      "approaching DM642 vdd's 256 KiB single-NAL ceiling (%u)",
+                 (unsigned)au.max_nal, DSP_VDD_NAL_WARN, v->nal_warn, DSP_VDD_NAL_MAX);
+    }
+    if (v->need_idr && !au.idr) {
+        v->ring->frames_drop++;
+        v->dropped++;
+        v->t.dropped++;
+        if (v->reader_alive)
+            ask_key_frame(v);
+        return;
+    }
+    if (timing) {
+        uint32_t backlog = ring_backlog(v->ring);
+        if (backlog > v->t.backlog_max)
+            v->t.backlog_max = backlog;
+    }
+    /* The RGB route's bootstrap: one SEI NAL before the IDR slice (stream start and every IDR
+     * after), built on the stack and scatter-written right before src in the ring record so
+     * src never needs unaligned SEI headroom ahead of it. */
+    sei_len = 0;
+    if (au.idr) {
+        sei_len = cpr_sei_record(sei, sizeof(sei), &sei_session, &sei_bus);
+        clock_offer(v->ring);           /* before the record whose SEI starts the DSP's publishing */
+    }
+    rec_len = sei_len + src_len;
+    put_us = mark = dsp_now_us();       /* the record's PTS */
+    if (!v->reader_alive ||
+        dsp_vring_put_parts(v->ring, sei_len ? sei : NULL, (uint32_t)sei_len, src, (uint32_t)src_len,
+                            au.idr, mark, cpr_frame_tag(sei_len ? sei_session : 0))) {
+        v->ring->frames_drop++;
+        v->dropped++;
+        v->t.dropped++;
+        v->need_idr = 1;
+        if (v->reader_alive) {
+            ask_key_frame(v);
+            if (v->ring->frames_drop - v->logged_drop >= 30) {
+                v->logged_drop = v->ring->frames_drop;
+                LOGW(TAG, "ring drops=%u (reader slow)", (unsigned)v->ring->frames_drop);
+            }
+        }
+        return;
+    }
+    if (timing) {
+        d = us_since(&mark);
+        v->t.put_sum += d;
+        if (d > v->t.put_max)
+            v->t.put_max = d;
+    }
+    /* RGB route: the host block's sent count (only records in the ring; the drops above do
+     * not count), with this access unit's arrival for the flip thread's latency estimate (a
+     * log line only: with logging off the put time stands in). */
+    cpr_frame_sent(sei_len ? sei_session : 0, timing ? start : put_us);
+    cpr_reader_dropped(((volatile uint32_t *)v->ring->pad)[3]);
+    if (v->need_idr) {
+        /* Clear any stale key-frame request queued while waiting for this IDR
+         * so the poller does not trigger an unnecessary second IDR. */
+        pthread_mutex_lock(&v->lock);
+        v->self_idr = 0;
+        pthread_mutex_unlock(&v->lock);
+    }
+    v->need_idr = 0;
+    if (sei_len) {
+        v->sei_sent++;
+        LOGI(TAG, "SEI #%lu before IDR (frame %lu): session 0x%08X mailbox bus 0x%08X, record %lu bytes",
+             v->sei_sent, v->frames, (unsigned)sei_session, (unsigned)sei_bus, (unsigned long)rec_len);
+    }
+    v->written++;
+    v->t.written++;
+    if (v->written % 900 == 1)
+        LOGD(TAG, "%lu frames in, %lu to the ring, %lu dropped, largest %u bytes (max NAL %u)", v->frames,
+             v->written, v->dropped, (unsigned)v->max_frame, (unsigned)v->max_nal);
+}
+
+void video_frame(struct video *v, const uint8_t *data, size_t len)
+{
+    video_frame_submit(v, data, len, 0);
+}
+
+void video_frame_length4(struct video *v, const uint8_t *data, size_t len)
+{
+    video_frame_submit(v, data, len, 1);
+}
+
+void video_close(struct video *v)
+{
+    if (!v)
+        return;
+    v->quit = 1;
+    if (v->poller_running)
+        pthread_join(v->poller, NULL);
+    if (v->ring) {
+        /* As libcicaa's av_native_stop: the reader sends no stale header. */
+        v->ring->cfg_len = 0;
+        v->ring->cfg_gen++;
+        cpr_clock_disable();            /* the DSP stops publishing; the offer goes */
+        clock_offer(v->ring);
+    }
+    LOGI(TAG, "closed: %lu frames (%llu bytes) in, %lu to the ring, %lu dropped, %lu malformed, "
+              "largest %u (max NAL %u; >=%u: %lu, >=%u: %lu), RGB bootstrap SEIs %lu, RGB sent (last session) %u",
+         v->frames, v->bytes, v->written, v->dropped, v->malformed,
+         (unsigned)v->max_frame, (unsigned)v->max_nal, DSP_VDD_NAL_WARN, v->nal_warn,
+         DSP_VDD_NAL_MAX, v->nal_over, v->sei_sent, (unsigned)cpr_sent(NULL));
+    if (v->dump) {
+        dump_stop(v);
+        LOGI(TAG, "stream dump: %lu bytes in %s", v->dump_bytes, DUMP_PATH);
+    }
+    pthread_mutex_destroy(&v->lock);
+    free(v->buf);
+    free(v);
+}

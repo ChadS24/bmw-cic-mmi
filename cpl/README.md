@@ -1,0 +1,98 @@
+# cpl: CarPlay for the BMW CIC
+
+CPPlugin and libcicplay: wired and wireless Apple CarPlay on the CIC HIGH head unit (QNX 6.3.2, SH4), with its
+installer and the stick's settings. It is installed by its own USB stick and leaves Android Auto (`../aa/`) alone.
+
+## Getting the sources
+
+```
+git clone --recurse-submodules <this repo>      # or, after a plain clone: git submodule update --init --recursive
+```
+
+The build uses mbed TLS from `aa/third_party/mbedtls`, FAAD2, lwIP and Monocypher from `cpl/third_party/` (all git
+submodules), the c64avc decoder from `com/c64avc/` and the RTL8821CU firmware from `com/wireless/realtek/`.
+
+## What you need
+
+- **QNX Momentics 6.3.0 SP3**, its SH4 GNU tools (`ntosh-gcc-3.3.5` ...): `QNX_HOST` / `QNX_TARGET` point at it.
+  Only the GNU tools are run (no qcc, no licence check).
+- **TI C6000 code generation tools 7.4.24** (the last release for the plain C64x): `TI_CGT` points at it.
+- Python 3.9+, and Pillow for `cpl/tools/make_oem_icon.py`.
+- An **MFi identity** (`certificate.p7b`, `identity.pk8`) in a directory of your own, outside the repo: `MFI_DIR`.
+  Without it the stick is built without `MFI/`.
+
+## Building the stick
+
+From the repository's root:
+
+```bash
+python3 cpl/tools/make_oem_icon.py --out /path/to/icons      # once: the CarPlay OEM exit icons
+QNX_HOST=... QNX_TARGET=... TI_CGT=... DSP_BUILD=/path/to/dsp-build \
+MFI_DIR=/path/to/mfi ICONS_DIR=/path/to/icons \
+    python3 cpl/tools/build.py --out /path/to/out
+```
+
+The stick is `out/usb/` (copy its contents to the root of a FAT32 stick); `out/cic_cpl-<version>.zip` is the same
+without the MFi identity, `out/cic_cpl-recovery.zip` is a stick that uninstalls CarPlay, and `out/cic_cpl-fs0.zip`
+is a read-only stick that dumps `/dev/fs0` (also buildable standalone with `cpl/tools/build_fs0_stick.py`). `--no-blob`
+builds without the DSP decoder blobs (the TI tools are then not needed).
+
+## Supported HmiMain builds
+
+| HmiMain build                            | Date       | DSP image |
+| ---------------------------------------- | ---------- | --------- |
+| `CIC_L6_1009 B1009-500-1019C` Build 91   | 2010/05/06 | 2356132   |
+| `CIC_L6_1009 B1009-500-1023AJ` Build 100 | 2010/06/09 | 2356132   |
+| `CIC_L6_1009 B1009-500-1023B` Build 103  | 2010/06/14 | 2362232   |
+| `CIC_L6_1009 B1009-500-1023BJ` Build 106 | 2010/07/01 | 2356132   |
+| `CIC_L6_1009 B1009-500-1023C` Build 107  | 2010/07/01 | 2362340   |
+| `CIC_L6_1103 B1103-500-1048A` Build 43   | 2010/11/26 | 2363004   |
+| `CIC_L6_1103 B1103-500-1049A` Build 44   | 2010/12/03 | 2363004   |
+| `CIC_L6_1107 B1107-501-1121A` Build 11   | 2011/05/20 | 2363004   |
+| `CIC_L6_1107 B1107-501-1123B` Build 14   | 2011/06/06 | 2363004   |
+| `CIC_L6_1107 B1107-501-1123C` Build 15   | 2011/07/12 | 2363004   |
+| `CIC_L6_1107 B1107-501-1123I` Build 23   | 2011/08/31 | 2363004   |
+| `CIC_L6_1107 B1107-501-1123L` Build 32   | 2011/10/21 | 2363004   |
+| `CIC_L6_1107 B1107-501-1123S` Build 46   | 2012/04/05 | 2363004   |
+| `CIC_L6_1203 B1203-490-1135A` Build 68   | 2011/08/31 | 2363004   |
+| `CIC_L6_1203 B1203-490-1143A` Build 72   | 2011/10/21 | 2363004   |
+| `CIC_L6_1203 B1203-490-1215A` Build 105  | 2012/04/05 | 2363004   |
+| `CIC_L5_1107 B1107-501-1121A` Build 12   | 2011/05/20 | 2363004   |
+| `CIC_L5_1203 B1203-490-1207A` Build 77   | 2012/02/09 | 2363004   |
+
+If your HmiMain or DSP image is not listed:
+
+1. Copy the contents of `cic_cpl-fs0.zip` (built by `cpl/tools/build.py` or `cpl/tools/build_fs0_stick.py`) to the root
+   of a FAT32 USB stick and plug it into the running CIC. It is read-only on the CIC and writes `CICVER/fs0.img`
+   (raw copy of `/dev/fs0`), then reboots once when done.
+2. On a PC, extract `HmiMain` and `dvd_dm642.bin` from the dump:
+
+   ```bash
+   python3 cpl/tools/extract_fs0.py CICVER/fs0.img
+   ```
+
+3. Open an issue with `HmiMain`, `dvd_dm642.bin`, `CICVER.TXT`, and your `plugin.log`. Do not share `fs0.img` itself:
+   it contains private vehicle and owner data.
+
+## Wireless
+
+Wireless CarPlay needs a USB Wi-Fi + Bluetooth dongle with the Realtek **RTL8821CU** chip. Tested: TP-Link Archer
+T2UB Nano. Other RTL8821CU Wi-Fi + Bluetooth dongles should work but are untested. Dongles with other Realtek chips
+(RTL8811CU, RTL8812BU, RTL8188 and so on) are not supported.
+
+## Troubleshooting
+
+- **No call or Siri audio (voice connection refused):** Create an empty file named `nosvs.on` inside `CPLSET/` on the USB stick
+  and reinstall.
+
+## Licence
+
+GPL-3.0 (`LICENSE`), except `src/dsp/` (cicaalive and dspload, AAPlugin's code with our changes: PolyForm
+Noncommercial 1.0.0, `src/dsp/LICENSE.md`). The third-party components are in `../NOTICE`.
+
+## References
+
+- [DiPlay](https://github.com/shihabal3amri/DiPlay) (GPL-3.0): CarPlay for BYD Android head units. The AirPlay
+  pairing (`src/airplay/ap_pairing.c`, `ap_crypto.c`), the timing channel (`ap_ntp.c`), the audio streams
+  (`ap_audio.c`), the receiver identity (`ap_identity.c`) and the local MFi authentication (`src/mfi/mfi_local.c`)
+  follow its implementation.
