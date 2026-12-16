@@ -1,4 +1,4 @@
-/* Steering wheel with a scroll wheel (F-series): turn = next / previous, push = play / pause.
+/* Steering wheel with a scroll wheel (F-series): turn = next / previous, push = play / pause by default (buttons.txt).
  *
  * HmiMain's proxies CPxyControlElementsMFL::CRotarySteps and ::CRotaryPress (MOST FBlock 0x15 instance 02, functions
  * C30 and C31). Same shape as the skip keys' proxies: handler in vtable entry 8, its getter 0x50 bytes before it, the
@@ -16,7 +16,7 @@ enum {
     ROLLER_OWNER_MS = 1000,   /* a message reaches several proxy instances: only one is listened to */
     ROLLER_PUSH_MS = 700      /* a longer push is not ours */
 };
-enum { ROLLER_NONE = 0, ROLLER_NEXT = 1, ROLLER_PREVIOUS = 2, ROLLER_PLAY_PAUSE = 3 };
+enum { ROLLER_NONE = 0, ROLLER_NEXT = 1, ROLLER_PREVIOUS = 2, ROLLER_SHORT_PUSH = 3 };
 
 struct RollerOwner { const void* self; unsigned long ms; };
 struct Roller {
@@ -51,7 +51,7 @@ static int roller_push(Roller* r, const void* self, int v, unsigned long now) {
     }
     if (v != 0 || !r->down) return ROLLER_NONE;
     r->down = 0;
-    return now - r->down_ms < (unsigned long)ROLLER_PUSH_MS ? ROLLER_PLAY_PAUSE : ROLLER_NONE;
+    return now - r->down_ms < (unsigned long)ROLLER_PUSH_MS ? ROLLER_SHORT_PUSH : ROLLER_NONE;
 }
 
 enum { ROLLER_GETTER_BYTES = 0x50 };

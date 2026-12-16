@@ -4,6 +4,8 @@
 # SBR/PS/SSR/DRM (the build adds AAC-ELD to a copy of it: ../patches/faad2-2.11.4-aac-eld.patch), lwIP's core,
 # IPv4/IPv6, the API and Ethernet (our port is ../src/lwip_port), Monocypher's
 # library and its Ed25519 option. opus is our trimmed copy (one local change, see NOTICE): all of its .c files.
+# playfair is UxPlay's lib/playfair (FairPlay v3 for screen mirroring, GPL-3.0) with one local change (pf_align.h,
+# see NOTICE).
 faad2 libfaad/bits.c
 faad2 libfaad/cfft.c
 faad2 libfaad/common.c
@@ -61,3 +63,8 @@ lwip src/core/udp.c
 lwip src/netif/ethernet.c
 monocypher src/monocypher.c
 monocypher src/optional/monocypher-ed25519.c
+playfair hand_garble.c
+playfair modified_md5.c
+playfair omg_hax.c
+playfair playfair.c
+playfair sap_hash.c

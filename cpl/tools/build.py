@@ -58,7 +58,7 @@ DSP_BUILD = Path(os.environ.get('DSP_BUILD') or REPO / 'build/dsp')
 # FNV-1a 32 of the data), then blob.bin. dspload (cpl/src/dsp/dspload) checks all of it.
 BLOB_FILE_MAGIC, BLOB_FILE_FORMAT = 0x42504141, 1
 BLOB_HDR_MAGIC, BLOB_HDR_VERSIONS = 0x42435641, (1, 2)   # 'AVCB'; versions dspload accepts
-DSP_IMAGES = ('2356132', '2363004', '2362340', '2362232')
+DSP_IMAGES = ('2356132', '2363004', '2362340', '2362232', '2026684')
 
 
 def rel(p):
@@ -359,6 +359,8 @@ def build_libcicplay(t, b, mbedtls):
         lib_srcs += sorted((SRC / d).glob('*.c'))
     lib_srcs += third_party_sources('monocypher')
     objs += compile_all(t, [f for f in lib_srcs if f not in fast_srcs], b / 'obj/cicplay', lib_flags)
+    # playfair (FairPlay v3, screen mirroring) reads its byte buffers through uint32_t pointers: no strict aliasing.
+    objs += compile_all(t, third_party_sources('playfair'), b / 'obj/playfair', lib_flags + ['-fno-strict-aliasing'])
     objs += compile_all(t, sorted(fast_srcs), b / 'obj/cicplay', fast_flags)
     # Hand-written SH4 ChaCha20 / Poly1305 kernels (leaf functions, PIC), verified
     # against RFC 8439 and carry/alignment vectors in the SH4 ISA interpreter.
