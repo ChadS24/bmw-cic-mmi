@@ -160,9 +160,13 @@ static const IbaXlat kXlatF10[] = {
     {0x08aecdf4UL, 0x08aebf88UL},
     {0x08af0210UL, 0x08aef3a4UL},
     {0x08af0278UL, 0x08aef40cUL},
+    {0x08b9358cUL, 0x08b92720UL}, /* panel skip key: getter, handler (vtable slot 8) */
+    {0x08b935dcUL, 0x08b92770UL},
     {0x08b9d1b0UL, 0x08b9c344UL},
     {0x08b9d308UL, 0x08b9c49cUL},
     {0x08b9d460UL, 0x08b9c5f4UL},
+    {0x08ba0b60UL, 0x08b9fcf4UL}, /* steering-wheel search keys: getter, handler */
+    {0x08ba0bb0UL, 0x08b9fd44UL},
     {0x08d1a2fcUL, 0x08d1933cUL},
     {0x08d1ae64UL, 0x08d19ea4UL},
     {0x08d1b368UL, 0x08d1a3a8UL},

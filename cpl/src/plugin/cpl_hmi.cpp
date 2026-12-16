@@ -135,7 +135,7 @@ enum {
 #endif /* !CPL_HMI_HOST_TEST */
 /* enum airplay_button values (src/airplay/airplay.h), passed through cicplay_input. */
 enum { AP_BUTTON_SELECT = 0, AP_BUTTON_HOME = 1, AP_BUTTON_BACK = 2,
-       AP_BUTTON_NEXT = 6, AP_BUTTON_PREVIOUS = 7,
+       AP_BUTTON_PLAY_PAUSE = 5, AP_BUTTON_NEXT = 6, AP_BUTTON_PREVIOUS = 7,
        AP_BUTTON_CALL_ACCEPT = 8, AP_BUTTON_CALL_END = 9,
        AP_BUTTON_SIRI = 11 /* sent as requestSiri (down / up) */ };
 
@@ -490,6 +490,7 @@ static void visible_event(int vis) {
 #include "iba_marshal.h"
 #include "iba_profiles.h"
 #include "ptt_scan.h"
+#include "mfl_roller.h"
 #include "tui_key_scan.h"
 #include "hsct_resolve.h"
 /* HmiMain build profile (iba_profiles.h). 0 until iba_profile_select() found one;
@@ -969,6 +970,7 @@ static CamBuild kCamBuilds[] = {
     {"B1103-500-1049A (Build 44)", 0x0929c104UL, 0x091a1850UL, 0x08ac8df0UL, 0x4f222fe6UL, 0x88015041UL, 0x08acafa4UL, 0x08ac7f28UL, 0},
     {"B1009-500-1023AJ (Build 100)", 0x08ffc040UL, 0x08f1a264UL, 0x08a06e88UL, 0x4f222fe6UL, 0x88015041UL, 0x08a0903cUL, 0x08a05fc0UL, 1},
     {"B1009-500-1023B (Build 103)", 0x08ffb2b0UL, 0x08f19574UL, 0x08a06308UL, 0x4f222fe6UL, 0x88015041UL, 0x08a084bcUL, 0x08a05440UL, 1},
+    {"B1107-501-1123B (F10 1107)", 0x092defa8UL, 0x091df1d4UL, 0x08aec610UL, 0x4f222fe6UL, 0x88015041UL, 0x08aee7c4UL, 0x08aeb748UL, 0},
     {"B1107-501-1123I (Build 23)", 0x092e0850UL, 0x091e0a78UL, 0x08aecebcUL, 0x4f222fe6UL, 0x88015041UL, 0x08aef070UL, 0x08aebff4UL, 0},
 };
 static const CamBuild* g_cam_b = 0;   /* checked: the guard works */
@@ -2657,6 +2659,72 @@ static int key_hook(int which, void* self, void* msg) {
 static int key_hook_mfl(void* self, void* msg) { return key_hook(0, self, msg); }
 static int key_hook_panel(void* self, void* msg) { return key_hook(1, self, msg); }
 
+/* ---- steering wheel with a scroll wheel -> next / previous, push = play / pause ---- */
+/* mfl_roller.h: the proxies, their values and the checks. F-series wheels have it in place of the search keys. While 0x80
+ * (AUX IN) is the source the cluster says "AUX active. Steer. wheel switch controls inactive!", as with any AUX source,
+ * but the head unit still gets its messages. Down is next, as in a track list.
+ * Sent to the phone only while 0x80 is ours and listed, no Siri or call sound is on, and no skip key is held: on any
+ * other source the wheel is BMW's alone. HmiMain's handler always runs first. No addresses per build: the handler is
+ * the vtable's entry 8 (dlsym), and it and its getter must be the code mfl_roller.h describes, or there is no hook. */
+static const char* const kRollerVtable[2] = {"_ZTVN22CPxyControlElementsMFL12CRotaryStepsE",
+                                             "_ZTVN22CPxyControlElementsMFL12CRotaryPressE"};
+static unsigned long* g_rol_slot[2] = {0, 0};
+static unsigned long g_rol_orig[2] = {0, 0};       /* kept after restore: a call may still be on its way */
+static Roller g_rol;                               /* .bss */
+static int g_rol_logged = 0;
+static int roller_source_ok() {
+    return g_cp_input && g_cp_busy && g_cp_busy() && media_held() && g_ent_seen && !g_ent_gone_ms && g_v.st == V_IDLE &&
+           !g_key_held;
+}
+static int roller_hook(int push, void* self, void* msg) {
+    int op = *((const unsigned char*)msg + 8);             /* before the handler: 12 is a status message */
+    int rc = ((MsgHandler)g_rol_orig[push])(self, msg);    /* CIC first, unchanged */
+    if (op != 12 || rc != 1) return rc;
+    const char* val = (const char*)self + 124;
+    int raw = push ? *(const int*)val : (int)*(const unsigned char*)val;
+    unsigned long now = (unsigned long)mono_ms();
+    int act = push ? roller_push(&g_rol, self, raw, now) : roller_turn(&g_rol, self, (unsigned)raw, now);
+    int ok = roller_source_ok();
+    if (g_logs && g_rol_logged < 400) {
+        char t[128]; unsigned n = put_str(t, 0, push ? "KEY roller push=" : "KEY roller turn="); n = put_int(t, n, raw);
+        n = put_str(t, n, " proxy="); n = put_hex(t, n, (unsigned long)self);
+        n = put_str(t, n, act == ROLLER_NEXT ? " next" : act == ROLLER_PREVIOUS ? " previous"
+                        : act == ROLLER_PLAY_PAUSE ? " play/pause" : " -");
+        n = put_str(t, n, ok ? "" : " (not our source: not sent)"); t[n] = 0; clog(t);
+        ++g_rol_logged;
+    }
+    if (!act || !ok) return rc;
+    int b = act == ROLLER_NEXT ? AP_BUTTON_NEXT : act == ROLLER_PREVIOUS ? AP_BUTTON_PREVIOUS : AP_BUTTON_PLAY_PAUSE;
+    if (g_cp_input(CICPLAY_IN_BUTTON, b, 1) == 0) g_cp_input(CICPLAY_IN_BUTTON, b, 0);
+    return rc;
+}
+static int roller_hook_turn(void* self, void* msg) { return roller_hook(0, self, msg); }
+static int roller_hook_push(void* self, void* msg) { return roller_hook(1, self, msg); }
+static void roller_install(void* self) {
+    for (int k = 0; k < 2; ++k) {
+        if (g_rol_slot[k]) continue;
+        unsigned long* vt = self ? (unsigned long*)dlsym(self, kRollerVtable[k]) : 0;
+        unsigned long* slot = vt ? vt + 8 : 0;             /* vtable symbol + 32 bytes */
+        unsigned long h = slot ? *slot : 0;
+        int ok = h >= 0x08040000UL + ROLLER_GETTER_BYTES && h < 0x0a000000UL && !(h & 1) &&
+                 roller_code_ok((const unsigned short*)h, k);
+        if (ok) {
+            g_rol_orig[k] = h; g_rol_slot[k] = slot;
+            *slot = (unsigned long)(k ? &roller_hook_push : &roller_hook_turn);   /* one aligned store */
+        }
+        clog_val(k ? "roller push hook" : "roller turn hook", ok ? 1 : (int)h);
+    }
+    g_rol_logged = 0;
+}
+static void roller_restore() {
+    for (int k = 0; k < 2; ++k) {
+        if (!g_rol_slot[k]) continue;
+        if (*g_rol_slot[k] == (unsigned long)(k ? &roller_hook_push : &roller_hook_turn)) *g_rol_slot[k] = g_rol_orig[k];
+        g_rol_slot[k] = 0;
+    }
+    g_rol.down = 0;
+}
+
 /* ---- steering-wheel voice key (PTT) -> Siri ---- */
 /* HALLAZGOS.md section 7: proxy CPxyControlElementsMFL::CPTTButton1, handler in the
  * same vtable entry as the skip keys (symbol + 32). Its original must not run while
@@ -3128,6 +3196,7 @@ static const TuiVideoBuild kTuiVideoBuilds[] = {
     {"B1103-500-1049A (Build 44)", 0x091a3f64UL, 34, 0x089c799cUL, 0xff7ab86cUL, 0x089c79acUL, 0x2f962f86UL},
     {"B1009-500-1023AJ (Build 100)", 0x08f1c6b4UL, 26, 0x08917b14UL, 0xff996d3cUL, 0x08917b24UL, 0x2f962f86UL},
     {"B1009-500-1023B (Build 103)", 0x08f1b9c4UL, 26, 0x08917904UL, 0xff99789cUL, 0x08917914UL, 0x2f962f86UL},
+    {"B1107-501-1123B (F10 1107)", 0x091e1928UL, 34, 0x089dc13cUL, 0xff77dce0UL, 0x089dc14cUL, 0x2f962f86UL},
     {"B1107-501-1123I (Build 23)", 0x091e31ccUL, 34, 0x089dc9e8UL, 0xff77cce8UL, 0x089dc9f8UL, 0x2f962f86UL},
 };
 static const TuiVideoBuild* g_tuiv_b = 0;
@@ -3246,6 +3315,10 @@ static GpsRawBuild kGpsRawBuilds[] = {
     {"B1009-500-1023B (Build 103)",
      0x08f4f414UL, 0x08b24fa0UL, 0x2f962f86UL, 0x2fe62fc6UL,
      0x08f4f9ecUL, 0x08b22674UL, 0x2f962f86UL, 0x2fe62fc6UL},
+    /* HmiMain SWFL 008_017_002 (B1107-501-1123B Build 14, F10/F11) */
+    {"B1107-501-1123B (F10 1107)",
+     0x09217434UL, 0x08c13c10UL, 0x2f962f86UL, 0x2fe62fc6UL,
+     0x09217a0cUL, 0x08c112e4UL, 0x2f962f86UL, 0x2fe62fc6UL},
     /* HmiMain B1107-501-1123I Build 23 (M11381A): handlers equal 9283417A's byte for byte */
     {"B1107-501-1123I (Build 23)",
      0x09218cd8UL, 0x08c144bcUL, 0x2f962f86UL, 0x2fe62fc6UL,
@@ -3493,6 +3566,7 @@ static void keys_install() {
         if (ok) { h.slot = slot; *slot = (unsigned long)h.hook; }   /* one aligned store */
         clog_val(k ? "keys panel hook" : "keys mfl hook", ok ? 1 : slot ? (int)*slot : 0);
     }
+    roller_install(self);
     tuiv_install(self);
     gps_install(self);
 }
@@ -3506,6 +3580,7 @@ static void keys_restore() {
     }
     if (g_key_held && g_cp_input) { g_cp_input(CICPLAY_IN_BUTTON, g_key_held - 1, 0); }
     g_key_held = 0;
+    roller_restore();
     ptt_restore();
     tel_restore();
     tui_key_restore();
