@@ -2917,7 +2917,7 @@ static int key_hook_panel(void* self, void* msg) { return key_hook(1, self, msg)
 /* mfl_roller.h: the proxies, their values and the checks. F-series wheels have it in place of the search keys. While 0x80
  * (AUX IN) is the source the cluster says "AUX active. Steer. wheel switch controls inactive!", as with any AUX source,
  * but the head unit still gets its messages. Down is next, as in a track list.
- * Turn (mfl_wheel=skip): one next / previous a flick, while 0x80 is ours and listed, no Siri or call sound is on, and
+ * Turn (mfl_wheel=skip, mfl_wheel_inverted=1 swaps the two): one next / previous a flick, while 0x80 is ours and listed, no Siri or call sound is on, and
  * no skip key is held. Push (mfl_wheel_press): a short push is a tap of its action on the release; a media action
  * (play_pause, play, pause, next, prev) is gated as the turn is, any other as on the other steering-wheel buttons
  * (mfl_btn_take). While that gate is open the wheel is CarPlay's alone: the message is decoded without HmiMain's
@@ -2951,6 +2951,10 @@ static int roller_hook(int push, void* self, void* msg) {
     if (g_rol_q[push].valid) ok = ours && ok;              /* sent only what BMW did not get, and only while still open */
     unsigned long now = (unsigned long)mono_ms();
     int act = push ? roller_push(&g_rol, self, raw, now) : roller_turn(&g_rol, self, (unsigned)raw, now);
+    if (!push && btn_cfg()->mfl_wheel_inverted) {
+        if (act == ROLLER_NEXT) act = ROLLER_PREVIOUS;
+        else if (act == ROLLER_PREVIOUS) act = ROLLER_NEXT;
+    }
     if (g_logs && g_rol_logged < 400) {
         char t[128]; unsigned n = put_str(t, 0, push ? "KEY roller push=" : "KEY roller turn="); n = put_int(t, n, raw);
         n = put_str(t, n, " proxy="); n = put_hex(t, n, (unsigned long)self);
