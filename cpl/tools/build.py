@@ -209,7 +209,10 @@ class Tool:
         self.env['PATH'] = str(self.bin) + os.pathsep + self.env['PATH']
 
     def run(self, tool, args):
-        cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
+        # The toolchain is Cygwin (gcc 3.3.5 et al.); it mis-parses Windows '\' path arguments (a source path
+        # comes back as "no input files"), so hand every argument forward slashes. A no-op off Windows, where
+        # the paths already use '/'. The tool's own exe path stays native for CreateProcess.
+        cmd = [str(self.bin / exe(tool))] + [str(a).replace(os.sep, '/') for a in args]
         for _ in range(10):  # the old cygwin toolchain fails transiently on fork
             r = subprocess.run(cmd, env=self.env, cwd=ROOT, capture_output=True, text=True)
             if r.returncode == 0:
@@ -264,7 +267,8 @@ def libgcc_sfuncs(t, b):
     d.mkdir(parents=True, exist_ok=True)
     out = []
     for m in SFUNC_MEMBERS:
-        r = subprocess.run([str(t.bin / exe('ntosh-ar')), 'p', str(lib), m], env=t.env, capture_output=True)
+        r = subprocess.run([str(t.bin / exe('ntosh-ar')), 'p', str(lib).replace(os.sep, '/'), m],
+                           env=t.env, capture_output=True)
         if r.returncode != 0 or not r.stdout:
             raise SystemExit(f'ntosh-ar p {lib} {m}: {r.stderr.decode()}')
         (d / m).write_bytes(r.stdout)
