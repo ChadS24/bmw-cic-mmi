@@ -364,7 +364,13 @@ def build_libcicplay(t, b, mbedtls):
                  '-I' + rel(ROOT / 'third_party/monocypher/src'), '-I' + rel(ROOT / 'third_party/monocypher/src/optional'),
                  '-I' + rel(faad / 'include'),
                  '-I' + rel(opus / 'include')] + lwip_inc + common
-    fast_flags = ['-O2' if f == '-Os' else f for f in lib_flags] + ['-finline-functions', '-fomit-frame-pointer']
+    fast_flags = ['-O2' if f == '-Os' else f for f in lib_flags]
+    # -finline-functions -fomit-frame-pointer let gcc inline monocypher's helpers (a speed tweak for the
+    # per-packet crypto). On Windows the ancient Cygwin gcc 3.3.5 segfaults (ICE) inlining blake2b_compress,
+    # so drop them there: the dev/verify build on Windows loses only a little speed, and the release stick
+    # (built on the POSIX host) keeps them.
+    if os.name != 'nt':
+        fast_flags += ['-finline-functions', '-fomit-frame-pointer']
     # Audio and video ChaCha20-Poly1305 run on every packet. Stream AEAD goes
     # through ap_chacha_aead.c and the hand-written SH4 assembly kernels below
     # (ap_chacha_sh4.h); monocypher stays for X25519/Ed25519 and keeps
