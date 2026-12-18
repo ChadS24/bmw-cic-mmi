@@ -408,7 +408,9 @@ def build_libcicplay(t, b, mbedtls):
     # is lwIP's, so the library needs nothing of the OS's network stack.
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-shared', '-Wl,-z,defs', '-Wl,-Bsymbolic',
                               '-Wl,-soname,libcicplay.so',
-                              '-o', lib] + objs + ['-lusbdi', '-lm', '-lc'])
+                              # Relative object paths: ~330 absolute ones overflow Windows' 32 KiB command-line
+                              # limit at link time (WinError 206). run() makes them forward-slash; cwd is ROOT.
+                              '-o', lib] + [rel(o) for o in objs] + ['-lusbdi', '-lm', '-lc'])
     t.run('ntosh-strip', ['--strip-unneeded', lib])
     check_no_imported_sfuncs(lib)
     return lib
