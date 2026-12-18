@@ -233,6 +233,19 @@ def stub_lib(t, out, soname, names):
     return out / soname
 
 
+def include_defines(d, macros):
+    """Pass string-valued macros through a forced -include header instead of -D. A '-DNAME="string"' on the
+    command line loses its quotes -- and swallows the input-file argument that follows it, so gcc reports
+    "no input files" -- when the old Cygwin toolchain re-parses a Windows command line. Keeping such defines
+    off argv is what lets the build run on Windows; harmless elsewhere."""
+    d.mkdir(parents=True, exist_ok=True)
+    hdr = d / 'defines.h'
+    text = ''.join(f'#define {k} {v}\n' for k, v in macros.items())
+    if not hdr.is_file() or hdr.read_text() != text:
+        hdr.write_text(text)
+    return ['-include', rel(hdr)]
+
+
 def compile_all(t, srcs, obj, flags, deps=()):
     """deps: headers outside the sources' own trees that every object depends on (a change rebuilds them all)."""
     obj.mkdir(parents=True, exist_ok=True)
@@ -330,8 +343,8 @@ def build_libcicplay(t, b, mbedtls):
                         ['-std=gnu99', '-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-O2',
                          '-finline-functions', '-finline-limit=2000', '-Wall', '-Wno-unused-function',
                          '-DLC_ONLY_DECODER', '-DELD_DEC', '-DDISABLE_SBR', '-DHAVE_INTTYPES_H=1', '-DHAVE_STRING_H=1',
-                         '-DNDEBUG', '-DPACKAGE_VERSION="2.11.4"', '-I' + rel(faad / 'include'),
-                         '-I' + rel(faad / 'libfaad')],
+                         '-DNDEBUG', *include_defines(b / 'obj/faad2', {'PACKAGE_VERSION': '"2.11.4"'}),
+                         '-I' + rel(faad / 'include'), '-I' + rel(faad / 'libfaad')],
                         deps=sorted((faad / 'libfaad').glob('*.h')))
     # libopus (decoder and encoder, mono voice) in fixed point: deterministic and byte-for-byte
     # reproducible against a host build. The float build takes about a fifth fewer instructions, but
@@ -345,7 +358,7 @@ def build_libcicplay(t, b, mbedtls):
     objs += compile_all(t, opus_srcs, b / 'obj/opus',
                         ['-std=gnu99', '-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-O2', '-Wall', '-DOPUS_BUILD',
                          '-DFIXED_POINT', '-DDISABLE_FLOAT_API', '-DVAR_ARRAYS', '-DHAVE_LRINTF',
-                         '-DPACKAGE_VERSION="1.5.2"']
+                         *include_defines(b / 'obj/opus', {'PACKAGE_VERSION': '"1.5.2"'})]
                         + ['-I' + rel(opus / d) for d in ('', 'include', 'celt', 'silk', 'silk/fixed')])
     lib_flags = ['-std=gnu99', '-I' + rel(SRC / 'common'), '-I' + rel(SRC),
                  '-I' + rel(ROOT / 'third_party/monocypher/src'), '-I' + rel(ROOT / 'third_party/monocypher/src/optional'),
