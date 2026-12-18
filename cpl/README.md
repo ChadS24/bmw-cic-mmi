@@ -105,6 +105,39 @@ holds only the button labels and the settings words; every other text is transla
 shown before libcicplay.so is loaded (for example "Corrupt Install") stays English. `plugin.log` is always English and
 records the CIC's language number (`mmi.language=`).
 
+## Android Auto on the same CIC
+
+CarPlay and Android Auto (`../aa/`, installed by its own stick) can be used one after the other without a CIC reboot.
+Only CarPlay does anything for this; Android Auto is used as it is. Each plugin links its own patched DSP image over
+the car's `dvd_dm642.bin` (a link in RAM, `dspload on`), and both hook the same steering-wheel keys.
+
+- **DSP image.** CarPlay's `dspload on` removes Android Auto's link before it links its own image (the DSP is then
+  rebooted, as in the first session of a boot). When Android Auto is installed (`/mnt/hbdebug/aap/dvd_dm642_aa.bin`
+  exists), every CarPlay session removes its own link when it ends (`dspload release`, no DSP reboot), because
+  Android Auto's `dspload on` links only over the stock image. So with both installed, each CarPlay session starts
+  with a DSP reboot; with CarPlay alone the link stays for the whole boot, as before.
+- **Steering-wheel keys.** CarPlay hooks its keys when a session starts and gives them back when it ends; Android
+  Auto hooks the skip keys and the voice key at its first Connect of a boot and keeps them. A CarPlay session that
+  finds Android Auto's hook goes in front of it: what CarPlay does not take goes on to Android Auto's hook (which
+  gives it to the CIC), and at the end of the session the key goes back to Android Auto's hook. For the voice key
+  CarPlay needs the CIC's own handler, which it remembers in `/mnt/hbdebug/cpl/ptt_stock.bin`: CPPlugin.so reads it
+  when it is loaded at boot (before Android Auto's autoconnect can hook the key) and any session that finds it free
+  writes it too.
+- **Video and the stop file.** CarPlay has its own ring `/cpl_live` and stop file `/dev/shmem/cpl.live.stop`; Android
+  Auto's `/cicaa_live` is only looked at. CarPlay does not start its `cicaalive` or relink the DSP while Android Auto's
+  `cicaalive` reads `/cicaa_live`.
+
+Known limitations (Android Auto itself does not check for CarPlay):
+
+- Do not start Android Auto while a CarPlay session runs (e.g. wireless CarPlay and an Android phone plugged in):
+  Android Auto would find CarPlay's DSP link and the video route in use. End the CarPlay session first (Disconnect, or
+  the phone gone).
+- If Android Auto's first Connect of a boot falls inside a CarPlay session, Android Auto has no steering-wheel keys
+  until the next CIC reboot (it tries to hook them only once).
+- The voice key goes to Siri while Android Auto's hook is in the entry only if the CIC's handler is remembered
+  (normally from the boot itself, see above; `plugin.log`: `voice key: HmiMain's handler remembered`). If it is not,
+  the voice key starts BMW voice control during CarPlay in that boot. The skip keys do not need this.
+
 ## Troubleshooting
 
 - **No call or Siri audio (voice connection refused):** Create an empty file named `nosvs.on` inside `CPLSET/` on the USB stick
