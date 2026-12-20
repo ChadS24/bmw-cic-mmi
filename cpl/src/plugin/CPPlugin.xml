@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<!-- IDs must match CPPlugin.cpp. -->
+<!-- IDs must match CPPlugin.cpp; the settings page's (5xx, 6xx) also cpl_hmi.cpp. -->
 <pluginApps>
   <pluginApp applicationType="Multimedia" applicationWeight="0" text="Apple CarPlay">
     <actions>
@@ -29,6 +29,10 @@
       <hmiAction id="404" target="30" />
       <hmiAction id="403" target="410" />
       <raAction id="411" />
+      <raAction id="520" />
+      <raAction id="521" />
+      <raAction id="522" />
+      <hmiAction id="640" target="600" />
     </actions>
     <models>
       <raDataModel id="382" />
@@ -41,6 +45,12 @@
       <raDataModel id="440" />
       <raDataModel id="441" />
       <raDataModel id="442" />
+      <raDataModel id="550" />
+      <raDataModel id="551" />
+      <raDataModel id="552" />
+      <raDataModel id="553" />
+      <raBoolModel id="560" value="FALSE" />
+      <raBoolModel id="561" value="FALSE" />
       <raDataModel id="443" />
       <raDataModel id="621" />
       <raDataModel id="622" />
@@ -61,12 +71,24 @@
         <components>
           <button id="21" action="381" text="Connect" model="440" />
           <button id="22" action="387" text="Disconnect" model="441" />
+          <button id="28" action="520" text="Settings" model="442" />
+          <label id="27" text="" model="386">
+            <properties><property id="2" value="false" /></properties>
+          </label>
           <button id="25" action="610" text="Phones" />
           <button id="26" action="389" text="Auto-open" model="442" />
           <button id="28" action="390" text="Dark mode" />
           <button id="24" action="304" text="Logging" model="443" />
           <label id="23" text="" model="382" />
-          <label id="27" text="" model="386" />
+        </components>
+      </hmiState>
+      <hmiState id="600" text="Settings" textModel="550">
+        <components>
+          <checkbox id="602" action="521" model="560" textModel="551" />
+          <checkbox id="603" action="522" model="561" textModel="552" />
+          <label id="604" text="" model="553">
+            <properties><property id="2" value="false" /></properties>
+          </label>
         </components>
       </hmiState>
       <hmiState id="40" text="Phones">
@@ -104,6 +126,7 @@
     <events>
       <actionEvent id="402" action="403" />
       <actionEvent id="406" action="303" />
+      <actionEvent id="650" action="640" />
       <actionEvent id="634" action="632" />
       <actionEvent id="635" action="633" />
       <actionEvent id="407" action="404" />

@@ -99,6 +99,31 @@ The scroll wheel as the iDrive knob: `mfl_wheel=knob`, `mfl_wheel_press=select`,
 
 If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_home` binding stay stock CIC so you cannot be stranded without a CIC Main Menu button.
 
+## Settings on the CIC (Settings button)
+
+The CarPlay page has three buttons, Connect, Disconnect and **Settings**, then a blank line and the status line
+("Waiting" while there is nothing else to say). Settings opens a page with two rows, each with BMW's own checkbox:
+pushing a row switches it on or off, and the page stays open. Back goes to the CarPlay page:
+
+| Row | File in `/mnt/hbdebug/cpl` | Takes effect |
+| --- | --- | --- |
+| Logging | `logs.on` (on) | `plugin.log` at once, the session's logs (`cicplay.log` and the rest) from the next Connect |
+| Auto-open | `autostart.off` (off) | at once |
+
+The tick is how the setting really is: if its file cannot be written or removed, the setting and its tick stay as they
+were and the line under the rows says "Not saved". If auto-open cannot run, its row says why: "Auto-open (crash)",
+"(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
+same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
+`CPLSET/`). A stick installed later also sets these two: `autostart.off` as the stick has it, `logs.on` only when
+the stick has it.
+
+The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
+`PluginApp::updateModel(unsigned, bool)`), `textModel` the text. HmiMain does not move the tick when a row is pushed, it
+only shows the model. The blank line and the "Not saved" line are labels with property 2 (selectable) off, as in BMW's own
+pages, so the knob passes over them. The page's title is its hmiState's `textModel`, so it can be translated, with the English title in
+`text`. The texts and ticks come from libcicplay.so, which the Settings button loads as Connect does; should HmiMain lack
+that `updateModel`, a row that is on has a `*` before its name.
+
 ## Dark mode
 
 **Apple CarPlay > Dark mode** sets when CarPlay is dark. A choice applies at once; only in a session that began with "Never" it applies from the next Connect. It is kept in `/mnt/hbdebug/cpl/dark.txt`, which the installer never touches.
@@ -121,9 +146,10 @@ and Polish letters come out right (should HmiMain lack the functions for that, a
 written without their accents).
 
 The English texts are in `src/cic/cpl_messages.h`, their translations in `src/cic/cpl_i18n.h`. CPPlugin.so (NOR flash)
-holds only the button labels and the settings words; every other text is translated by libcicplay.so, so a status
+holds only the button labels and the idle status "Waiting"; every other text is translated by libcicplay.so, so a status
 shown before libcicplay.so is loaded (for example "Corrupt Install") stays English. `plugin.log` is always English and
-records the CIC's language number (`mmi.language=`).
+records both language numbers and every request, answer and page update.
+
 
 ## Phones
 

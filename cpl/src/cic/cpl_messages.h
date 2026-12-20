@@ -16,8 +16,7 @@
 /* ---- Page buttons (the same English as text= in CPPlugin.xml) ---- */
 #define CPL_MSG_BTN_CONNECT "Connect"
 #define CPL_MSG_BTN_DISCONNECT "Disconnect"
-#define CPL_MSG_BTN_AUTO "Auto-open"
-#define CPL_MSG_BTN_LOGS "Logging"
+#define CPL_MSG_BTN_SETTINGS "Settings"
 
 /* ---- Connect ---- */
 #define CPL_MSG_UNSUPPORTED_VERSION "Unsupported Version" /* no profile */
@@ -34,26 +33,19 @@
 #define CPL_MSG_LIB_LOAD_FAILED "Corrupt Install"
 #define CPL_MSG_LIB_INCOMPATIBLE "Unsupported Install"
 #define CPL_MSG_DSP_LINK_FAILED "Video link failed"
-#define CPL_MSG_LOGS_OFF "Logs OFF"
-#define CPL_MSG_LOGS_ON "Logs ON"
 
-/* ---- Settings line (under the buttons): "Auto:on Log:on" ---- */
-#define CPL_MSG_SET_AUTO "Auto:"
-#define CPL_MSG_SET_LOG " Log:"
-#define CPL_MSG_SET_ON "on"
-#define CPL_MSG_SET_OFF "off"
-#define CPL_MSG_AUTO_WAIT "wait"   /* auto-open starting */
+/* ---- Status line while there is nothing else to say ---- */
+#define CPL_MSG_IDLE "Waiting"
+
+/* ---- Settings page (the Settings button): its rows and the note under them ---- */
+#define CPL_MSG_S_LOGS "Logging"
+#define CPL_MSG_S_AUTO "Auto-open"
+#define CPL_MSG_S_NOT_SAVED "Not saved"
+/* Why auto-open does not run, after its name: "Auto-open (crash)" */
 #define CPL_MSG_AUTO_CRASH "crash" /* crashed during an auto start */
 #define CPL_MSG_AUTO_NO_HMI "noHMI" /* HmiMain not supported */
 #define CPL_MSG_AUTO_NO_USB "noUSB" /* no USB watch */
 #define CPL_MSG_AUTO_PAUSE "pause" /* paused: starts failed */
-/* Not a text: room for the longest settings line, from the texts above. */
-#define CPL_SETTINGS_LINE_MAX                                                  \
-  (sizeof(CPL_MSG_SET_AUTO) + sizeof(CPL_MSG_AUTO_WAIT) +                      \
-   sizeof(CPL_MSG_SET_ON) + sizeof(CPL_MSG_SET_OFF) +                          \
-   sizeof(CPL_MSG_AUTO_CRASH) + sizeof(CPL_MSG_AUTO_NO_HMI) +                  \
-   sizeof(CPL_MSG_AUTO_NO_USB) + sizeof(CPL_MSG_AUTO_PAUSE) +                  \
-   sizeof(CPL_MSG_SET_LOG) + 1)
 
 /* ---- "Phones" pages ---- */
 #define CPL_MSG_PHONE_NONAME "iPhone " /* + the last four digits of its Bluetooth address */

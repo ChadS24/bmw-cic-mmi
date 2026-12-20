@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define CPL_HMI_API_VERSION 2
+#define CPL_HMI_API_VERSION 4
 
 /* What on_phones is told: a page shown, or a button of the "Phones" pages pressed. */
 enum {
@@ -38,6 +38,7 @@ typedef struct cpl_hmi_host {
     unsigned long hmi_pu_fn;     /* IbaCurrentPU address used to capture hmi_pu, or 0 */
     int logs_on;                 /* initial logging state from cpl_create */
     void (*ui)(void *app, unsigned model, const char *text);
+    int (*tick)(void *app, unsigned model, int on);   /* a raBoolModel; 0: this HmiMain has no updateModel for it */
     void (*trigger_event)(void *app, unsigned event_id);
     void (*location_activate)(void *app);
 } cpl_hmi_host;
@@ -47,7 +48,6 @@ typedef struct cpl_hmi_ops {
     int version;
     void (*on_connect)(void *app);
     void (*on_disconnect)(void *app);
-    void (*on_auto)(void *app);
     void (*on_logs)(void *app, int on);
     void (*on_page_open)(void *app);
     void (*on_phones)(void *app, int what); /* CPL_PHONE*_* */

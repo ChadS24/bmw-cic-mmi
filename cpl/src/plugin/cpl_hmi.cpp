@@ -266,8 +266,9 @@ static void ui_send(void* a, unsigned m, const char* v, int remember) {
     if (!a || !g_host.ui) return;
     if (!v) v = "";
     if (m == MODEL_STATUS && remember) status_remember(v);
-    if (m != MODEL_STATUS || g_lang == CPL_LANG_EN) { g_host.ui(a, m, v); return; }
     char line[sizeof g_ui_status], part[200], out[640];
+    if (m == MODEL_STATUS && !*v) { out[cpl_word_put(out, 0, sizeof out, CPL_W_IDLE, g_lang)] = 0; g_host.ui(a, m, out); return; }
+    if (m != MODEL_STATUS || g_lang == CPL_LANG_EN) { g_host.ui(a, m, v); return; }
     copy_str(line, v, sizeof line);
     unsigned n = 0;
     for (const char* p = line; ; ) {
@@ -285,6 +286,7 @@ static void ui_send(void* a, unsigned m, const char* v, int remember) {
     g_host.ui(a, m, out);
 }
 static void ui(void* a, unsigned m, const char* v) { ui_send(a, m, v, 1); }
+static inline int host_tick(void* a, unsigned m, int on) { return a && g_host.tick && g_host.tick(a, m, on); }
 static inline void host_trigger(void* a, unsigned e) { if (a && g_host.trigger_event) g_host.trigger_event(a, e); }
 static inline void location_activate(void* a) { if (a && g_host.location_activate) g_host.location_activate(a); }
 static int spawn(void* (*fn)(void*)) {
@@ -293,7 +295,18 @@ static int spawn(void* (*fn)(void*)) {
     if (rc == 0) pthread_detach(tid);
     return rc;
 }
-static void status_line(void* app);
+/* The newest status line again (page opened, language changed); again if another thread sent a newer one meanwhile. */
+static void status_resend(void* app) {
+    if (!app || !g_ui_mtx_ready) return;
+    char sent[sizeof g_ui_status], now[sizeof g_ui_status];
+    pthread_mutex_lock(g_ui_mtx); copy_str(now, g_ui_status, sizeof now); pthread_mutex_unlock(g_ui_mtx);
+    do {
+        copy_str(sent, now, sizeof sent);
+        ui_send(app, MODEL_STATUS, sent, 0);
+        pthread_mutex_lock(g_ui_mtx); copy_str(now, g_ui_status, sizeof now); pthread_mutex_unlock(g_ui_mtx);
+    } while (!str_eq(now, sent));
+}
+static void set_auto_changed();
 /* ---------------- libcicplay ---------------- */
 typedef int (*fn_int)(void);
 typedef void (*fn_void)(void);
@@ -2937,21 +2950,7 @@ static int do_connect(void* app, int automatic) {
     clog(automatic ? "auto-open: Connect" : "Connect pressed");
     return 1;
 }
-/* The settings line, short because the page cuts it off: "Auto:on Log:on" = auto-open, logging. Every setting is always shown
- * (drive.txt, set from the stick, is intentionally omitted). Refreshed when the page opens, on Connect and after every button press. */
-static void status_line(void* app) {
-    /* AO_*: starting, on, off, crash during an auto start, HmiMain not supported, no USB watch, paused (starts failed) */
-    static const unsigned char kAuto[7] = {CPL_W_WAIT, CPL_W_ON, CPL_W_OFF, CPL_W_CRASH, CPL_W_NO_HMI, CPL_W_NO_USB, CPL_W_PAUSE};
-    int s = g_ao_state;
-    /* in another language the words are longer than CPL_SETTINGS_LINE_MAX allows for: the buffer has room to spare */
-    int l = g_lang;
-    char b[CPL_SETTINGS_LINE_MAX + 64]; unsigned n = cpl_word_put(b, 0, sizeof b, CPL_W_SET_AUTO, l);
-    n = cpl_word_put(b, n, sizeof b, kAuto[s >= 0 && s < 7 ? s : 0], l);
-    n = cpl_word_put(b, n, sizeof b, CPL_W_SET_LOG, l); n = cpl_word_put(b, n, sizeof b, g_logs ? CPL_W_ON : CPL_W_OFF, l);
-    b[n] = 0;
-    ui(app, MODEL_SCREEN, b);
-}
-static volatile int g_ao_off = 0;          /* autostart.off exists (read at arm, kept by the button) */
+static volatile int g_ao_off = 0;          /* autostart.off exists (read at arm, kept by the settings page) */
 static volatile int g_ao_crash = 0;        /* autostart.run was found at arm */
 static volatile int g_ao_lib_failed = 0;   /* libcicplay or (io-usb up) its USB watch did not come up */
 static volatile int g_ao_usb_tries = 0;    /* failed USB watches in a row while io-usb is up */
@@ -4775,7 +4774,7 @@ static void keys_restore() {
  * that request was sent (else CPL_AUTO_DELAY_S), loads libcicplay, then:
  *  - stays off unless the HmiMain profile and the HMI executor checks passed
  *    (iba_profile_select(), iba_capture_pu()): Connect must run on the HMI thread;
- *  - stays off if autostart.off exists (Auto-open button), or if CPPlugin left
+ *  - stays off if autostart.off exists (Auto-open setting), or if CPPlugin left
  *    autostart.run there (a crash during an automatic start: sh_auto_crash());
  *  - waits for io-usb (CPL_IO_USB): at CIC boot io-usb comes up after this thread starts
  *    (~24 s with the early request; ~40 s if the starter could not be asked). If it goes away,
@@ -4791,7 +4790,7 @@ static void keys_restore() {
  *    (message("Player started.")); autostart.run goes CPL_AUTO_OK_MS after the first picture,
  *    CPL_AUTO_ALIVE_MS after the start without one (ao_alive()), or when the session has ended (ao_done()).
  *  - CPL_AUTO_MAX_FAILS automatic starts in a row without a picture pause it until
- *    the Auto-open button is pressed (a phone that fails every time would otherwise
+ *    Auto-open is set to On (a phone that fails every time would otherwise
  *    be retried at each re-enumeration). */
 /* The automatic start's parts that need nothing of the HMI thread, ahead of its Connect there: that job can wait many
  * seconds for HmiMain's executor while the CIC starts, and the phone's side (the dongle's firmware, Bluetooth, Wi-Fi,
@@ -5121,7 +5120,7 @@ static void hmi_ao_loop(volatile int* quit_flag) {
         else waiting = 0;
         if (st == AO_ON && g_ao_lib_failed) st = AO_NOLIB;
         else if (st == AO_ON && !watching) st = AO_WAIT;
-        if (st != g_ao_state) { g_ao_state = st; status_line(g_app); }
+        if (st != g_ao_state) { g_ao_state = st; set_auto_changed(); }
         /* Connect posted but not run: while the CIC starts the job can wait longer than the phone takes to connect, so its
            session is kept while it lives. Given up when there is none, or HmiMain's executor never answers. The marker
            goes as in a session without a picture (ao_alive). */
@@ -5166,7 +5165,6 @@ static void hmi_ao_loop(volatile int* quit_flag) {
 }
 
 static void hmi_on_connect(void* app) {
-    status_line(app);
     do_connect(app, 0);
 }
 static void hmi_on_disconnect(void* app) {
@@ -5174,27 +5172,120 @@ static void hmi_on_disconnect(void* app) {
     if (g_cp_busy && g_cp_busy() && g_cp_input) { g_cp_input(CICPLAY_IN_BYEBYE, 0, 0); clog("Disconnect pressed"); }
     else if (!g_cp_polling) close_retry(app);
 }
-static void hmi_on_auto(void* app) {
+/* Auto-open as the settings page sees it: off also after a crash or while paused. */
+static int ao_is_off() {
     int s = g_ao_state;
-    int is_off = s == AO_WAIT ? file_exists(CPL_AUTO_OFF) || file_exists(CPL_AUTO_MARK)
-                              : s == AO_OFF || s == AO_CRASH || s == AO_PAUSED;
-    if (is_off) {
+    return s == AO_WAIT ? file_exists(CPL_AUTO_OFF) || file_exists(CPL_AUTO_MARK)
+         : s == AO_NOHMI ? g_ao_off || g_ao_crash
+                         : s == AO_OFF || s == AO_CRASH || s == AO_PAUSED;
+}
+/* 1 ok; 0 its files could not be changed: auto-open then stays as it is. */
+static int ao_set(int on) {
+    if (on) {
         if (!g_ao_running) unlink(CPL_AUTO_MARK);
         unlink(CPL_AUTO_RETRY); unlink(CPL_AUTO_OFF);
+        if (file_exists(CPL_AUTO_OFF) || (!g_ao_running && file_exists(CPL_AUTO_MARK))) return 0;
         g_ao_off = 0; g_ao_crash = 0; g_ao_fails = 0; g_ao_usb_tries = 0; g_ao_lib_failed = 0;
+        g_ao_state = AO_WAIT;   /* the auto-open thread tells within a second how it is */
         clog("Auto-open on");
-    } else {
-        touch(CPL_AUTO_OFF, 1); g_ao_off = 1;
-        clog("Auto-open off");
+        return 1;
     }
-    status_line(app);
+    if (!touch(CPL_AUTO_OFF, 1)) return 0;
+    g_ao_off = 1; g_ao_state = AO_OFF;
+    clog("Auto-open off");
+    return 1;
 }
+/* ---------------- Settings button and its page (CPPlugin.xml 520..522, 550..561, 600..604) ---------------- */
+/* Main page: Settings (action 520) opens page 600 with its actionEvent (triggerEvent, as page 410 is): Logging (521)
+ * and Auto-open (522), one press on or off, and a note that is only there when that could not be saved. The rows are
+ * BMW's checkboxes: model is a raBoolModel, the tick, textModel the text. HmiMain does not move the tick on a press, it
+ * only shows the model, so the tick is what this code last sent: how the setting really is. The page's title is its
+ * hmiState's textModel; its text= is the English one. Runs on the HMI thread (CPPlugin.so's onSetting). */
+enum {
+    SET_ACTIONS = 3,
+    SET_M_TITLE = 550, SET_M_LOGS = 551, SET_M_AUTO = 552, SET_M_NOTE = 553,   /* texts */
+    SET_T_LOGS = 560, SET_T_AUTO = 561,                                        /* ticks */
+    SET_EV_PAGE = 650
+};
+static volatile int g_set_auto = 0;      /* auto-open's tick */
+static volatile int g_set_failed = 0;    /* the last change could not be saved */
+static volatile int g_set_shown = 0;     /* the page has been filled in once */
+
+/* A row's tick; b: the start of its text, a '*' if HmiMain cannot be told the tick. */
+static unsigned set_tick(void* app, unsigned model, int on, char* b, unsigned cap) {
+    return host_tick(app, model, on) || !on ? 0 : put_cap(b, 0, cap, "* ");
+}
+/* Why auto-open does not run though it is on, or is off without being set to: after its name. */
+static unsigned set_auto_why(char* b, unsigned n, unsigned cap) {
+    int s = g_ao_state;
+    int w = s == AO_CRASH ? CPL_S_CRASH : s == AO_NOHMI ? CPL_S_NO_HMI : s == AO_NOLIB ? CPL_S_NO_USB : s == AO_PAUSED ? CPL_S_PAUSE : -1;
+    if (w < 0) return n;
+    n = put_cap(b, n, cap, " (");
+    n = cpl_set_put(b, n, cap, w, g_lang);
+    return put_cap(b, n, cap, ")");
+}
+static void set_send(void* app) {
+    char b[200];
+    b[cpl_word_put(b, 0, sizeof b, CPL_W_BTN_SETTINGS, g_lang)] = 0;
+    ui(app, SET_M_TITLE, b);
+    unsigned n = set_tick(app, SET_T_LOGS, g_logs, b, sizeof b);
+    b[cpl_set_put(b, n, sizeof b, CPL_S_LOGS, g_lang)] = 0;
+    ui(app, SET_M_LOGS, b);
+    n = set_tick(app, SET_T_AUTO, g_set_auto, b, sizeof b);
+    n = cpl_set_put(b, n, sizeof b, CPL_S_AUTO, g_lang);
+    b[set_auto_why(b, n, sizeof b)] = 0;
+    ui(app, SET_M_AUTO, b);
+    b[g_set_failed ? cpl_set_put(b, 0, sizeof b, CPL_S_NOT_SAVED, g_lang) : put_cap(b, 0, sizeof b, " ")] = 0;
+    ui(app, SET_M_NOTE, b);
+}
+/* Called after every change, by the HMI thread and the auto-open thread: the one that sees another's change come in
+ * meanwhile sends again, so the page never keeps an older state. */
+static volatile unsigned g_set_gen = 0;
+static void set_show(void* app) {
+    if (!app) return;
+    unsigned gen;
+    ++g_set_gen;
+    do { gen = g_set_gen; set_send(app); } while (gen != g_set_gen);
+}
+/* Auto-open thread: its state changed, perhaps on its own (paused after failed starts). */
+static void set_auto_changed() {
+    if (!g_set_shown) return;
+    g_set_auto = !ao_is_off();
+    set_show(g_app);
+}
+/* The page opens: what the files say now, should something else have changed them (CPPlugin.so does it for logging). */
+static void set_read() {
+    g_logs = file_exists(CPL_LOGS_ON);
+    int off = file_exists(CPL_AUTO_OFF);
+    if (off == g_ao_off) return;
+    g_ao_off = off;
+    if (g_ao_state != AO_CRASH && g_ao_state != AO_PAUSED) g_ao_state = off ? AO_OFF : AO_WAIT;
+}
+/* CPPlugin.so's onSetting: i = action - 520. Returns 1 when CPPlugin.so is to switch logging (its file and flag). */
+static int set_action(void* app, int i) {
+    if (i == 0) {
+        set_read();
+        g_set_auto = !ao_is_off(); g_set_failed = 0; g_set_shown = 1;
+        set_show(app);
+        host_trigger(app, SET_EV_PAGE);
+        return 0;
+    }
+    if (!g_set_shown) return 0;   /* a row of a page CPPlugin's 520 never filled in */
+    if (i == 1) return 1;         /* then hmi_on_logs */
+    g_set_failed = !ao_set(!g_set_auto);
+    if (g_set_failed) clog("settings: auto-open NOT written");
+    g_set_auto = !ao_is_off();
+    set_show(app);
+    return 0;
+}
+/* CPPlugin.so tried to switch logging (set_action returned 1); on: how it is now. */
 static void hmi_on_logs(void* app, int on) {
+    g_set_failed = on == g_logs;
     g_logs = on;
-    status_line(app);
+    set_show(app);
 }
 static void hmi_on_page_open(void* app) {
-    status_line(app);
+    status_resend(app);
 }
 /* ---- "Phones" pages: the list in the order the phones are called (bt_stack.c), and one phone. HMI thread only. ---- */
 static bt_phone g_ph[CPL_PHONE_ROWS];
@@ -5338,7 +5429,6 @@ static const cpl_hmi_ops kHmiOps = {
     CPL_HMI_API_VERSION,
     &hmi_on_connect,
     &hmi_on_disconnect,
-    &hmi_on_auto,
     &hmi_on_logs,
     &hmi_on_page_open,
     &hmi_on_phones,
@@ -5397,18 +5487,16 @@ extern "C" const cpl_hmi_ops* cicplay_hmi_bind(const cpl_hmi_host* host) {
 
 /* Optional exports, found by CPPlugin.so with dlsym (with an older CPPlugin.so they are just not called). */
 
-/* The CIC's mmi.language number. On a change the settings line and the newest status line go out again. */
+/* The CIC's mmi.language number. On a change the settings page and the newest status line go out again. */
 extern "C" void cicplay_hmi_lang(int cic_lang) {
     int lang = cpl_lang_from_cic(cic_lang);
     if (lang == g_lang) return;
     g_lang = lang;
     clog_val("texts: page language (0 en, 1 de, 2 fr, 3 it, 4 es, 5 nl, 6 pt, 7 pl)", lang);
     void* app = g_app;
-    if (!app || !g_ui_mtx_ready) return;
-    status_line(app);
-    char last[sizeof g_ui_status];
-    pthread_mutex_lock(g_ui_mtx); copy_str(last, g_ui_status, sizeof last); pthread_mutex_unlock(g_ui_mtx);
-    if (last[0]) ui_send(app, MODEL_STATUS, last, 0);
+    if (!app) return;
+    if (g_set_shown) set_show(app);
+    status_resend(app);
 }
 
 /* A status text of CPPlugin.so's own (English): shown translated, and remembered as the newest status line. With
@@ -5416,4 +5504,10 @@ extern "C" void cicplay_hmi_lang(int cic_lang) {
 extern "C" void cicplay_hmi_status(void* app, const char* en) {
     if (app) ui(app, MODEL_STATUS, en);
     else status_remember(en);
+}
+
+/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520. Returns 1 when
+ * CPPlugin.so is to switch logging on or off itself (it owns logs.on and its own flag). */
+extern "C" int cicplay_hmi_settings(void* app, int i) {
+    return app && i >= 0 && i < SET_ACTIONS ? set_action(app, i) : 0;
 }
