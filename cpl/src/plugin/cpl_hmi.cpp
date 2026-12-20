@@ -3107,6 +3107,22 @@ static HudQueue g_hud_q;
 static int g_hud_shown = 0, g_hud_why = -1, g_hud_logged = 0;
 static unsigned g_hud_buf = 0; static int g_hud_kind = -1, g_hud_deg = 0;
 static char g_hud_dist[8], g_hud_unit[4];
+static unsigned short g_hud_road[HUD_STREET_MAX]; static int g_hud_road_n = -1;   /* the road on show, -1 none sent */
+/* The cluster's answer to the road's text, for the log: its first bytes (the area's number, then what the cluster says of
+ * the text; BMW's navigation reads from it how many characters did not fit). A message's data is a CHmiBufferStream at
+ * +12: vptr, data, size, room (0x08d64c78 in 1123S). */
+static unsigned long g_hud_stream_vptr = 0;
+static unsigned char g_hud_street_ans[6]; static volatile unsigned g_hud_street_ans_n = 0, g_hud_street_ans_op = 0, g_hud_street_seq = 0;
+static void hud_street_answer(const unsigned char* msg, unsigned op) {
+    const unsigned long* st = (const unsigned long*)(msg + 12);
+    const unsigned char* d = (const unsigned char*)st[1];
+    unsigned size = (unsigned)st[2], room = (unsigned)st[3];
+    if (!g_hud_stream_vptr || st[0] != g_hud_stream_vptr || !d || size < 2 || size > room || size > 4096) return;
+    if (!HUD_STREET || d[0] || d[1] != HUD_STREET) return;
+    unsigned n = size < sizeof g_hud_street_ans ? size : (unsigned)sizeof g_hud_street_ans;
+    for (unsigned i = 0; i < n; ++i) g_hud_street_ans[i] = d[i];
+    g_hud_street_ans_n = n; g_hud_street_ans_op = op; g_hud_street_seq = g_hud_street_seq + 1;
+}
 static unsigned long* g_hud_slot = 0; static unsigned long g_hud_orig = 0;
 static volatile unsigned g_hud_sent = 0, g_hud_good = 0, g_hud_bad = 0;
 static volatile unsigned g_hud_bad_fkt = 0, g_hud_bad_op = 0;
@@ -3115,6 +3131,7 @@ extern "C" int cpl_hud_answer(void* self, unsigned fkt, const unsigned char* msg
     if (ret != g_hud_dispatch_ret || !g_hud_dispatch_ret) msg = 0;
     if (msg && *(const unsigned short*)(msg + 6) == fkt && fkt >= 0x200) {
         unsigned op = msg[8];
+        if (fkt == 0x210) hud_street_answer(msg, op);
         if (op == 0x0d || op == 0x0c) g_hud_good = g_hud_good + 1;
         else { g_hud_bad = g_hud_bad + 1; g_hud_bad_fkt = fkt; g_hud_bad_op = op; }
         return 1;                                  /* known: HmiMain makes no error of it */
@@ -3222,7 +3239,7 @@ static HudAreas g_hud_own, g_hud_frames[2];        /* the frame for the guidance
 static int g_hud_test = 0;                         /* 0 none, 1 to do, 2 on */
 static long g_hud_test_at = 0;
 static long g_hud_first_at = 0;                    /* the first command of this Connect; -1 looked at */
-static void hud_forget() { g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; }
+static void hud_forget() { g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; }
 static int hud_needs_tick() {
     struct cpl_guidance g;
     return g_hud_ok && (g_hud_shown || g_hud_q.n || g_hud_test || (cicplay_guidance(&g) && g.active));
@@ -3288,6 +3305,9 @@ static void* hud_look_thread(void*) {
         if (hud_areas_from(o, i + 1, &g_hud_frames[i]) && i + 1 == frame) own = 1;
     }
     if (found && !own && frame == 2 && g_hud_frames[0].area) { frame = 1; own = 1; }
+    /* The road after the turn has its area in frame 1 only: with it, frame 1 is ours all along, as BMW's own is when coded
+     * to stay there (fGUIDING_TIMING_KM permanent). */
+    if (found && frame == 2 && g_hud_frames[0].area && g_hud_frames[0].street) { frame = 1; own = 1; }
     if (own) g_hud_at = g_hud_frames[frame - 1];
     else { g_hud_ok = 0; clog("cluster arrows: off, the cluster's areas were not found in BMW's navigation"); }
     unsigned char mid[8] = {0}, size[8] = {0};
@@ -3321,7 +3341,8 @@ static void* hud_look_thread(void*) {
         n = put_str(t, 0, own ? "cluster arrows: areas from this cluster:" : "cluster arrows: areas not read:");
         n = put_str(t, n, " frame="); n = put_int(t, n, HUD_AREA); n = put_str(t, n, " arrow="); n = put_int(t, n, HUD_BUF_A);
         n = put_str(t, n, "/"); n = put_int(t, n, HUD_BUF_B); n = put_str(t, n, " distance="); n = put_int(t, n, HUD_DIST);
-        n = put_str(t, n, " unit="); n = put_int(t, n, HUD_UNIT); n = put_str(t, n, " instead of frame="); n = put_int(t, n, g_hud_at.other); n = put_str(t, n, " colour="); n = put_int(t, n, g_hud_at.colour); t[n] = 0; clog(t);
+        n = put_str(t, n, " unit="); n = put_int(t, n, HUD_UNIT); n = put_str(t, n, " road="); n = put_int(t, n, HUD_STREET);
+        n = put_str(t, n, " instead of frame="); n = put_int(t, n, g_hud_at.other); n = put_str(t, n, " colour="); n = put_int(t, n, g_hud_at.colour); t[n] = 0; clog(t);
         n = put_str(t, 0, middle ? "cluster arrows: drawn around " : "cluster arrows: drawn, not read, around "); n = put_int(t, n, g_hud_at.cx);
         n = put_str(t, n, ","); n = put_int(t, n, g_hud_at.cy); n = put_str(t, n, " display="); n = put_int(t, n, (int)hud_word(size));
         n = put_str(t, n, "x"); n = put_int(t, n, (int)hud_word(size + 4)); t[n] = 0; clog(t);
@@ -3384,7 +3405,7 @@ static void hud_tick(long now) {
     if (!g_hud_q.n) {                                      /* the last change is out */
         if (want) {
             hud_log(0);
-            if (!g_hud_shown) { hud_begin(&g_hud_q); g_hud_shown = 1; g_hud_buf = HUD_BUF_B; }
+            if (!g_hud_shown) { hud_begin(&g_hud_q); g_hud_shown = 1; g_hud_buf = HUD_BUF_B; g_hud_road_n = -1; }
             if (kind != g_hud_kind || deg != g_hud_deg) {
                 HudPicture d; hud_draw(&d, kind, deg);
                 g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d); g_hud_kind = kind; g_hud_deg = deg;
@@ -3400,9 +3421,21 @@ static void hud_tick(long now) {
                 static int texts = 0;
                 if (g_logs && texts < 100) { ++texts; char t[80]; unsigned n = put_str(t, 0, "cluster arrows: distance \""); n = put_str(t, n, s); n = put_str(t, n, "\" \""); n = put_str(t, n, u); n = put_str(t, n, "\""); t[n] = 0; clog(t); }
             }
+            if (HUD_STREET) {                              /* the road after the turn, into BMW's ComingStreet area */
+                unsigned short r[HUD_STREET_MAX + 1];
+                int n = hud_street_fit(r, hud_utf16(g.road, r, HUD_STREET_MAX + 1), HUD_STREET_MAX), same = n == g_hud_road_n;
+                for (int i = 0; same && i < n; ++i) same = r[i] == g_hud_road[i];
+                if (!same) {
+                    hud_text16(&g_hud_q, HUD_STREET, r, n);
+                    for (int i = 0; i < n; ++i) g_hud_road[i] = r[i];
+                    g_hud_road_n = n;
+                    static int roads = 0;                  /* its length only: a street name is not logged */
+                    if (g_logs && roads < 100) { ++roads; clog_val("cluster arrows: road after the turn, characters", n); }
+                }
+            }
         } else {
             hud_end(&g_hud_q);
-            g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0;
+            g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1;
             hud_log(1);
         }
     }
@@ -3412,6 +3445,14 @@ static void hud_tick(long now) {
         if (!g_hud_first_at) g_hud_first_at = now ? now : 1;
     }
     if (g_logs && g_hud_first_at > 0 && now - g_hud_first_at >= 5000) { g_hud_first_at = -1; if (spawn(&hud_after_thread) != 0) clog("cluster arrows: state not read"); }
+    static unsigned street_seen = 0, street_said = 0;
+    if (g_logs && g_hud_street_seq != street_seen && street_said < 40) {
+        street_seen = g_hud_street_seq; ++street_said;
+        char t[120]; unsigned n = put_str(t, 0, "cluster arrows: the cluster's answer to the road, op "); n = put_int(t, n, (int)g_hud_street_ans_op);
+        n = put_str(t, n, ":");
+        for (unsigned i = 0; i < g_hud_street_ans_n && i < sizeof g_hud_street_ans; ++i) { n = put_str(t, n, " "); n = put_hex(t, n, g_hud_street_ans[i]); }
+        t[n] = 0; clog(t);
+    }
     static unsigned told = 0, lines = 0; static long told_at = 0;      /* also when the cluster does not answer */
     if (g_logs && !g_hud_q.n && lines < 60 && now - told_at >= 2000 && g_hud_sent + g_hud_good + g_hud_bad != told) {
         told = g_hud_sent + g_hud_good + g_hud_bad; told_at = now; ++lines;
@@ -3446,6 +3487,10 @@ static void hud_install(void* self) {
     if (ok && !g_hud_slot) { g_hud_orig = vt[11]; g_hud_slot = vt + 11; *g_hud_slot = (unsigned long)&cpl_hud_unknown; }
     if (ok && !g_hud_gate_slot) { g_hud_gate_orig = gt[18]; g_hud_gate_slot = gt + 18; *g_hud_gate_slot = (unsigned long)&cpl_hud_gate; }
     if (ok) { g_hud_vptr = (unsigned long)(vt + 2); g_hud_nav_vptr = (unsigned long)(nt + 2); }
+    if (ok && !g_hud_stream_vptr) {
+        unsigned long* bt = (unsigned long*)dlsym(self, "_ZTV16CHmiBufferStream");
+        g_hud_stream_vptr = bt ? (unsigned long)(bt + 2) : 0;
+    }
     g_hud_ok = ok; g_hud_logged = 0; g_hud_first_at = 0;
     clog_val("cluster arrows ready", ok);
     g_hud_test = ok && file_exists(CPL_ARROWTEST_ON);

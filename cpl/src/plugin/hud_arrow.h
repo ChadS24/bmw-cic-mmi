@@ -18,18 +18,23 @@
  * guidance (setRouteGuideState, 0x089ca224: the arrow areas' visibility, then 20E from frame 1 to frame 2) and the first one,
  * which has the next street too, only close to a turn, or always if so coded; it draws each arrow into both. other: the
  * frame that is not used, 0 if there is only one. cx, cy: the picture's middle. */
-struct HudAreas { unsigned char area, dist, unit, a, b, colour; short cx, cy; unsigned char other, half; };
-static HudAreas g_hud_at = {1, 13, 14, 4, 5, 2, 59, 42, 0, 38};
+struct HudAreas { unsigned char area, dist, unit, a, b, colour; short cx, cy; unsigned char other, half, street; };
+static HudAreas g_hud_at = {1, 13, 14, 4, 5, 2, 59, 42, 0, 38, 0};
 #define HUD_AREA g_hud_at.area
 #define HUD_DIST g_hud_at.dist
 #define HUD_UNIT g_hud_at.unit
 #define HUD_BUF_A g_hud_at.a
 #define HUD_BUF_B g_hud_at.b
+#define HUD_STREET g_hud_at.street
 /* BMW's renderer object (CPRgsHUDRenderer in CicHighEceUsaSecond B1107-501-1123B), found by its three vtable pointers. */
 enum { HUDR_BYTES = 3684, HUDR_VPTR = 0x09ad6238, HUDR_VPTR24 = 0x09ad63ec, HUDR_VPTR76 = 0x09ad6418,
        HUDR_KIND = 2948, HUDR_FRAME = 2988, HUDR_DIST = 2996, HUDR_UNIT = 3000, HUDR_ICON1 = 3004, HUDR_ICON2 = 3008,
        HUDR_FRAME2 = 3032, HUDR_DIST2 = 3036, HUDR_UNIT2 = 3040, HUDR_ICON2_1 = 3044, HUDR_ICON2_2 = 3048,
        HUDR_TIMING = 3680 /* 2: coded to stay in frame 1 */ };
+/* The road after the turn: BMW's "ComingStreet" text area, in frame 1 only (setTurnToStreet, 0x089cb836, sends its text
+ * to +2992; TopFrame2 has none). BMW sends it if +2820 is 0 or +2952 is not, else an empty text and "suppressed coming
+ * street due to coding fCOMINGSTREET_KOMBI_HUD inactive". */
+enum { HUDR_STREET = 2992, HUDR_STREET_IF_0 = 2820, HUDR_STREET_IF_SET = 2952 };
 static unsigned hud_word(const unsigned char* p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 static int hud_is_renderer(const unsigned char* o) {
     return hud_word(o) == HUDR_VPTR && hud_word(o + 24) == HUDR_VPTR24 && hud_word(o + 76) == HUDR_VPTR76;
@@ -79,10 +84,18 @@ static int hud_areas_from(const unsigned char* o, int frame, HudAreas* to) {
     to->dist = (unsigned char)(v[1] < 256 ? v[1] : 0); to->unit = (unsigned char)(v[2] < 256 ? v[2] : 0);
     to->other = (unsigned char)(o[HUDR_KIND] == 2 && other < 256 && other != v[0] ? other : 0);
     to->colour = o[HUDR_KIND] == 2 ? 4 : 2;        /* with a head-up display BMW draws in 4, else in 2 */
+    unsigned st = hud_word(o + HUDR_STREET);
+    int coded = hud_word(o + HUDR_STREET_IF_0) == 0 || hud_word(o + HUDR_STREET_IF_SET) != 0;
+    to->street = (unsigned char)(frame != 2 && coded && st && st < 256 && st != v[0] && st != v[1] && st != v[2] &&
+                                 st != v[3] && st != v[4] ? st : 0);
     return 1;
 }
 enum { HUD_X0 = 48, HUD_X1 = 124, HUD_Y0 = 37, HUD_Y1 = 107 };
-enum { HUD_MAX_POLY = 14, HUD_MAX_CMD = 48, HUD_CMD_BYTES = 40 };
+enum { HUD_MAX_POLY = 14, HUD_MAX_CMD = 48, HUD_CMD_BYTES = 72 };
+/* A text command: the area (2), 0, the characters (2 each), 0 0. The road is cut shorter: how much the cluster's area
+ * holds is not known here (BMW's navigation sends it whole and cuts as many characters as the cluster's answer says did
+ * not fit, then sends it again). */
+enum { HUD_TEXT_MAX = (HUD_CMD_BYTES - 5) / 2, HUD_STREET_MAX = 24 };
 
 struct HudPoly { int n; short xy[16]; };
 struct HudPicture { int n; HudPoly p[HUD_MAX_POLY]; };
@@ -284,19 +297,58 @@ static void hud_text(HudQueue* q, unsigned area, const char* s) {
     for (int i = 0; s[i] && i < 8; ++i) hud_u16(c, (unsigned char)s[i]);
     hud_u16(c, 0);
 }
+/* Text of UTF-16 characters (the road's name). */
+static void hud_text16(HudQueue* q, unsigned area, const unsigned short* u, int n) {
+    if (!area) return;
+    HudCmd* c = hud_cmd(q, 0x210, area);
+    hud_u8(c, 0);
+    for (int i = 0; i < n && i < HUD_TEXT_MAX; ++i) hud_u16(c, u[i]);
+    hud_u16(c, 0);
+}
+/* UTF-8 to UTF-16, at most max characters; what is not a character of the BMP, and control characters, become '?'.
+ * Returns how many were written. */
+static int hud_utf16(const char* s, unsigned short* to, int max) {
+    const unsigned char* p = (const unsigned char*)s;
+    int n = 0;
+    while (*p && n < max) {
+        unsigned c = *p++, need = 0, min = 0;
+        if (c >= 0xf0 && c < 0xf8) { c &= 0x07; need = 3; min = 0x10000; }
+        else if (c >= 0xe0 && c < 0xf0) { c &= 0x0f; need = 2; min = 0x800; }
+        else if (c >= 0xc0 && c < 0xe0) { c &= 0x1f; need = 1; min = 0x80; }
+        else if (c >= 0x80) c = '?';                   /* a continuation byte on its own, or 0xf8.. */
+        unsigned i = 0;
+        for (; i < need && (*p & 0xc0) == 0x80; ++i) c = c << 6 | (*p++ & 0x3f);
+        if (i < need || (need && c < min) || c > 0xffff || (c >= 0xd800 && c < 0xe000)) c = '?';
+        if (c == '\t' || c == 0xa0) c = ' ';
+        else if (c < 0x20 || c == 0x7f) c = '?';
+        to[n++] = (unsigned short)c;
+    }
+    return n;
+}
+/* A road's name made to fit max characters. u has n of them, converted with room for max + 1, so n > max means it is
+ * longer: then it is cut at the last space after half of max if there is one, else at max. Spaces at the end go. */
+static int hud_street_fit(const unsigned short* u, int n, int max) {
+    if (n > max) {
+        int cut = max;
+        while (cut > max / 2 && u[cut] != ' ') --cut;  /* u[max]: the first character that did not fit */
+        n = cut > max / 2 ? cut : max;
+    }
+    while (n && u[n - 1] == ' ') --n;
+    return n;
+}
 static void hud_switch(HudQueue* q, unsigned from, unsigned to) { hud_u16(hud_cmd(q, 0x20e, from), (int)to); }
 /* The frame comes up, as BMW's does when a guidance starts: the first arrow area off, the second on, both empty, then the
  * frame instead of the other one. The second arrow area is the one on show then. */
 static void hud_begin(HudQueue* q) {
     hud_clear(q, HUD_BUF_A); hud_clear(q, HUD_BUF_B);
     hud_show(q, HUD_BUF_A, 0); hud_show(q, HUD_BUF_B, 1);
-    hud_show(q, HUD_DIST, 1); hud_show(q, HUD_UNIT, 1);
+    hud_show(q, HUD_DIST, 1); hud_show(q, HUD_UNIT, 1); hud_show(q, HUD_STREET, 1);
     if (g_hud_at.other) hud_switch(q, g_hud_at.other, HUD_AREA);
     hud_show(q, HUD_AREA, 1);
 }
 static void hud_end(HudQueue* q) {
     hud_clear(q, HUD_BUF_A); hud_clear(q, HUD_BUF_B);
-    hud_text(q, HUD_DIST, ""); hud_text(q, HUD_UNIT, "");
+    hud_text(q, HUD_DIST, ""); hud_text(q, HUD_UNIT, ""); hud_text(q, HUD_STREET, "");
     hud_show(q, HUD_AREA, 0);
 }
 /* Draws into the buffer that is not shown, then shows it. Returns the buffer shown. */

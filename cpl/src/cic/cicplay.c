@@ -1174,15 +1174,24 @@ static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reas
 }
 
 /* ---- route guidance ----
- * 0x5202: one maneuver of the route: 1 its number, 3 its kind, 8 the side of the road (1 left), 11 the way out's angle.
+ * 0x5202: one maneuver of the route: 1 its number, 3 its kind, 4 the road after it (we declared 64 for it in the
+ * identification, MaxAfterManeuverRoadNameLength), 8 the side of the road (1 left), 11 the way out's angle.
  * 0x5201: 1 the state (0 none, 2 arrived), 10 / 11 / 12 the distance to the next maneuver (m, as text, its unit), 13 the
- * numbers of the next maneuvers. The phone sends a whole route's maneuvers again when it changes. */
+ * numbers of the next maneuvers. The phone sends a whole route's maneuvers again when it changes. A maneuver is kept in
+ * the slot of its number modulo RG_MANEUVERS, with its number: a long route has more than RG_MANEUVERS of them, and the
+ * phone keeps us to 8 ahead (MaxGuidanceManeuverStorageCapacity). */
 #define RG_MANEUVERS 64
-struct rg_maneuver { uint8_t known, type, has_angle, left; int16_t angle; };
+struct rg_maneuver {
+    uint16_t index;
+    uint8_t known, type, has_angle, left;
+    int16_t angle;
+    char road[CPL_ROAD_BYTES];
+};
 static pthread_mutex_t g_rg_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct rg_maneuver g_rg[RG_MANEUVERS];
 static int g_rg_state, g_rg_next = -1, g_rg_unit;
 static char g_rg_distance[12];
+static int g_rg_road_told;                          /* the log said once per session whether roads come */
 
 static void rg_clear(void)
 {
@@ -1191,7 +1200,23 @@ static void rg_clear(void)
     g_rg_state = g_rg_unit = 0;
     g_rg_next = -1;
     g_rg_distance[0] = '\0';
+    g_rg_road_told = 0;
     pthread_mutex_unlock(&g_rg_lock);
+}
+
+/* A road's name (UTF-8), cut at a character's start if it does not fit; with or without the phone's terminator. */
+static void rg_road(const struct iap2_param *p, char *out, size_t size)
+{
+    size_t n = p->len;
+    if (n && p->data[n - 1] == 0)
+        n--;
+    if (n > size - 1) {
+        n = size - 1;
+        while (n && (p->data[n] & 0xC0) == 0x80)
+            n--;
+    }
+    memcpy(out, p->data, n);
+    out[n] = '\0';
 }
 
 static void rg_update(uint16_t id, const uint8_t *body, size_t len)
@@ -1199,16 +1224,24 @@ static void rg_update(uint16_t id, const uint8_t *body, size_t len)
     struct iap2_param p;
     uint16_t v;
     uint8_t b;
+    int road_told = -1;                             /* -1 nothing to say, else the road's length in bytes */
     if (!body || iap2_params_validate(body, len) != 0)
         return;
     pthread_mutex_lock(&g_rg_lock);
     if (id == 0x5202) {
-        if (iap2_param_find(body, len, 1, &p) == 1 && iap2_param_u16(&p, &v) == 0 && v < RG_MANEUVERS) {
-            struct rg_maneuver *m = &g_rg[v];
+        if (iap2_param_find(body, len, 1, &p) == 1 && iap2_param_u16(&p, &v) == 0) {
+            struct rg_maneuver *m = &g_rg[v % RG_MANEUVERS];
             memset(m, 0, sizeof(*m));
+            m->index = v;
             if (iap2_param_find(body, len, 3, &p) == 1 && iap2_param_u8(&p, &b) == 0) {
                 m->type = b;
                 m->known = 1;
+            }
+            if (iap2_param_find(body, len, 4, &p) == 1)
+                rg_road(&p, m->road, sizeof(m->road));
+            if (!g_rg_road_told && m->road[0]) {
+                g_rg_road_told = 1;
+                road_told = (int)strlen(m->road);
             }
             if (iap2_param_find(body, len, 8, &p) == 1 && iap2_param_u8(&p, &b) == 0)
                 m->left = b == 1;
@@ -1233,14 +1266,16 @@ static void rg_update(uint16_t id, const uint8_t *body, size_t len)
         }
     }
     pthread_mutex_unlock(&g_rg_lock);
+    if (road_told >= 0)                             /* its length only: a street name is not logged */
+        LOGI(TAG, "route guidance: the phone sends the road after a maneuver (%d bytes)", road_told);
 }
 
 int cicplay_guidance(struct cpl_guidance *g)
 {
     memset(g, 0, sizeof(*g));
     pthread_mutex_lock(&g_rg_lock);
-    if (g_rg_state != 0 && g_rg_state != 2 && g_rg_next >= 0 && g_rg_next < RG_MANEUVERS && g_rg[g_rg_next].known) {
-        const struct rg_maneuver *m = &g_rg[g_rg_next];
+    const struct rg_maneuver *m = g_rg_next >= 0 ? &g_rg[g_rg_next % RG_MANEUVERS] : NULL;
+    if (g_rg_state != 0 && g_rg_state != 2 && m && m->known && m->index == g_rg_next) {
         g->active = 1;
         g->type = m->type;
         g->has_angle = m->has_angle;
@@ -1248,6 +1283,7 @@ int cicplay_guidance(struct cpl_guidance *g)
         g->left_hand = m->left;
         g->unit = g_rg_unit;
         snprintf(g->distance, sizeof(g->distance), "%s", g_rg_distance);
+        snprintf(g->road, sizeof(g->road), "%s", m->road);
     }
     pthread_mutex_unlock(&g_rg_lock);
     return 1;

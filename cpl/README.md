@@ -109,11 +109,15 @@ The colour is the cluster's own (the same colour number as BMW's arrows); the or
 - BMW's navigation goes first: while its own guidance is on, nothing is drawn.
 - The arrows are sent through HmiMain to the cluster's drawing terminal (MOST FBlock `0x82`), into the areas BMW's
   navigation made there.
+- The road after the turn, as the phone names it, goes into the area where BMW's navigation shows the coming street,
+  if the cluster has one and the car is coded to show it (`fCOMINGSTREET_KOMBI_HUD`). That area is in the first of the
+  two frames only, so then the first frame is used all along. A name longer than 24 characters is cut at a space. Not
+  tested in a car yet.
 
 The feature checks the car before it does anything, and stays off if a check fails. No version name is asked for:
 
-1. The code of HmiMain that it calls or wraps (12 functions) must be the same bytes as in `B1107-501-1123B`, where it
-   was read. Each address is first compared with the limits of HmiMain's code, so nothing outside of it is read.
+1. The code of HmiMain that it calls or wraps (12 functions) must be the same bytes as in `B1107-501-1123B` or
+   `B1107-501-1123S`, where it was read. Each address is first compared with the limits of HmiMain's code, so nothing outside of it is read.
 2. BMW's navigation program must be the build this was read from, and must have made the cluster's areas: their numbers
    are read from it at each Connect. Without them nothing is drawn.
 3. The channel to the cluster must be connected.
