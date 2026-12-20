@@ -59,6 +59,7 @@ int* __get_errno_ptr(void);
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -3517,13 +3518,17 @@ static const HudCode kHudCode1123S[] = {
     {0x08d08428UL, 0x52, 0xd9eec5fau},
     {0x08d08484UL, 0x90, 0x0e9fcb70u},
 };
-/* A build: its code, and what HUD_Terminal's vtable entry 11 holds there before it is wrapped. */
-struct HudBuild { const char* name; const HudCode* code; unsigned n; unsigned long unknown; };
+/* A build: its code, what HUD_Terminal's vtable entry 11 holds there before it is wrapped, and where CSvcPlatformHB keeps
+ * HmiMain's own address. Entry 9 puts that address into bytes 4-5 of the gateway's header for an operation below 9 (a
+ * command), the device's only for a report; 0 where it was not read, and the device's is sent as before (1123B). */
+struct HudBuild { const char* name; const HudCode* code; unsigned n; unsigned long unknown; unsigned own_at; };
 static const HudBuild kHudBuilds[] = {
-    {"B1107-501-1123B", kHudCode1123B, IBA_N(kHudCode1123B), 0x08d0c960UL},
-    {"B1107-501-1123S", kHudCode1123S, IBA_N(kHudCode1123S), 0x08d0dd28UL},
+    {"B1107-501-1123B", kHudCode1123B, IBA_N(kHudCode1123B), 0x08d0c960UL, 0},
+    {"B1107-501-1123S", kHudCode1123S, IBA_N(kHudCode1123S), 0x08d0dd28UL, 0x8f0},   /* 0x08d094d0; set to 0xffff by 0x08d088fc */
 };
 static const HudCode* g_hud_code = 0;              /* the running build's, once hud_install found it */
+static unsigned g_hud_own_at = 0;                  /* its HudBuild::own_at */
+static volatile unsigned g_hud_gate_addr = 0, g_hud_gate_dev = 0;   /* the first header's address and the device, for the log */
 /* The dispatcher (entry 7) calls entry 11 with jsr at +0x38: it returns to +0x3c. Only a call from there has the
  * message in r11; any other caller's r11 is not looked at. */
 enum { HUD_DISPATCH_RET = 0x3c };
@@ -3587,7 +3592,11 @@ extern "C" int cpl_hud_gate(void* self, unsigned own, unsigned device, unsigned 
     if (hud_is_drawing(block & 255, fkt & 0xffff, op)) {
         unsigned char m[HUD_GATE_BYTES];
         char* channel = (char*)self + HUD_GATE_CHANNEL;
-        unsigned n = hud_gate_message(m, device & 0xffff, block & 255, instance & 255, fkt & 0xffff, op, data, len);
+        /* As entry 9 does: a command (operation below 9) has HmiMain's own address there. Its byte 11, 1 if the function
+         * is not one of the twelve of 0x08d088fc (FBlocks CA, E7, CF, ED, 24), is 1 for all of ours. */
+        unsigned addr = g_hud_own_at && op < 9 ? *(const unsigned short*)((const char*)self + g_hud_own_at) : device & 0xffff;
+        if (!g_hud_gate_dev) { g_hud_gate_addr = addr; g_hud_gate_dev = (device & 0xffff) | 0x10000; }
+        unsigned n = hud_gate_message(m, addr, block & 255, instance & 255, fkt & 0xffff, op, data, len);
         int ok = n && ((int (*)(void*))g_hud_code[10].at)(channel) &&
                  ((int (*)(void*, const void*, unsigned))g_hud_code[11].at)(channel, m, n);
         if (ok) g_hud_kept = g_hud_kept + 1; else g_hud_lost = g_hud_lost + 1;
@@ -3709,7 +3718,12 @@ static void* hud_look_thread(void*) {
         found = fd >= 0 && g_hud_nav_at && hud_peek(fd, g_hud_nav_at, o, sizeof o) == (int)sizeof o && hud_is_renderer(o);
         if (!found) { if (fd >= 0) close(fd); fd = -1; g_hud_nav_pid = 0; g_hud_nav_at = 0; }
     }
-    for (int pid = 2; fd < 0 && pid < 128; ++pid) {
+    /* Every process /proc lists: a QNX pid is not small (the slot's generation is in its upper bits, as 4099, 8196...). */
+    DIR* procs = fd < 0 ? opendir("/proc") : 0;
+    for (struct dirent* e; procs && fd < 0 && (e = readdir(procs)) != 0;) {
+        int pid = 0, digits = 0;
+        for (const char* d = e->d_name; *d >= '0' && *d <= '9' && digits < 9; ++d, ++digits) pid = pid * 10 + (*d - '0');
+        if (!digits || e->d_name[digits] || pid <= 1 || pid == (int)getpid()) continue;
         unsigned char c[8];
         int f = hud_open_as(pid);
         if (f < 0) continue;
@@ -3717,6 +3731,8 @@ static void* hud_look_thread(void*) {
         for (int i = 0; i < 8; ++i) same &= c[i] == code[i];
         if (same) { fd = f; g_hud_nav_pid = pid; } else close(f);
     }
+    if (procs) closedir(procs);
+    if (fd < 0) clog("cluster arrows: BMW's navigation program not found in /proc");
     for (unsigned long at = 0x0a000000UL; fd >= 0 && !found && at < 0x14000000UL;) {
         int n = hud_peek(fd, at, block, sizeof block);
         if (n < 4) { at += 4096; continue; }                   /* nothing there */
@@ -3873,6 +3889,12 @@ static void hud_tick(long now) {
         if (!g_hud_first_at) g_hud_first_at = now ? now : 1;
     }
     if (g_logs && g_hud_first_at > 0 && now - g_hud_first_at >= 5000) { g_hud_first_at = -1; if (spawn(&hud_after_thread) != 0) clog("cluster arrows: state not read"); }
+    static int gate_said = 0;
+    if (g_logs && !gate_said && g_hud_gate_dev) {
+        gate_said = 1;
+        char t[120]; unsigned n = put_str(t, 0, "cluster arrows: gateway header address "); n = put_hex(t, n, g_hud_gate_addr);
+        n = put_str(t, n, " (the device's "); n = put_hex(t, n, g_hud_gate_dev & 0xffff); n = put_str(t, n, ")"); t[n] = 0; clog(t);
+    }
     static unsigned street_seen = 0, street_said = 0;
     if (g_logs && g_hud_street_seq != street_seen && street_said < 40) {
         street_seen = g_hud_street_seq; ++street_said;
@@ -3911,7 +3933,10 @@ static void hud_install(void* self) {
         if (same) build = b;
     }
     int ok = build && hud_code_in(iba_a(0x08d1ae64UL), 4, lo, hi);
-    if (ok) { g_hud_code = build->code; g_hud_dispatch_ret = build->code[7].at + HUD_DISPATCH_RET; clog("cluster arrows: HmiMain"); clog(build->name); }
+    if (ok) {
+        g_hud_code = build->code; g_hud_own_at = build->own_at; g_hud_dispatch_ret = build->code[7].at + HUD_DISPATCH_RET;
+        clog("cluster arrows: HmiMain"); clog(build->name);
+    }
     if (ok && !g_hud_slot) { g_hud_orig = vt[11]; g_hud_slot = vt + 11; *g_hud_slot = (unsigned long)&cpl_hud_unknown; }
     if (ok && !g_hud_gate_slot) { g_hud_gate_orig = gt[18]; g_hud_gate_slot = gt + 18; *g_hud_gate_slot = (unsigned long)&cpl_hud_gate; }
     if (ok) { g_hud_vptr = (unsigned long)(vt + 2); g_hud_nav_vptr = (unsigned long)(nt + 2); }

@@ -106,18 +106,19 @@ struct HudQueue { int at, n; HudCmd c[HUD_MAX_CMD]; };
  * puts a number of its own in place of the sender handle, here the area (CicHighEceUsaSecond, 0x08260918), so a drawing
  * command loses its area. It leaves them alone if the header's subtype is 1, which HmiMain sets for a few functions of its
  * own only (0x08d083ce), so ours are put together here. The header as at 0x08d08294: length of it all, 2 (a MOST message),
- * subtype, device, block, instance, function, operation, flags. */
+ * subtype, address (HmiMain's own for a command, the device's for a report), block, instance, function, operation,
+ * flags (1: not one of HmiMain's twelve listed functions). */
 enum { HUD_GATE_HEAD = 12, HUD_GATE_BYTES = HUD_GATE_HEAD + HUD_CMD_BYTES };
 static int hud_is_drawing(unsigned block, unsigned fkt, unsigned op) {
     return block == 0x82 && op == 6 && (fkt == 0x204 || fkt == 0x20e || fkt == 0x210 || fkt == 0x21b || fkt == 0x21d || fkt == 0x220);
 }
 /* The bytes to send, 0 if it does not fit. */
-static unsigned hud_gate_message(unsigned char* to, unsigned device, unsigned block, unsigned instance, unsigned fkt, unsigned op,
+static unsigned hud_gate_message(unsigned char* to, unsigned address, unsigned block, unsigned instance, unsigned fkt, unsigned op,
                                  const unsigned char* data, unsigned len) {
     if (!data || len < 2 || len > HUD_CMD_BYTES) return 0;
     unsigned all = HUD_GATE_HEAD + len;
     to[0] = (unsigned char)(all >> 8); to[1] = (unsigned char)all; to[2] = 2; to[3] = 1;
-    to[4] = (unsigned char)(device >> 8); to[5] = (unsigned char)device; to[6] = (unsigned char)block; to[7] = (unsigned char)instance;
+    to[4] = (unsigned char)(address >> 8); to[5] = (unsigned char)address; to[6] = (unsigned char)block; to[7] = (unsigned char)instance;
     to[8] = (unsigned char)(fkt >> 8); to[9] = (unsigned char)fkt; to[10] = (unsigned char)op; to[11] = 1;
     for (unsigned i = 0; i < len; ++i) to[HUD_GATE_HEAD + i] = data[i];
     return all;
