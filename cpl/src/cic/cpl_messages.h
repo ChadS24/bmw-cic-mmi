@@ -55,6 +55,25 @@
    sizeof(CPL_MSG_AUTO_NO_USB) + sizeof(CPL_MSG_AUTO_PAUSE) +                  \
    sizeof(CPL_MSG_SET_LOG) + 1)
 
+/* ---- "Phones" pages ---- */
+#define CPL_MSG_PHONE_NONAME "iPhone " /* + the last four digits of its Bluetooth address */
+#define CPL_MSG_PHONE_FREE "-"
+#define CPL_MSG_PHONE_HERE " (connected)"
+#define CPL_MSG_PHONE_IS_MAIN " (main)"
+#define CPL_MSG_PHONE_IS_LAST " (last)"
+#define CPL_MSG_PHONES_NONE "No phones yet"
+#define CPL_MSG_PHONES_ORDER "Tried from top to bottom"
+#define CPL_MSG_PHONES_MORE "More phones than fit: remove one"
+#define CPL_MSG_PHONES_ADDING "On the iPhone: Settings > Bluetooth, choose the car"
+#define CPL_MSG_PHONE_CONNECT "Connect now: "
+#define CPL_MSG_PHONE_MAIN_YES "Main phone: yes"
+#define CPL_MSG_PHONE_MAIN_NO "Main phone: no"
+#define CPL_MSG_PHONE_REMOVE "Remove"
+#define CPL_MSG_PHONE_REMOVE_SURE "Remove: press again"
+#define CPL_MSG_PHONE_REMOVED "Removed. Forget the car on the iPhone too"
+#define CPL_MSG_PHONE_DISCONNECT_FIRST "Press Disconnect first"
+#define CPL_MSG_PHONE_HERE_ALREADY "Already connected"
+#define CPL_MSG_PHONE_NOT_SAVED "Could not be saved"
 /* ---- "Dark mode" page: its choices (the chosen one gets the mark) and the line under them ---- */
 #define CPL_MSG_DARK_NEVER "Never"
 #define CPL_MSG_DARK_LIGHTS "With lights on"
