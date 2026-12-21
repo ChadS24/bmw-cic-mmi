@@ -213,7 +213,10 @@ class Tool:
         self.env['PATH'] = str(self.bin) + os.pathsep + self.env['PATH']
 
     def run(self, tool, args):
-        cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
+        # The toolchain is Cygwin (gcc 3.3.5 et al.); it mis-parses Windows '\' path arguments (a source path
+        # comes back as "no input files"), so hand every argument forward slashes. A no-op off Windows, where
+        # the paths already use '/'. The tool's own exe path stays native for CreateProcess.
+        cmd = [str(self.bin / exe(tool))] + [str(a).replace(os.sep, '/') for a in args]
         for _ in range(10):  # the old cygwin toolchain fails transiently on fork
             r = subprocess.run(cmd, env=self.env, cwd=ROOT, capture_output=True, text=True)
             if r.returncode == 0:
@@ -232,6 +235,19 @@ def stub_lib(t, out, soname, names):
     t.run('ntosh-as', ['-little', '-o', out / (soname + '.o'), asm])
     t.run('ntosh-ld', ['-EL', '-shared', '-soname', soname, '-o', out / soname, out / (soname + '.o')])
     return out / soname
+
+
+def include_defines(d, macros):
+    """Pass string-valued macros through a forced -include header instead of -D. A '-DNAME="string"' on the
+    command line loses its quotes -- and swallows the input-file argument that follows it, so gcc reports
+    "no input files" -- when the old Cygwin toolchain re-parses a Windows command line. Keeping such defines
+    off argv is what lets the build run on Windows; harmless elsewhere."""
+    d.mkdir(parents=True, exist_ok=True)
+    hdr = d / 'defines.h'
+    text = ''.join(f'#define {k} {v}\n' for k, v in macros.items())
+    if not hdr.is_file() or hdr.read_text() != text:
+        hdr.write_text(text)
+    return ['-include', rel(hdr)]
 
 
 def compile_all(t, srcs, obj, flags, deps=()):
@@ -268,7 +284,8 @@ def libgcc_sfuncs(t, b):
     d.mkdir(parents=True, exist_ok=True)
     out = []
     for m in SFUNC_MEMBERS:
-        r = subprocess.run([str(t.bin / exe('ntosh-ar')), 'p', str(lib), m], env=t.env, capture_output=True)
+        r = subprocess.run([str(t.bin / exe('ntosh-ar')), 'p', str(lib).replace(os.sep, '/'), m],
+                           env=t.env, capture_output=True)
         if r.returncode != 0 or not r.stdout:
             raise SystemExit(f'ntosh-ar p {lib} {m}: {r.stderr.decode()}')
         (d / m).write_bytes(r.stdout)
@@ -334,8 +351,8 @@ def build_libcicplay(t, b, mbedtls):
                         ['-std=gnu99', '-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-O2',
                          '-finline-functions', '-finline-limit=2000', '-Wall', '-Wno-unused-function',
                          '-DLC_ONLY_DECODER', '-DELD_DEC', '-DDISABLE_SBR', '-DHAVE_INTTYPES_H=1', '-DHAVE_STRING_H=1',
-                         '-DNDEBUG', '-DPACKAGE_VERSION="2.11.4"', '-I' + rel(faad / 'include'),
-                         '-I' + rel(faad / 'libfaad'), '-I' + rel(SRC / 'cic')],
+                         '-DNDEBUG', *include_defines(b / 'obj/faad2', {'PACKAGE_VERSION': '"2.11.4"'}),
+                         '-I' + rel(faad / 'include'), '-I' + rel(faad / 'libfaad'), '-I' + rel(SRC / 'cic')],
                         deps=sorted((faad / 'libfaad').glob('*.h')) + [SRC / 'cic/aac_fb.h', SRC / 'cic/aac_spectrum.h'])
     # libopus (decoder and encoder, mono voice) in fixed point: deterministic and byte-for-byte
     # reproducible against a host build. The float build takes more stack and heap and has no exact
@@ -350,7 +367,7 @@ def build_libcicplay(t, b, mbedtls):
     objs += compile_all(t, opus_srcs, b / 'obj/opus',
                         ['-std=gnu99', '-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-O2', '-Wall', '-DOPUS_BUILD',
                          '-DFIXED_POINT', '-DDISABLE_FLOAT_API', '-DVAR_ARRAYS', '-DHAVE_LRINTF',
-                         '-DPACKAGE_VERSION="1.5.2"', '-DOPUS_SH4_ASM']
+                         *include_defines(b / 'obj/opus', {'PACKAGE_VERSION': '"1.5.2"'}), '-DOPUS_SH4_ASM']
                         + ['-I' + rel(opus / d) for d in ('', 'include', 'celt', 'silk', 'silk/fixed')])
     objs += compile_all(t, [opus / 'celt/sh4/celt_sh4.S', opus / 'silk/sh4/silk_sh4.S'], b / 'obj/opus',
                         ['-m4', '-ml', '-fPIC'])
@@ -358,7 +375,13 @@ def build_libcicplay(t, b, mbedtls):
                  '-I' + rel(ROOT / 'third_party/monocypher/src'), '-I' + rel(ROOT / 'third_party/monocypher/src/optional'),
                  '-I' + rel(faad / 'include'),
                  '-I' + rel(opus / 'include')] + lwip_inc + common
-    fast_flags = ['-O2' if f == '-Os' else f for f in lib_flags] + ['-finline-functions', '-fomit-frame-pointer']
+    fast_flags = ['-O2' if f == '-Os' else f for f in lib_flags]
+    # -finline-functions -fomit-frame-pointer let gcc inline monocypher's helpers (a speed tweak for the
+    # per-packet crypto). On Windows the ancient Cygwin gcc 3.3.5 segfaults (ICE) inlining blake2b_compress,
+    # so drop them there: the dev/verify build on Windows loses only a little speed, and the release stick
+    # (built on the POSIX host) keeps them.
+    if os.name != 'nt':
+        fast_flags += ['-finline-functions', '-fomit-frame-pointer']
     # Audio and video ChaCha20-Poly1305 run on every packet. Stream AEAD goes
     # through ap_chacha_aead.c and the hand-written SH4 assembly kernels below
     # (ap_chacha_sh4.h); monocypher stays for X25519/Ed25519 and keeps
@@ -400,7 +423,9 @@ def build_libcicplay(t, b, mbedtls):
     # is lwIP's, so the library needs nothing of the OS's network stack.
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-shared', '-Wl,-z,defs', '-Wl,-Bsymbolic',
                               '-Wl,-soname,libcicplay.so',
-                              '-o', lib] + objs + ['-lusbdi', '-lm', '-lc'])
+                              # Relative object paths: ~330 absolute ones overflow Windows' 32 KiB command-line
+                              # limit at link time (WinError 206). run() makes them forward-slash; cwd is ROOT.
+                              '-o', lib] + [rel(o) for o in objs] + ['-lusbdi', '-lm', '-lc'])
     t.run('ntosh-strip', ['--strip-unneeded', lib])
     check_no_imported_sfuncs(lib)
     return lib
