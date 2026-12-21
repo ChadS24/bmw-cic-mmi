@@ -61,7 +61,6 @@ int* __get_errno_ptr(void);
 #else
 #include <errno.h>
 #include <fcntl.h>
-#include <dirent.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -138,6 +137,7 @@ int cicplay_take_request_ui(void);
 int cicplay_call_state(void);
 void cicplay_night(int);
 int cicplay_guidance(struct cpl_guidance*);
+int cp_proc_pids(int*, int);                     /* src/cic/proc_pids.c */
 }
 
 namespace {
@@ -4050,12 +4050,12 @@ static void* hud_look_thread(void*) {
         found = fd >= 0 && g_hud_nav_at && hud_peek(fd, g_hud_nav_at, o, sizeof o) == (int)sizeof o && hud_is_renderer(o);
         if (!found) { if (fd >= 0) close(fd); fd = -1; g_hud_nav_pid = 0; g_hud_nav_at = 0; }
     }
-    /* Every process /proc lists: a QNX pid is not small (the slot's generation is in its upper bits, as 4099, 8196...). */
-    DIR* procs = fd < 0 ? opendir("/proc") : 0;
-    for (struct dirent* e; procs && fd < 0 && (e = readdir(procs)) != 0;) {
-        int pid = 0, digits = 0;
-        for (const char* d = e->d_name; *d >= '0' && *d <= '9' && digits < 9; ++d, ++digits) pid = pid * 10 + (*d - '0');
-        if (!digits || e->d_name[digits] || pid <= 1 || pid == (int)getpid()) continue;
+    /* Every process /proc lists (cp_proc_pids): a QNX pid is not small (the slot's generation is in its upper bits, as
+     * 4099, 8196...). HmiMain itself is among them: its bytes there are its own code, not the marker. */
+    static int pids[512];
+    int npids = fd < 0 ? cp_proc_pids(pids, (int)(sizeof pids / sizeof pids[0])) : 0;
+    for (int i = 0; fd < 0 && i < npids; ++i) {
+        int pid = pids[i];
         unsigned char c[8];
         int f = hud_open_as(pid);
         if (f < 0) continue;
@@ -4063,8 +4063,7 @@ static void* hud_look_thread(void*) {
         for (int i = 0; i < 8; ++i) same &= c[i] == code[i];
         if (same) { fd = f; g_hud_nav_pid = pid; } else close(f);
     }
-    if (procs) closedir(procs);
-    if (fd < 0) clog("cluster arrows: BMW's navigation program not found in /proc");
+    if (fd < 0) clog(npids < 0 ? "cluster arrows: /proc not readable" : "cluster arrows: BMW's navigation program not found in /proc");
     for (unsigned long at = 0x0a000000UL; fd >= 0 && !found && at < 0x14000000UL;) {
         int n = hud_peek(fd, at, block, sizeof block);
         if (n < 4) { at += 4096; continue; }                   /* nothing there */
