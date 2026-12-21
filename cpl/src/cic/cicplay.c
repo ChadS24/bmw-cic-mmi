@@ -102,6 +102,7 @@ static volatile enum airplay_state g_state = AIRPLAY_STATE_LISTENING;
  * not stay on "connecting" indefinitely. */
 #define AIRPLAY_CONNECT_MS 30000
 static volatile long long g_start_sent_ms;
+static volatile int g_dongle_lost;     /* the last session ended because the wireless adapter stopped answering */
 /* Set once the phone has connected to AirPlay in this session. If it drops
  * back to LISTENING (e.g. an aborted pair-setup), the AIRPLAY_CONNECT_MS
  * timeout restarts so the page does not hang on "Waiting for the iPhone". */
@@ -1610,6 +1611,7 @@ static void *worker(void *arg)
     log_setup();
     LOGI(TAG, "=== libcicplay " CPL_VERSION " ===");
     g_start_sent_ms = 0;
+    g_dongle_lost = 0;
     g_phone_came = 0;
     pthread_mutex_lock(&g_lock);
     g_location_wanted = 0;
@@ -1980,6 +1982,15 @@ static void *worker(void *arg)
             LOGI(TAG, "no CarPlay for %d s: the session stays for screen mirroring",
                  AIRPLAY_CONNECT_MS / 1000);
             g_start_sent_ms = 0;
+        }
+        if (wireless_ctx && cp_wireless_dongle_gone(wireless_ctx)) {   /* no 30 s wait: it will not come back by itself */
+            LOGE(TAG, "the wireless adapter stopped answering (unplugged?): the session ends now");
+            pthread_mutex_lock(&g_lock);
+            snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_DONGLE_GONE);
+            pthread_mutex_unlock(&g_lock);
+            status(CPL_MSG_RESULT_DONGLE_GONE);
+            g_dongle_lost = 1;
+            break;
         }
         if (g_start_sent_ms && g_state == AIRPLAY_STATE_LISTENING &&
             mono_ms() - g_start_sent_ms > AIRPLAY_CONNECT_MS) {
@@ -2358,5 +2369,7 @@ int cicplay_arrivals(void) { return (int)g_arrivals; }
 int cicplay_apple_present(void) { return cp_usb_qnx_apple_present() || cp_rtl_qnx_present(); }
 /* 1 if an Apple phone is attached by cable now (the dongle not counted): a Connect now goes wired. */
 int cicplay_wired_present(void) { return cp_usb_qnx_apple_present(); }
+/* 1 if the last session ended because the wireless adapter was unplugged (CPPlugin connects again when it is back). */
+int cicplay_dongle_lost(void) { return g_dongle_lost; }
 /* 1 if USB hung in the last session: the next Connect restarts io-usb first. CPPlugin then connects again by itself. */
 int cicplay_usb_hung(void) { return cp_usb_qnx_dead(); }
