@@ -541,8 +541,7 @@ static int refuse_other(struct ap_mlme *ap, const uint8_t *sta, uint64_t now_ms,
         ap->st.sta_refused++;
         if (memcmp(ap->refused_mac, sta, 6) != 0) {
             memcpy(ap->refused_mac, sta, 6);
-            LOGI(TAG, "%s from %02x:%02x:%02x:%02x:%02x:%02x refused (status 17): another phone has been chosen", what,
-                 sta[0], sta[1], sta[2], sta[3], sta[4], sta[5]);
+            LOGI(TAG, "%s from another known phone refused (status 17): another phone has been chosen", what);
         }
         return 1;
     }

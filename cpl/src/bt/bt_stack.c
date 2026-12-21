@@ -695,14 +695,14 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
         }
         pthread_mutex_unlock(&bt->lock);
     } else if (code == HCI_EVT_CONN_REQUEST && plen >= 10) {
-        uint8_t p_le[6];
+        uint8_t p_le[6], p_msb[6];
         memcpy(p_le, p, 6);
         bd_from_le(p_le, p_msb);
-        fmt_mac(p_msb, m);
         pthread_mutex_lock(&bt->lock);
         int come = may_come_locked(bt, p_msb);
         pthread_mutex_unlock(&bt->lock);
-        LOGI(TAG, "incoming BT connection (link_type=%u)", (unsigned)p[9]);
+        LOGI(TAG, "incoming BT connection (link_type=%u)%s", (unsigned)p[9],
+             come ? "" : ": another phone is first, refused");
         if (!come) {
             uint8_t no[7];
             memcpy(no, p_le, 6);
@@ -711,7 +711,6 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
             return;
         }
         bt->accepting = 1; /* also when our own call is on its way: the first link up is kept */
-        bt->outgoing = 0; /* also when our own call is on its way: this one comes first */
         memcpy(bt->accept_addr, p_msb, 6);
         uint8_t reply[7];
         memcpy(reply, p_le, 6);
@@ -738,18 +737,13 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
             bt->gate = 0;
         }
         if (status != 0) {
-            LOGW(TAG, "BT connection to %s failed (status=0x%02x)", m, (unsigned)status);
+            LOGW(TAG, "BT connection failed (status=0x%02x)", (unsigned)status);
             if (ours && !bt->connected && !bt->add && !bt->held)
                 page_next(bt);
-            LOGW(TAG, "BT connection failed (status=0x%02x)", (unsigned)status);
-            if (!bt->connected)
-                bt->outgoing = 0;
-            if (ours && !bt->connected)
-                bt->page_at = mono_ms() + (++bt->page_fails <= PAGE_OFTEN ? PAGE_AGAIN_MS : PAGE_SELDOM_MS);
             return;
         }
         if (other) { /* our call was still out when another phone came or was chosen */
-            LOGI(TAG, "BT link to %s not wanted now: closed", m);
+            LOGI(TAG, "BT link not wanted now: closed");
             hci_disconnect(bt, handle);
             return;
         }
@@ -865,7 +859,7 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
         bond_put_locked(bt, p_msb, p + 6, p[22]);
         bt->add = 0;
         pthread_mutex_unlock(&bt->lock);
-        LOGI(TAG, "saved Bluetooth link key for %s (type=%u)", m, (unsigned)p[22]);
+        LOGI(TAG, "saved the phone's Bluetooth link key (type=%u)", (unsigned)p[22]);
     } else if (code == HCI_EVT_REMOTE_NAME && plen >= 8) {
         uint8_t p_msb[6];
         char name[BT_PHONE_NAME];
@@ -1264,9 +1258,6 @@ int bt_stack_page_bonded(struct bt_stack *bt, int force)
     p[12] = 0x01; /* Allow role switch */
     bt->paging = 1;
     memcpy(bt->page_addr, target, 6);
-    char m[18];
-    fmt_mac(target, m);
-    bt->outgoing = 1;
     LOGI(TAG, "paging the bonded iPhone");
     if (hci_send_cmd(bt, HCI_OP_CREATE_CONN, p, sizeof(p)) != 0) {
         bt->paging = 0;
@@ -1529,7 +1520,7 @@ int bt_phones_ask(const char *mac)
             bt->page_fails = bt->paging ? -1 : 0; /* page_next counts the call that is still out */
             bt->page_force = 1;
             bt->page_at = mac && !bt->paging ? mono_ms() : 0;
-        }to keep following 
+        }
         pthread_mutex_unlock(&bt->lock);
     } else {
         snprintf(g_once, sizeof(g_once), "%s", mac ? mac : "");

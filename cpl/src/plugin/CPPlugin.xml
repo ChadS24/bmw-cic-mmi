@@ -6,8 +6,6 @@
       <hmiAction id="303" target="20" />
       <raAction id="381" />
       <raAction id="387" />
-      <raAction id="389" />
-      <raAction id="304" />
       <raAction id="610" />
       <raAction id="611" />
       <raAction id="612" />
@@ -32,7 +30,7 @@
       <raAction id="520" />
       <raAction id="521" />
       <raAction id="522" />
-      <hmiAction id="640" target="600" />
+      <hmiAction id="523" target="600" />
     </actions>
     <models>
       <raDataModel id="382" />
@@ -45,13 +43,6 @@
       <raDataModel id="440" />
       <raDataModel id="441" />
       <raDataModel id="442" />
-      <raDataModel id="550" />
-      <raDataModel id="551" />
-      <raDataModel id="552" />
-      <raDataModel id="553" />
-      <raBoolModel id="560" value="FALSE" />
-      <raBoolModel id="561" value="FALSE" />
-      <raDataModel id="443" />
       <raDataModel id="621" />
       <raDataModel id="622" />
       <raDataModel id="623" />
@@ -63,6 +54,12 @@
       <raDataModel id="629" />
       <raDataModel id="630" />
       <raDataModel id="631" />
+      <raDataModel id="550" />
+      <raDataModel id="551" />
+      <raDataModel id="552" />
+      <raDataModel id="553" />
+      <raBoolModel id="560" value="FALSE" />
+      <raBoolModel id="561" value="FALSE" />
       <raDataRequestModel id="430" modelType="vehicle.location" />
       <raDataRequestModel id="431" modelType="mmi.language" />
     </models>
@@ -71,14 +68,12 @@
         <components>
           <button id="21" action="381" text="Connect" model="440" />
           <button id="22" action="387" text="Disconnect" model="441" />
+          <button id="25" action="610" text="Phones" />
+          <button id="29" action="390" text="Dark mode" />
           <button id="28" action="520" text="Settings" model="442" />
           <label id="27" text="" model="386">
             <properties><property id="2" value="false" /></properties>
           </label>
-          <button id="25" action="610" text="Phones" />
-          <button id="26" action="389" text="Auto-open" model="442" />
-          <button id="28" action="390" text="Dark mode" />
-          <button id="24" action="304" text="Logging" model="443" />
           <label id="23" text="" model="382" />
         </components>
       </hmiState>
@@ -109,6 +104,8 @@
           <button id="52" action="619" text="Main phone" model="629" />
           <button id="53" action="620" text="Remove" model="630" />
           <label id="54" text="" model="631" />
+        </components>
+      </hmiState>
       <hmiState id="30" text="Dark mode">
         <components>
           <button id="31" action="391" text="Never" model="395" />
@@ -126,10 +123,10 @@
     <events>
       <actionEvent id="402" action="403" />
       <actionEvent id="406" action="303" />
-      <actionEvent id="650" action="640" />
       <actionEvent id="634" action="632" />
       <actionEvent id="635" action="633" />
       <actionEvent id="407" action="404" />
+      <actionEvent id="524" action="523" />
     </events>
   </pluginApp>
 </pluginApps>

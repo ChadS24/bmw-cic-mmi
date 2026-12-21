@@ -17,6 +17,7 @@
 #define CPL_LOGS_ON CPL_DIR "/logs.on" /* exists = logging enabled */
 #define CPL_LOGDIR CPL_DIR "/logs" /* log files (only when enabled) */
 #define CPL_LIB CPL_DIR "/libcicplay.so"
+#define CPL_XML CPL_DIR "/CPPlugin.xml" /* HMI menu description (HDD, loaded on deferred plugin start) */
 #define CPL_MFI_DIR CPL_DIR "/mfi" /* certificate.p7b + identity.pk8 */
 #define CPL_ICONS_DIR                                                          \
   CPL_DIR "/icons" /* OEM exit icon PNGs + optional label.txt (installer) */

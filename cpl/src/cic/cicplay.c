@@ -1265,7 +1265,7 @@ static void phones_tick(struct cp_wireless *w, char owner[18], int *used)
     fresh = here && g_sta_fresh && peer[0];
     pthread_mutex_unlock(&g_lock);
     if (said[0] && strcmp(owner, said) != 0) {
-        LOGI(TAG, "the phone gave its addresses in AirPlay's SETUP: %s", said);
+        LOGI(TAG, "the phone gave its addresses in AirPlay's SETUP");
         snprintf(owner, 18, "%s", said);
     } else if (!owner[0]) { /* until its SETUP: a guess */
         if (here && !fresh)

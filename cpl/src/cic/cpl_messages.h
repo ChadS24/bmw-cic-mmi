@@ -73,6 +73,8 @@
 #define CPL_MSG_DARK_ALWAYS "Always"
 #define CPL_MSG_DARK_CHOSEN " (selected)"
 #define CPL_MSG_DARK_BEAM "Lights: "
+#define CPL_MSG_DARK_ON "on"
+#define CPL_MSG_DARK_OFF "off"
 #define CPL_MSG_DARK_DAY "  Car: "
 #define CPL_MSG_DARK_IS_DAY "day"
 #define CPL_MSG_DARK_IS_NIGHT "night"

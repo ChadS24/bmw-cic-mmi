@@ -614,8 +614,8 @@ static void *keys_main(void *arg)
     /* Seed the CTR_DRBG from the entropy source. On the CIC entropy comes from
      * timer jitter and can be briefly unavailable, so retry a few times with a
      * short wait before giving up, rather than ever falling back to a weak
-     * source. If the user supplied their own password this is not needed, as
-     * load_or_make_psk uses the file without generating anything. */
+     * source. Needed at every start, a stored password or not: the GTK and
+     * the ANonces come from it too. */
     for (int attempt = 0; attempt < 5 && !w->rng_ready; attempt++) {
         if (mbedtls_ctr_drbg_seed(&w->drbg, mbedtls_entropy_func, &w->entropy,
                                   (const unsigned char *)"bmw-cic-wifi", 12) == 0) {

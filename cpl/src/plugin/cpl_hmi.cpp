@@ -135,13 +135,13 @@ void cicplay_night(int);
 namespace {
 enum {
     MODEL_STATUS = 382,
-    MODEL_SCREEN = 386,
     MODEL_PHONE_ROW = 621, MODEL_PHONES_LINE = 627, /* 621..626 */
     MODEL_PHONE_CONNECT = 628, MODEL_PHONE_MAIN = 629, MODEL_PHONE_REMOVE = 630, MODEL_PHONE_LINE = 631,
-    EVENT_OPEN_CP = 402, EVENT_MAIN = 406, EVENT_PHONES = 634, EVENT_PHONE = 635
     MODEL_DARK_LINE = 399,
-    EVENT_OPEN_CP = 402, EVENT_MAIN = 406
+    EVENT_OPEN_CP = 402, EVENT_MAIN = 406, EVENT_PHONES = 634, EVENT_PHONE = 635
 };
+#else
+extern "C" void cicplay_night(int);   /* the test's, in place of libcicplay's */
 #endif /* !CPL_HMI_HOST_TEST */
 /* enum airplay_button values (src/airplay/airplay.h), passed through cicplay_input. */
 enum { AP_BUTTON_SELECT = 0, AP_BUTTON_HOME = 1, AP_BUTTON_BACK = 2,
@@ -1732,8 +1732,11 @@ enum { JOB_CONNECT_AUTO = 1, JOB_VOICE = 2 /* only a tick: voice_tick() runs in 
        JOB_CIC_HOME = 4 /* MFL button mapped to cic_home: switch to CIC Main Menu on HMI thread */,
        JOB_PREP = 8 /* the display start's steps that need nothing of the phone, during its handshake (display_prep) */,
        JOB_SRC_APP = 16 /* after the stock RADIO key: read which application HmiMain switched to (src_app_job) */,
-       JOB_SRC_BACK = 32 /* page 410 shown again right after it: that application set again (src_back_job) */ };
+       JOB_SRC_BACK = 32 /* page 410 shown again right after it: that application set again (src_back_job) */,
+       JOB_RUN = 64 /* one-shot callback from CPPlugin.so to run on the HMI thread (cicplay_hmi_run) */ };
 static int g_hmi_jobs = 0;
+static void (*g_run_fn)(void*) = 0;
+static void* g_run_arg = 0;
 static char g_auto_text[160];
 static AutoPlayer g_auto_player;
 static int auto_is_shutdown() {
@@ -2331,7 +2334,10 @@ static void auto_tick(void* app) {
     pthread_mutex_lock(g_auto_mtx);
     int command = g_auto_command; g_auto_command = 0; int abort = g_auto_abort;
     int jobs = g_hmi_jobs; g_hmi_jobs = 0;
+    void (*run_fn)(void*) = 0; void* run_arg = 0;
+    if (jobs & JOB_RUN) { run_fn = g_run_fn; run_arg = g_run_arg; g_run_fn = 0; g_run_arg = 0; }
     pthread_mutex_unlock(g_auto_mtx);
+    if (run_fn) run_fn(run_arg);
     if (jobs & JOB_CONNECT_AUTO) do_connect(app, 1);
     if ((jobs & JOB_CIC_HOME) && g_live_disp && !g_cam) tui_go_cic_home("mfl -> CIC Home");
     if (jobs & JOB_SRC_APP) src_app_job();
@@ -2521,7 +2527,7 @@ static void auto_runtime_init() {
     if (!g_iba_queue_ready) g_iba_queue_ready = pthread_mutex_init(g_iba_queue_mtx, 0) == 0;
     if (!g_auto_ready || !g_iba_queue_ready) return;
     pthread_mutex_lock(g_iba_queue_mtx); ++g_iba_epoch; if (!g_iba_epoch) ++g_iba_epoch; pthread_mutex_unlock(g_iba_queue_mtx);
-    pthread_mutex_lock(g_auto_mtx); g_auto_shutdown = 0; g_auto_worker = 0; g_auto_command = 0; g_auto_need_tick = 0; g_auto_abort = 0; g_hmi_jobs = 0; g_auto_phase_seen = AUTO_IDLE; g_auto_text[0] = 0; pthread_mutex_unlock(g_auto_mtx);
+    pthread_mutex_lock(g_auto_mtx); g_auto_shutdown = 0; g_auto_worker = 0; g_auto_command = 0; g_auto_need_tick = 0; g_auto_abort = 0; g_hmi_jobs = 0; g_run_fn = 0; g_run_arg = 0; g_auto_phase_seen = AUTO_IDLE; g_auto_text[0] = 0; pthread_mutex_unlock(g_auto_mtx);
     g_auto_player.reset();
 }
 static void auto_runtime_shutdown() {
@@ -3559,7 +3565,7 @@ static void dark_line() {
     if (!g_dark_told) { ui(g_app, MODEL_DARK_LINE, g_dark_mode == DARK_NEVER ? "" : CPL_MSG_DARK_NEXT); return; }
     int b = dark_by_beam(g_dark_s[0].last), d = dark_by_day(g_dark_s[1].last);
     char t[96]; unsigned n = put_str(t, 0, CPL_MSG_DARK_BEAM);
-    n = put_str(t, n, b < 0 ? CPL_MSG_DARK_UNKNOWN : b ? CPL_MSG_SET_ON : CPL_MSG_SET_OFF);
+    n = put_str(t, n, b < 0 ? CPL_MSG_DARK_UNKNOWN : b ? CPL_MSG_DARK_ON : CPL_MSG_DARK_OFF);
     n = put_str(t, n, CPL_MSG_DARK_DAY);
     n = put_str(t, n, d < 0 ? CPL_MSG_DARK_UNKNOWN : d ? CPL_MSG_DARK_IS_NIGHT : CPL_MSG_DARK_IS_DAY);
     t[n] = 0; ui(g_app, MODEL_DARK_LINE, t);
@@ -5233,7 +5239,7 @@ enum {
     SET_ACTIONS = 3,
     SET_M_TITLE = 550, SET_M_LOGS = 551, SET_M_AUTO = 552, SET_M_NOTE = 553,   /* texts */
     SET_T_LOGS = 560, SET_T_AUTO = 561,                                        /* ticks */
-    SET_EV_PAGE = 650
+    SET_EV_PAGE = 524                                                          /* actionEvent 524 -> hmiAction 523 -> page 600 */
 };
 static volatile int g_set_auto = 0;      /* auto-open's tick */
 static volatile int g_set_failed = 0;    /* the last change could not be saved */
@@ -5538,4 +5544,16 @@ extern "C" void cicplay_hmi_status(void* app, const char* en) {
  * CPPlugin.so is to switch logging on or off itself (it owns logs.on and its own flag). */
 extern "C" int cicplay_hmi_settings(void* app, int i) {
     return app && i >= 0 && i < SET_ACTIONS ? set_action(app, i) : 0;
+}
+
+/* Run a one-shot callback on HmiMain's HMI thread through the executor (used by CPPlugin.so to load its HDD XML
+ * when the HDD mounted after CHmiGenMain::start()). Returns 1 if posted, 0 if the executor is not usable. */
+extern "C" int cicplay_hmi_run(void (*fn)(void*), void* arg) {
+    if (!fn || !g_auto_ready || !g_iba_marshal_ok || auto_is_shutdown()) return 0;
+    pthread_mutex_lock(g_auto_mtx);
+    g_run_fn = fn;
+    g_run_arg = arg;
+    g_hmi_jobs |= JOB_RUN;
+    pthread_mutex_unlock(g_auto_mtx);
+    return auto_request(0);
 }

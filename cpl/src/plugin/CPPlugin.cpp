@@ -109,11 +109,13 @@ namespace {
 /* IDs must match CPPlugin.xml. */
 enum {
     ACTION_BACK_MAIN = 303,
-    ACTION_CONNECT = 381, ACTION_DISCONNECT = 387, ACTION_LOGS = 304,
-    ACTION_AUTO = 389,
+    ACTION_CONNECT = 381, ACTION_DISCONNECT = 387,
     ACTION_PHONES = 610, ACTION_PHONE_ROW = 611, /* 611..616 */
     ACTION_PHONE_ADD = 617, ACTION_PHONE_CONNECT = 618, ACTION_PHONE_MAIN = 619, ACTION_PHONE_REMOVE = 620,
     PAGE_PHONES = 40, PAGE_PHONES_FIRST = 41, PAGE_PHONE = 50, PAGE_PHONE_FIRST = 51,
+    MODEL_PHONE_ROW = 621, MODEL_PHONES_LINE = 627, /* 621..626; libcicplay's cpl_hmi.cpp fills them */
+    MODEL_PHONE_CONNECT = 628, MODEL_PHONE_MAIN = 629, MODEL_PHONE_REMOVE = 630, MODEL_PHONE_LINE = 631,
+    EVENT_PHONES = 634, EVENT_PHONE = 635,
     ACTION_DARK_PAGE = 390, ACTION_DARK_FIRST = 391,   /* 391..394: the modes of dark_mode.h in order */
     MODEL_DARK_FIRST = 395, MODEL_DARK_LINE = 399,     /* 395..398: those buttons' texts */
     PAGE_DARK = 30, PAGE_DARK_FIRST = 31, EVENT_DARK = 407,
@@ -189,6 +191,7 @@ static volatile int sh_ui_ready = 0;
 static int sh_hmi_tid = -1;
 static void* sh_hmi_pu = 0;
 static unsigned long sh_hmi_pu_fn = 0;
+static volatile int sh_menu_loaded = 0;   /* PluginApp::start() + activate() succeeded */
 
 struct ShUiGuard {
     int locked;
@@ -234,8 +237,8 @@ static void sh_widen(const char* text, unsigned short* out, unsigned cap) {
 }
 /* One UTF-16 unit as Latin-1; Polish letters lose their accent. */
 static char sh_latin(unsigned short c) {
-    static const unsigned short kFrom[16] = {0x104, 0x105, 0x106, 0x107, 0x118, 0x119, 0x141, 0x142,
-                                             0x143, 0x144, 0x15a, 0x15b, 0x179, 0x17a, 0x17b, 0x17c};
+    static const unsigned short kFrom[16] = {0x104, 0x105, 0x106, 0x107, 0x118, 0x119, 0x141, 0x142, 0x143, 0x144,
+                                             0x15a, 0x15b, 0x179, 0x17a, 0x17b, 0x17c};
     static const char kTo[] = "AaCcEeLlNnSsZzZz";
     if (c < 0x100) return (char)c;
     for (int i = 0; i < 16; ++i)
@@ -243,7 +246,7 @@ static char sh_latin(unsigned short c) {
     return '?';
 }
 static void sh_ui(void* a, unsigned m, const char* v) {
-    if (!a) return;
+    if (!a || !sh_menu_loaded) return;
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(a);
     if (!v) v = "";
     unsigned short w[400];
@@ -264,7 +267,7 @@ static void sh_ui(void* a, unsigned m, const char* v) {
     sh_wide_dtor(&str);
 }
 static int sh_tick(void* a, unsigned m, int on) {
-    if (!a || !sh_tick_update) return 0;
+    if (!a || !sh_tick_update || !sh_menu_loaded) return 0;   /* as sh_ui: no model before the menu is loaded */
     ShUiGuard g;
     sh_tick_update(static_cast<bmw::PluginApp*>(a), m, on != 0);
     return 1;
@@ -282,7 +285,7 @@ static void sh_buttons(void* a) {
     sh_ui(a, MODEL_GAP, " ");
 }
 static void sh_trigger_event(void* a, unsigned e) {
-    if (a) static_cast<bmw::PluginApp*>(a)->triggerEvent(e);
+    if (a && sh_menu_loaded) static_cast<bmw::PluginApp*>(a)->triggerEvent(e);
 }
 static int sh_spawn(void* (*fn)(void*)) {
     int tid = 0; int rc = pthread_create(&tid, 0, fn, 0);
@@ -316,6 +319,7 @@ static int sh_parcel_text(const bmw::Parcel& parcel, char* text, unsigned cap) {
 static void sh_language_request(void* app);
 /* From libcicplay's Connect (HMI thread), also the one auto-open makes, where no page has been opened yet. */
 static void sh_location_activate(void* app) {
+    if (!sh_menu_loaded) return;
     sh_language_request(app);
     if (g_vd.ok && app) g_vd.activate(static_cast<bmw::PluginApp*>(app), DATA_LOCATION, true);
 }
@@ -325,9 +329,11 @@ static const cpl_hmi_ops* sh_hmi = 0;
 typedef void (*HmiLangFn)(int);
 typedef void (*HmiStatusFn)(void*, const char*);
 typedef int (*HmiSettingsFn)(void*, int);
+typedef int (*HmiRunFn)(void (*)(void*), void*);
 static HmiLangFn sh_hmi_lang = 0;       /* libcicplay's cicplay_hmi_lang (optional export) */
 static HmiStatusFn sh_hmi_status = 0;   /* libcicplay's cicplay_hmi_status (optional export) */
 static HmiSettingsFn sh_hmi_settings = 0;   /* libcicplay's cicplay_hmi_settings (optional export) */
+static HmiRunFn sh_hmi_run = 0;         /* libcicplay's cicplay_hmi_run (optional export) */
 static const char* sh_own_status = 0;   /* the shim's last own status text (English) while libcicplay is not loaded */
 /* A status text of the shim's own. With libcicplay loaded it goes through it: translated there (the shim has no room
  * for those texts), and kept there as the newest status line, so a language change cannot bring back an older one. */
@@ -367,7 +373,8 @@ static int load_hmi(void* app) {
 #ifdef CPL_HMI_HOST_TEST
         const cpl_hmi_ops* ops = cicplay_hmi_bind(&host);
         if (ops && ops->version == CPL_HMI_API_VERSION) {
-            sh_hmi_lang = &cicplay_hmi_lang; sh_hmi_status = &cicplay_hmi_status; sh_hmi = ops; ok = 1;
+            sh_hmi_lang = &cicplay_hmi_lang; sh_hmi_status = &cicplay_hmi_status; sh_hmi_run = &cicplay_hmi_run;
+            sh_hmi = ops; ok = 1;
         }
 #else
         if (!sh_file_exists(CPL_LIB)) { sh_clog("install: " CPL_LIB " missing"); sh_status(app, CPL_MSG_LIB_MISSING); }
@@ -381,7 +388,8 @@ static int load_hmi(void* app) {
                     sh_hmi_lang = (HmiLangFn)dlsym(h, "cicplay_hmi_lang");
                     sh_hmi_status = (HmiStatusFn)dlsym(h, "cicplay_hmi_status");
                     sh_hmi_settings = (HmiSettingsFn)dlsym(h, "cicplay_hmi_settings");
-                    sh_hmi = ops; ok = 1;   /* last: onLanguage and onSetting use the three as soon as it is set */
+                    sh_hmi_run = (HmiRunFn)dlsym(h, "cicplay_hmi_run");
+                    sh_hmi = ops; ok = 1;   /* last: onLanguage and onSetting use the others as soon as it is set */
                 }
                 else { sh_clog("install: libcicplay's cicplay_hmi_bind missing or another API version"); sh_status(app, CPL_MSG_LIB_INCOMPATIBLE); }
             }
@@ -414,8 +422,116 @@ static void hmi_test_bind(bmw::PluginApp* a) {
     g_host.trigger_event = &sh_trigger_event;
     g_host.location_activate = &sh_location_activate;
     sh_hmi = &kHmiOps;
+    sh_menu_loaded = 1;
 }
 #endif
+
+/* ---------------- deferred plugin start (CPPlugin.xml on HDD) ---------------- */
+/* HmiMain's CAppManager calls PluginApp::start() (vtable slot 2) at ~9.8 s into boot, which reads
+ * DescFile into CLocalCommAdapter. Later (~17-21 s, HMI thread, once CHmiIntegrator and CMainMenuApp
+ * are initialized), CHmiGenMain::start() calls PluginApp::activate() (vtable slot 4) for autoStart
+ * plugins. Wrapping those two slots defers reading DescFile (/mnt/hbdebug/cpl/CPPlugin.xml) out of
+ * early boot: start() returns true without opening the file so ManagedPluginApp reaches state 4, and
+ * activate() runs the real start()+activate() on the HMI thread once the XML is present (or lets
+ * ao_thread retry via libcicplay's cicplay_hmi_run() if the HDD mounted even later). */
+typedef bool (*PluginAppBoolFn)(bmw::PluginApp*);
+static unsigned long* sh_native_vt = 0;
+static unsigned long sh_vt_buf[34]; /* [0]=offset-to-top, [1]=typeinfo, [2..33]=up to 32 primary virtual slots */
+static PluginAppBoolFn sh_real_start = 0;
+static PluginAppBoolFn sh_real_activate = 0;
+static volatile int sh_hmi_ready = 0;   /* CHmiGenMain::start() reached activate() */
+static volatile int sh_menu_posted = 0; /* deferred load job posted to HMI thread */
+static volatile int sh_menu_no_hmi = 0; /* logged once if no HMI marshal on B0909/B1003 */
+static long sh_menu_post_ms = 0;
+static unsigned long sh_menu_mtx[16];
+static int sh_menu_mtx_ready = 0;
+
+static int sh_menu_load(bmw::PluginApp* app) {
+    if (!app || sh_menu_loaded || g_ao_quit) return sh_menu_loaded;
+    if (!sh_logs && sh_file_exists(CPL_LOGS_ON)) sh_logs = 1;
+    if (!sh_file_exists(CPL_XML)) return 0;
+    if (sh_menu_mtx_ready) pthread_mutex_lock(sh_menu_mtx);
+    int already = sh_menu_loaded || !sh_app || g_ao_quit;
+    if (!already && sh_native_vt) *reinterpret_cast<unsigned long**>(app) = sh_native_vt;
+    if (sh_menu_mtx_ready) pthread_mutex_unlock(sh_menu_mtx);
+    if (already) return sh_menu_loaded;
+    if (!sh_real_start || !sh_real_start(app)) {
+        sh_clog("[cpl.menu.start_failed] deferred plugin start failed");
+        return 0;
+    }
+    /* On B0909 and B1009, CLocalCommAdapter::activateApp() returns 0 even on success, so
+     * PluginApp::activate() returns false even when the HMI menu integrated cleanly.
+     * start() returning true guarantees DescFile was read into CLocalCommAdapter. */
+    if (sh_real_activate) sh_real_activate(app);
+    sh_menu_loaded = 1;
+    sh_menu_posted = 0;
+    sh_clog("[cpl.menu.loaded] HMI menu loaded from " CPL_XML);
+    return 1;
+}
+
+static void sh_menu_load_cb(void* arg) {
+    sh_menu_posted = 0;
+    sh_menu_load(static_cast<bmw::PluginApp*>(arg));
+}
+
+static bool sh_plugin_start(bmw::PluginApp*) {
+    if (!sh_logs && sh_file_exists(CPL_LOGS_ON)) sh_logs = 1;
+    sh_clog("[cpl.menu.defer] plugin start deferred until HMI ready");
+    return true;
+}
+
+static bool sh_plugin_activate(bmw::PluginApp* app) {
+    sh_hmi_ready = 1;
+    if (!sh_menu_load(app) && sh_logs) sh_clog("[cpl.menu.wait_hdd] XML not ready at HMI start, waiting for HDD");
+    return true;
+}
+
+static int sh_vt_install(bmw::PluginApp* app) {
+    unsigned long* orig = *reinterpret_cast<unsigned long**>(app);
+    if (!orig || !orig[2] || !orig[4]) return 0;
+    sh_native_vt = orig;
+    sh_real_start = reinterpret_cast<PluginAppBoolFn>(orig[2]);
+    sh_real_activate = reinterpret_cast<PluginAppBoolFn>(orig[4]);
+    sh_vt_buf[0] = orig[-2];
+    sh_vt_buf[1] = orig[-1];
+    for (unsigned i = 0; i < 32; ++i) {
+        sh_vt_buf[2 + i] = orig[i];
+        if (i >= 6 && orig[i] == (unsigned long)(-4L)) break;
+    }
+    sh_vt_buf[2 + 2] = reinterpret_cast<unsigned long>(&sh_plugin_start);
+    sh_vt_buf[2 + 4] = reinterpret_cast<unsigned long>(&sh_plugin_activate);
+    *reinterpret_cast<unsigned long**>(app) = &sh_vt_buf[2];
+    return 1;
+}
+
+static void sh_menu_try_deferred() {
+    if (sh_menu_loaded || !sh_hmi_ready || !sh_app || g_ao_quit) return;
+    if (!sh_file_exists(CPL_XML)) return;
+    if (!sh_logs && sh_file_exists(CPL_LOGS_ON)) sh_logs = 1;
+    if (sh_menu_posted) {
+        if (sh_mono_ms() - sh_menu_post_ms < 15000L) return;
+        sh_menu_posted = 0;
+    }
+    if (load_hmi(0) && sh_hmi_run) {
+        sh_menu_posted = 1;
+        sh_menu_post_ms = sh_mono_ms();
+        if (sh_hmi_run(&sh_menu_load_cb, sh_app)) {
+            sh_clog("[cpl.menu.deferred] HMI menu load posted to HMI thread");
+            return;
+        }
+        sh_menu_posted = 0;
+    }
+    /* Fallback when libcicplay / HMI executor is unavailable: B1009+ CHmiIntegrator marshals
+     * cross-thread calls itself; B0909 (0x08a1c9f4) and B1003 (0x08aa2d50) do not. */
+    if (sh_hmi_pu_fn == 0x08a1c9f4UL || sh_hmi_pu_fn == 0x08aa2d50UL) {
+        if (!sh_menu_no_hmi) {
+            sh_menu_no_hmi = 1;
+            sh_clog("[cpl.menu.no_hmi] deferred HMI menu load skipped: no HMI executor on this build");
+        }
+        return;
+    }
+    sh_menu_load(sh_app);
+}
 
 /* ---------------- early HMI ProcUnit capture (on HMI thread at cpl_create) ---------------- */
 /* Known IbaCurrentPU addresses across all supported HmiMain profiles (iba_profiles.h);
@@ -563,6 +679,49 @@ static bool onTuiVideoParcel(void*, const bmw::Parcel& p) {
     return false;
 }
 
+/* ---------------- "Dark mode" page ---------------- */
+static int sh_dark_mode() {
+    char t[16]; int f = open(CPL_DARK_TXT, 0 /* O_RDONLY */), n = f < 0 ? 0 : read(f, t, sizeof t);
+    if (f >= 0) close(f);
+    return dark_mode_of(t, n);
+}
+/* Written beside the old one first: a power cut leaves one or the other. */
+static int sh_dark_save(int mode) {
+    const char* w = dark_word(mode); int n = 0, ok;
+    while (w[n]) ++n;
+    int f = open(CPL_DARK_TXT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (f < 0) return 0;
+    ok = write(f, w, n) == n; fsync(f); close(f);
+    return ok && rename(CPL_DARK_TXT ".new", CPL_DARK_TXT) == 0;
+}
+static void sh_dark_show(void* app, int mode) {
+    static const char* const kText[DARK_MODES] = {CPL_MSG_DARK_NEVER, CPL_MSG_DARK_LIGHTS, CPL_MSG_DARK_NIGHT, CPL_MSG_DARK_ALWAYS};
+    for (int m = 0; m < DARK_MODES; ++m) {
+        char b[64]; unsigned n = sh_put_str(b, 0, kText[m]);
+        if (m == mode) n = sh_put_str(b, n, CPL_MSG_DARK_CHOSEN);
+        b[n] = 0; sh_ui(app, MODEL_DARK_FIRST + m, b);
+    }
+    if (sh_hmi) sh_hmi->on_dark(app, mode);
+}
+static bool onDarkFocus(void* obj, const KeyMap&) { sh_dark_show(obj, sh_dark_mode()); return false; }
+static bool onDarkParcel(void* obj, const bmw::Parcel&) { sh_dark_show(obj, sh_dark_mode()); return false; }
+static bool onDarkPage(void* obj, const bmw::Parcel&) {
+    sh_dark_show(obj, sh_dark_mode());
+    sh_trigger_event(obj, EVENT_DARK);
+    return true;
+}
+static bool dark_choose(void* obj, int mode) {
+    int ok = sh_dark_save(mode);
+    sh_clog_val("dark mode chosen (0 never, 1 with the lights, 2 at night, 3 always)", mode);
+    if (!ok) sh_clog("dark mode: could not be saved");
+    sh_dark_show(obj, ok ? mode : sh_dark_mode());
+    return true;
+}
+static bool onDarkNever(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_NEVER); }
+static bool onDarkLights(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_WITH_LIGHTS); }
+static bool onDarkNight(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_AT_NIGHT); }
+static bool onDarkAlways(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_ALWAYS); }
+
 /* ---------------- the CIC's language ---------------- */
 /* Two sources, with the same numbers. First what HmiMain shows its own menus in, read from its text database
  * (sh_lang_menus). If that cannot be found, the RHMI request model 431 (mmi.language), registered and read like
@@ -617,52 +776,6 @@ static void* lang_thread(void*) {
     return 0;
 }
 
-/* ---------------- "Dark mode" page ---------------- */
-static int sh_dark_mode() {
-    char t[16]; int f = open(CPL_DARK_TXT, 0 /* O_RDONLY */), n = f < 0 ? 0 : read(f, t, sizeof t);
-    if (f >= 0) close(f);
-    return dark_mode_of(t, n);
-}
-/* Written beside the old one first: a power cut leaves one or the other. */
-static int sh_dark_save(int mode) {
-    const char* w = dark_word(mode); int n = 0, ok;
-    while (w[n]) ++n;
-    int f = open(CPL_DARK_TXT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (f < 0) return 0;
-    ok = write(f, w, n) == n; fsync(f); close(f);
-    return ok && rename(CPL_DARK_TXT ".new", CPL_DARK_TXT) == 0;
-}
-static void sh_dark_show(void* app, int mode) {
-    static const char* const kText[DARK_MODES] = {CPL_MSG_DARK_NEVER, CPL_MSG_DARK_LIGHTS, CPL_MSG_DARK_NIGHT, CPL_MSG_DARK_ALWAYS};
-    for (int m = 0; m < DARK_MODES; ++m) {
-        char b[64]; unsigned n = sh_put_str(b, 0, kText[m]);
-        if (m == mode) n = sh_put_str(b, n, CPL_MSG_DARK_CHOSEN);
-        b[n] = 0; sh_ui(app, MODEL_DARK_FIRST + m, b);
-    }
-    if (sh_hmi) sh_hmi->on_dark(app, mode);
-}
-static bool onDarkFocus(void* obj, const KeyMap&) { sh_dark_show(obj, sh_dark_mode()); return false; }
-static bool onDarkParcel(void* obj, const bmw::Parcel&) { sh_dark_show(obj, sh_dark_mode()); return false; }
-static bool onDarkPage(void* obj, const bmw::Parcel&) {
-    sh_dark_show(obj, sh_dark_mode());
-    sh_trigger_event(obj, EVENT_DARK);
-    return true;
-}
-static bool dark_choose(void* obj, int mode) {
-    int ok = sh_dark_save(mode);
-    sh_clog_val("dark mode chosen (0 never, 1 with the lights, 2 at night, 3 always)", mode);
-    if (!ok) sh_clog("dark mode: could not be saved");
-    sh_dark_show(obj, ok ? mode : sh_dark_mode());
-    return true;
-}
-static bool onDarkNever(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_NEVER); }
-static bool onDarkLights(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_WITH_LIGHTS); }
-static bool onDarkNight(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_AT_NIGHT); }
-static bool onDarkAlways(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_ALWAYS); }
-
-/* ---------------- mmi.language (RHMI request model 431) ---------------- */
-/* Registered and read like vehicle.location (onLocation). Asked for when the page opens and on Connect (also
- * auto-open's), until a number has come; the CIC then sends it again whenever the language is changed. */
 typedef bool (*ReadU32)(const bmw::Parcel*, unsigned*);
 static ReadU32 sh_read_u32 = 0;
 static int sh_lang_model = 0;   /* 1 handler added */
@@ -695,6 +808,12 @@ static void sh_language_request(void* app) {
     bmw::PluginApp* a = static_cast<bmw::PluginApp*>(app);
     if (sh_lang_tries > 2) g_vd.activate(a, DATA_LANGUAGE, false);
     g_vd.activate(a, DATA_LANGUAGE, true);
+}
+
+/* ---------------- "Phones" pages: all in libcicplay (cpl_hmi.cpp) ---------------- */
+static bool phones(void* obj, int what) {
+    if (load_hmi(obj)) sh_hmi->on_phones(obj, what);
+    return true;
 }
 template <int What> static bool onPhones(void* obj, const bmw::Parcel&) { return phones(obj, What); }
 template <int What> static bool onPhonesFocus(void* obj, const KeyMap&) { if (sh_hmi) sh_hmi->on_phones(obj, What); return false; }
@@ -769,9 +888,8 @@ static void key_handlers(bmw::PluginApp* app) {
     AddMap add_map = self ? (AddMap)dlsym(self, "_ZN3bmw9PluginApp17addHandlerWithMapEjRKNS_8DelegateIbRKNS_3MapIjNS_7VariantEEEvvvEE") : 0;
     AddMapSub add_map_sub = self ? (AddMapSub)dlsym(self, "_ZN3bmw9PluginApp17addHandlerWithMapEjjRKNS_8DelegateIbRKNS_3MapIjNS_7VariantEEEvvvEE") : 0;
     if (add_map && add_map_sub) {
-        KeyHandler keys = {app, &onKeys}, focus = {app, &onFocus}, vis = {app, &onVisible}, page = {app, &onPageFocus};
-        KeyHandler list = {app, &onPhonesFocus<CPL_PHONES_SHOW>}, one = {app, &onPhonesFocus<CPL_PHONE_SHOW>};
         KeyHandler keys = {app, &onKeys}, focus = {app, &onFocus}, vis = {app, &onVisible}, page = {app, &onPageFocus}, dark = {app, &onDarkFocus};
+        KeyHandler list = {app, &onPhonesFocus<CPL_PHONES_SHOW>}, one = {app, &onPhonesFocus<CPL_PHONE_SHOW>};
         add_map(app, CP_KEYS, keys);
         add_map_sub(app, CP_SCREEN, 1, focus);
         add_map_sub(app, CP_SCREEN, CP_EVENT_VISIBLE, vis);
@@ -992,7 +1110,12 @@ static void* ao_thread(void*) {
        ao_loop only looks whether the marker is there. */
     sh_auto_crash();
     int lib_failed = 0;
-    while (!g_ao_quit && sh_app && !sh_hmi) {
+    while (!g_ao_quit && sh_app && (!sh_menu_loaded || !sh_hmi)) {
+        if (!sh_menu_loaded) {
+            sh_menu_try_deferred();
+            if (!sh_menu_loaded) { sleep(1); continue; }
+        }
+        if (sh_hmi) break;
         int crash = sh_auto_crash();
         int off = sh_file_exists(CPL_AUTO_OFF);
         early_usb_seen();
@@ -1005,7 +1128,10 @@ static void* ao_thread(void*) {
         }
         sleep(1);
     }
-    if (!g_ao_quit && sh_app && sh_hmi) sh_hmi->ao_loop(&g_ao_quit);
+    if (!g_ao_quit && sh_app && sh_hmi && sh_menu_loaded) {
+        sh_auto_crash();   /* HDD may have mounted after the initial delay */
+        sh_hmi->ao_loop(&g_ao_quit);
+    }
     return 0;
 }
 
@@ -1021,8 +1147,6 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     sh_add(app, ACTION_CONNECT, &onConnect);
     sh_add(app, ACTION_DISCONNECT, &onDisconnect);
     for (int i = 0; i < ACTION_SET_COUNT; ++i) { Handler h; h.object = &sh_set_obj[i]; h.stub = &onSetting; app->addHandler(ACTION_SET_FIRST + i, h); }
-    sh_add(app, ACTION_AUTO, &onAuto);
-    sh_add(app, ACTION_LOGS, &onLogs);
     sh_add(app, ACTION_PHONES, &onPhones<CPL_PHONES_OPEN>);
     sh_add(app, ACTION_PHONE_ROW + 0, &onPhones<CPL_PHONE_ROW + 0>);
     sh_add(app, ACTION_PHONE_ROW + 1, &onPhones<CPL_PHONE_ROW + 1>);
@@ -1045,6 +1169,15 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     sh_hmi_tid = pthread_self();
     sh_ui_ready = (pthread_mutex_init(sh_ui_mtx, 0) == 0);
     sh_lib_ready = (pthread_mutex_init(sh_lib_mtx, 0) == 0);
+    sh_menu_mtx_ready = (pthread_mutex_init(sh_menu_mtx, 0) == 0);
+    sh_hmi_ready = 0;
+    sh_menu_loaded = 0;
+    sh_menu_posted = 0;
+    sh_menu_no_hmi = 0;
+    sh_native_vt = 0;
+    sh_real_start = 0;
+    sh_real_activate = 0;
+    if (!sh_vt_install(app)) sh_menu_loaded = 1;
     unlink(CPL_ROUTE_LOCK);   /* left by an HmiMain that died while CarPlay held the route */
     sh_app = app;
     capture_hmi_pu();
@@ -1057,8 +1190,11 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
 extern "C" void cpl_destroy(void* app) {
     if (!app) return;
     g_ao_quit = 1;
-    if (sh_hmi) sh_hmi->destroy();
+    if (sh_menu_mtx_ready) pthread_mutex_lock(sh_menu_mtx);
     sh_app = 0;
+    if (sh_native_vt) *reinterpret_cast<unsigned long**>(app) = sh_native_vt;
+    if (sh_menu_mtx_ready) pthread_mutex_unlock(sh_menu_mtx);
+    if (sh_hmi) sh_hmi->destroy();
     typedef void (*DeletingDestructor)(void*);
     DeletingDestructor* nativeVtable = *reinterpret_cast<DeletingDestructor**>(app);
     nativeVtable[1](app);     /* native deleting destructor: framework allocator + cleanup */

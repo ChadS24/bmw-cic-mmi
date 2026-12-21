@@ -99,6 +99,17 @@ The scroll wheel as the iDrive knob: `mfl_wheel=knob`, `mfl_wheel_press=select`,
 
 If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_home` binding stay stock CIC so you cannot be stranded without a CIC Main Menu button.
 
+## Dark mode
+
+**Apple CarPlay > Dark mode** sets when CarPlay is dark. A choice applies at once; only in a session that began with "Never" it applies from the next Connect. It is kept in `/mnt/hbdebug/cpl/dark.txt`, which the installer never touches.
+
+- **Never** (default): CarPlay looks as it did without this setting.
+- **With lights on**: while the dipped beam is on, also in daylight when it rains.
+- **At night**: by the car's own day / night signal, which the CIC's map follows when its colours are automatic. A car that does not send it gets "With lights on".
+- **Always**.
+
+"With lights on" and "At night" need the car's signals. The line under the choices shows what the car says now.
+
 ## Settings on the CIC (Settings button)
 
 The CarPlay page has three buttons, Connect, Disconnect and **Settings**, then a blank line and the status line
@@ -124,32 +135,23 @@ pages, so the knob passes over them. The page's title is its hmiState's `textMod
 `text`. The texts and ticks come from libcicplay.so, which the Settings button loads as Connect does; should HmiMain lack
 that `updateModel`, a row that is on has a `*` before its name.
 
-## Dark mode
-
-**Apple CarPlay > Dark mode** sets when CarPlay is dark. A choice applies at once; only in a session that began with "Never" it applies from the next Connect. It is kept in `/mnt/hbdebug/cpl/dark.txt`, which the installer never touches.
-
-- **Never** (default): CarPlay looks as it did without this setting.
-- **With lights on**: while the dipped beam is on, also in daylight when it rains.
-- **At night**: by the car's own day / night signal, which the CIC's map follows when its colours are automatic. A car that does not send it gets "With lights on".
-- **Always**.
-
-"With lights on" and "At night" need the car's signals, read in `B1107-501-1123B` (tested in a car) and `9283417A` (`B1107-501-1123L`, not yet tested in a car). The line under the choices shows what the car says now.
-
 ## Languages
 
-The CarPlay page follows the language set on the CIC: the button labels, the settings line under them and the status
-line are shown in English, German, French, Italian, Spanish, Dutch, Portuguese or Polish (any other language: English).
-CPPlugin.so reads the CIC's RHMI data model `mmi.language` the same way it reads `vehicle.location`, so no HmiMain
-addresses are involved and every supported build gets it; a language change shows up while the page is open. It asks for
-the value when the page opens and on Connect, until the CIC has sent it once. Texts go to the CIC as UTF-16, so accents
-and Polish letters come out right (should HmiMain lack the functions for that, as Latin-1, with the Polish letters
-written without their accents).
+The CarPlay page follows the language set on the CIC: the button labels, the settings page with its title and the
+status line are shown in English, German, French, Italian, Spanish, Dutch, Portuguese or Polish (any other language:
+English).
+CPPlugin.so looks once a second, and when the page opens, at which language HmiMain shows its own menus in, so a
+language that is known late or changed shows up while the page is open. It finds this through HmiMain's exported symbols
+(`TextDatabaseSubsystem::m_pInstance` and the vtables of the objects behind it), not by address, and checks the objects'
+classes before reading; the layout behind them was checked on B1107-501-1123S only. If it is not found,
+CPPlugin.so uses the RHMI data model `mmi.language`, read like `vehicle.location` and asked for when the page opens, on
+Connect and on Settings and its rows until the CIC has sent it once. Texts go to the CIC as UTF-16, so accents and
+Polish letters come out right (should HmiMain lack the functions for that, as Latin-1, with the Polish letters written without their accents).
 
 The English texts are in `src/cic/cpl_messages.h`, their translations in `src/cic/cpl_i18n.h`. CPPlugin.so (NOR flash)
 holds only the button labels and the idle status "Waiting"; every other text is translated by libcicplay.so, so a status
 shown before libcicplay.so is loaded (for example "Corrupt Install") stays English. `plugin.log` is always English and
 records both language numbers and every request, answer and page update.
-
 
 ## Phones
 

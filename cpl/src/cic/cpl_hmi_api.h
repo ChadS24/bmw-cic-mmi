@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define CPL_HMI_API_VERSION 4
+#define CPL_HMI_API_VERSION 6
 
 /* What on_phones is told: a page shown, or a button of the "Phones" pages pressed. */
 enum {
