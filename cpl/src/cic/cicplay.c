@@ -102,6 +102,7 @@ static volatile enum airplay_state g_state = AIRPLAY_STATE_LISTENING;
  * not stay on "connecting" indefinitely. */
 #define AIRPLAY_CONNECT_MS 30000
 static volatile long long g_start_sent_ms;
+static volatile int g_dongle_lost; /* the last session ended because its Wi-Fi dongle was unplugged */
 /* Set once the phone has connected to AirPlay in this session. If it drops
  * back to LISTENING (e.g. an aborted pair-setup), the AIRPLAY_CONNECT_MS
  * timeout restarts so the page does not hang on "Waiting for the iPhone". */
@@ -1609,6 +1610,7 @@ static void *worker(void *arg)
     log_setup();
     LOGI(TAG, "=== libcicplay " CPL_VERSION " ===");
     g_start_sent_ms = 0;
+    g_dongle_lost = 0;
     g_phone_came = 0;
     pthread_mutex_lock(&g_lock);
     g_location_wanted = 0;
@@ -1858,12 +1860,16 @@ static void *worker(void *arg)
     } else {
         status(cp_usb_qnx_dead() ? CPL_MSG_USB_RESTARTING : CPL_MSG_CONNECT_USB);
         cp_usb_qnx_on_restart(on_usb_restart);
-        if (usb_iphone_open(NULL, CPL_STATE_DIR, 30000, &usb) < 0) {
-            snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_NO_IPHONE);
-            status(CPL_MSG_NO_IPHONE);
+        int urc = usb_iphone_open(NULL, CPL_STATE_DIR, 30000, &usb);
+        if (urc < 0) {
+            int denied = urc == USB_IPHONE_ERR_DENIED;
+            snprintf(g_result, sizeof(g_result), "%s",
+                     denied ? CPL_MSG_RESULT_PAIRING_DENIED : CPL_MSG_RESULT_NO_IPHONE);
+            status(denied ? CPL_MSG_PAIRING_DENIED : CPL_MSG_NO_IPHONE);
             goto stop;
         }
         usb_open = 1;
+        status(CPL_MSG_STATE_WAITING);
 
         struct iap2_wired_config wc;
         memset(&wc, 0, sizeof(wc));
@@ -1875,17 +1881,6 @@ static void *worker(void *arg)
         wc.hardware_version = "1.0";
         wc.usb_interface = 3;
         wc.available_current_ma = CPL_CHARGE_MA;
-        {
-            FILE *f = fopen(CPL_CHARGE_TXT, "r");
-            int v = -1;
-            if (f) {
-                if (fscanf(f, "%d", &v) == 1 && v >= 0 && v <= 65535)
-                    wc.available_current_ma = v;
-                fclose(f);
-            }
-            LOGI(TAG, "power source: availableCurrent=%dmA%s", wc.available_current_ma,
-                 f ? " (" CPL_CHARGE_TXT ")" : "");
-        }
         wc.ip_addresses[0] = usb.address;
         wc.ip_address_count = 1;
         wc.airplay_port = airplay_port(airplay);
@@ -1915,6 +1910,20 @@ static void *worker(void *arg)
     while (!g_stop && !g_closed) {
         struct timespec now;
         worker_wait(200);
+        /* The dongle's RX has ended: nothing comes from the phone any more, and with screen mirroring no timeout would
+           end the session. It ends now, also while waiting for the phone. */
+        if (wireless && wireless_ctx && cp_wireless_dongle_gone(wireless_ctx)) {
+            int unplugged = cp_rtl_qnx_gone();
+            LOGE(TAG, "[cicplay.wl.gone] the Wi-Fi dongle %s: the session ends now",
+                 unplugged ? "was unplugged" : "stopped answering (its USB failed)");
+            const char *why = unplugged ? CPL_MSG_RESULT_WL_UNPLUGGED : CPL_MSG_RESULT_WL_DONGLE;
+            pthread_mutex_lock(&g_lock);
+            snprintf(g_result, sizeof(g_result), "%s", why);
+            pthread_mutex_unlock(&g_lock);
+            status(why);
+            g_dongle_lost = unplugged;
+            break;
+        }
         if (wireless && wireless_ctx) {
             struct cp_stream *bt_stream = NULL;
             pthread_mutex_lock(&g_lock);
@@ -1929,6 +1938,8 @@ static void *worker(void *arg)
                 if (old_iap2)
                     iap2_client_stop(old_iap2);
 
+                /* A phone that just paired gets a Wi-Fi password no phone had before. */
+                (void)cp_wireless_rotate_if_paired(wireless_ctx);
                 struct iap2_wireless_config wic;
                 memset(&wic, 0, sizeof(wic));
                 wic.name = car_name();
@@ -2155,6 +2166,7 @@ int cicplay_busy(void) { return g_busy; }
 /* Non-zero once Disconnect (CICPLAY_IN_BYEBYE) asked the session to stop: the
  * cancel hook for the USB and pairing waits (usb_iphone_qnx.c). */
 int cicplay_stopping(void) { return g_stop; }
+void cicplay_set_status(const char *s) { status(s); }
 
 /* The returned text may change under the caller; CPPlugin copies it at once. */
 const char *cicplay_status(void) { return g_status; }
@@ -2359,3 +2371,5 @@ int cicplay_apple_present(void) { return cp_usb_qnx_apple_present() || cp_rtl_qn
 int cicplay_wired_present(void) { return cp_usb_qnx_apple_present(); }
 /* 1 if USB hung in the last session: the next Connect restarts io-usb first. CPPlugin then connects again by itself. */
 int cicplay_usb_hung(void) { return cp_usb_qnx_dead(); }
+/* 1 if the last session ended because its Wi-Fi dongle was unplugged: CPPlugin connects again when it is back. */
+int cicplay_dongle_lost(void) { return g_dongle_lost; }

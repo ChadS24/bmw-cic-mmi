@@ -943,6 +943,12 @@ void ap_mlme_init(struct ap_mlme *ap, const struct ap_mlme_cfg *cfg, const struc
                                   cfg->gtk);
 }
 
+void ap_mlme_set_pmk(struct ap_mlme *ap, const uint8_t pmk[WPA2_PMK_LEN])
+{
+    memcpy(ap->cfg.pmk, pmk, WPA2_PMK_LEN);
+    memcpy(ap->wpa2.pmk, pmk, WPA2_PMK_LEN);
+}
+
 void ap_mlme_free(struct ap_mlme *ap)
 {
     if (!ap)

@@ -11,7 +11,7 @@
  * CPPlugin), sent to the phone as the accessory's firmware version, written to
  * the stick's VERSION by cpl/tools/build.py (the installer's first line). Set
  * it for every stick. */
-#define CPL_VERSION "2026.12.16"
+#define CPL_VERSION "2026.12.19"
 #define CPL_DIR                                                                \
   "/mnt/hbdebug/cpl" /* HDD: binaries + MFi identity (installer) */
 #define CPL_LOGS_ON CPL_DIR "/logs.on" /* exists = logging enabled */
@@ -19,11 +19,9 @@
 #define CPL_LIB CPL_DIR "/libcicplay.so"
 #define CPL_XML CPL_DIR "/CPPlugin.xml" /* HMI menu description (HDD, loaded on deferred plugin start) */
 #define CPL_MFI_DIR CPL_DIR "/mfi" /* certificate.p7b + identity.pk8 */
-/* iAP2 PowerSourceUpdate: current the accessory offers the iPhone. 0 = tell it
- * not to charge; 500 = ordinary USB 2.0 data-port current. CPL_CHARGE_TXT
- * (0..65535 mA) replaces it. */
+/* iAP2 PowerSourceUpdate: current (mA) offered to the iPhone over USB (standard
+ * USB 2.0 data-port maximum). */
 #define CPL_CHARGE_MA 500
-#define CPL_CHARGE_TXT CPL_DIR "/charge.txt"
 #define CPL_ICONS_DIR                                                          \
   CPL_DIR "/icons" /* OEM exit icon PNGs + optional label.txt (installer) */
 #define CPL_OEM_LABEL "BMW" /* default oemIconLabel without icons/label.txt */
@@ -132,6 +130,9 @@
 #define CPL_USB_AGAIN_MAX                                                      \
   3 /* automatic Connects after a USB hang, per CIC start */
 #define CPL_USB_AGAIN_GIVE_UP_MS 30000
+/* Clamp R on after the session it ended: the automatic Connect is given up this long after (the old session's close
+ * and the cooldown come first). */
+#define CPL_CLAMP_AGAIN_GIVE_UP_MS 60000
 
 /* The media engine's owner's manual sync, paused while CarPlay starts (auto-open
  * thread, only while Auto-open is on; once per CIC start). Both libraries are
@@ -234,6 +235,10 @@
 #define CPL_DSPLOAD CPL_DIR "/dspload"
 #define CPL_DSP_IMG CPL_DIR "/dvd_dm642_cpl.bin"
 #define CPL_LIVE_STOP "/dev/shmem/cpl.live.stop"
+/* cicaalive's exit status when the DSP is stuck (a stream buffer never given back, or stream 0x20 still held by an
+ * earlier session): only a DSP reboot frees it, so the next session reboots the DSP (dsp_patch_ensure). The same
+ * value as cicaalive's aap_paths.h AAP_EXIT_DSP_STUCK: change them together. */
+#define CPL_LIVE_EXIT_DSP_STUCK 3
 #define CPL_LIVE_RING "/cpl_live"
 #define CPL_AA_LIVE_RING "/cicaa_live"
 #define CPL_LIVE_MAGIC                                                         \
@@ -336,6 +341,12 @@
  * LHD, 1 RHD; missing or anything else = 0. Set from the stick
  * (CPLSET/drive.txt), read by libcicplay at each Connect. */
 #define CPL_DRIVE_TXT CPL_DIR "/drive.txt"
+/* Seconds between the car switched off (Clamp R off) and CarPlay's disconnect, 0 to 30 in steps of 5; the phone is paused
+ * meanwhile and plays again if the car comes back on. No file: 5. Set by the install menu's Config (Disconnect delay)
+ * and from the stick (CPLSET/offdelay.txt), read at each Connect. */
+#define CPL_OFF_DELAY_TXT CPL_DIR "/offdelay.txt"
+#define CPL_OFF_DELAY_DEFAULT_S 5
+#define CPL_OFF_DELAY_MAX_S 30
 /* Configurable button-hook mappings (key=action per line, cpl_buttons.h). Set
  * from the stick (CPLSET/buttons.txt), read by cpl_hmi at each Connect. */
 #define CPL_BUTTONS_TXT CPL_DIR "/buttons.txt"

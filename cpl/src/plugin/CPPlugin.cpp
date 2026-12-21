@@ -110,19 +110,32 @@ namespace {
 enum {
     ACTION_BACK_MAIN = 303,
     ACTION_CONNECT = 381, ACTION_DISCONNECT = 387,
-    ACTION_PHONES = 610, ACTION_PHONE_ROW = 611, /* 611..616 */
+    ACTION_PHONES = 610, ACTION_PHONE_LIST = 611,   /* the list's: a row pressed */
     ACTION_PHONE_ADD = 617, ACTION_PHONE_CONNECT = 618, ACTION_PHONE_MAIN = 619, ACTION_PHONE_REMOVE = 620,
+    ACTION_PHONE_DEL_YES = 638, ACTION_PHONE_DEL_NO = 644,
     PAGE_PHONES = 40, PAGE_PHONES_FIRST = 41, PAGE_PHONE = 50, PAGE_PHONE_FIRST = 51,
-    MODEL_PHONE_ROW = 621, MODEL_PHONES_LINE = 627, /* 621..626; libcicplay's cpl_hmi.cpp fills them */
-    MODEL_PHONE_CONNECT = 628, MODEL_PHONE_MAIN = 629, MODEL_PHONE_REMOVE = 630, MODEL_PHONE_LINE = 631,
-    EVENT_PHONES = 634, EVENT_PHONE = 635,
-    ACTION_DARK_PAGE = 390, ACTION_DARK_FIRST = 391,   /* 391..394: the modes of dark_mode.h in order */
-    MODEL_DARK_FIRST = 395, MODEL_DARK_LINE = 399,     /* 395..398: those buttons' texts */
-    PAGE_DARK = 30, PAGE_DARK_FIRST = 31, EVENT_DARK = 407,
+    PAGE_PHONE_DEL = 60, PAGE_PHONE_DEL_FIRST = 61,
+    /* libcicplay's cpl_hmi.cpp fills them */
+    MODEL_PHONE_LIST = 621,
+    MODEL_PHONE_CONNECT = 628, MODEL_PHONE_MAIN = 629 /* raBoolModel */, MODEL_PHONE_REMOVE = 630,
+    MODEL_PHONE_MAIN_TEXT = 636, MODEL_PHONE_DEL_LINE = 637, MODEL_PHONE_DEL_YES = 639, MODEL_PHONE_DEL_NO = 641,
+    EVENT_PHONES = 634, EVENT_PHONE = 635, EVENT_PHONE_DEL = 642,
+    /* "Add a phone": the steps before the code (an Info label), Next */
+    ACTION_ADD_NEXT = 660, PAGE_ADD = 80, PAGE_ADD_FIRST = 81, PAGE_ADD_NEXT = 82,
+    MODEL_ADD_TEXT = 661, MODEL_ADD_NEXT = 662, EVENT_ADD = 664, MODEL_PHONE_TITLE = 666,
+    /* Bluetooth pairing: the code to compare with the iPhone's, Yes / No */
+    ACTION_PAIR_YES = 650, ACTION_PAIR_NO = 651, PAGE_PAIR = 70, PAGE_PAIR_FIRST = 71, PAGE_PAIR_CODE = 72,
+    PAGE_PAIR_YES = 74,
+    MODEL_PAIR_TEXT = 653 /* an Info label */, MODEL_PAIR_CODE = 654, MODEL_PAIR_YES = 656, MODEL_PAIR_NO = 657,
+    EVENT_PAIR = 658,
+    /* "Dark mode" page (Settings' Dark mode row opens it): libcicplay fills it, saves the choice and opens it */
+    ACTION_DARK_FIRST = 391,   /* 391..394: the radio buttons, the modes of dark_mode.h in order */
+    PAGE_DARK = 30, PAGE_DARK_FIRST = 31,
     MODEL_STATUS = 382,
     MODEL_GAP = 386,         /* the blank line between the buttons and the status */
     MODEL_BTN_FIRST = 440,   /* 440..442: button labels, in CPL_W_BTN_* order */
-    ACTION_SET_FIRST = 520, ACTION_SET_COUNT = 3,   /* 520..522: Settings and its rows (cicplay_hmi_settings) */
+    ACTION_SET_FIRST = 520, ACTION_SET_ROWS = 3,   /* 520..522: Settings and its rows (cicplay_hmi_settings 0..2) */
+    ACTION_SET_DARK = 525, ACTION_SET_COUNT = 4,   /* Settings' Dark mode row: cicplay_hmi_settings 3 */
     PAGE_MAIN = 20, PAGE_MAIN_FIRST = 21,
     CP_SCREEN = 410, CP_KEYS = 411,
     CP_EVENT_VISIBLE = 11, CP_PARAM_VISIBLE = 23,
@@ -165,11 +178,7 @@ static int sh_touch(const char* p, int sync) {
     close(f); return 1;
 }
 
-#ifdef CPL_HMI_HOST_TEST
-#define sh_logs g_logs
-#else
-static volatile int sh_logs = 0;
-#endif
+static volatile int sh_logs = 0;   /* its own flag in the host test too: libcicplay's g_logs is the page's view of it */
 static int sh_clog(const char* s) {
     if (!sh_logs) return 1;
     int f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -273,6 +282,65 @@ static int sh_tick(void* a, unsigned m, int on) {
     return 1;
 }
 
+/* ---------------- lists and tick boxes ---------------- */
+/* A list's rows go out as a DataTableBase over a Map<unsigned, Variant>: cell (row, column) at key row * columns + column,
+ * each Variant a pointer to a Variant::ObjectContainer<BasicString<unsigned short>> = {vptr, string}. All HmiMain
+ * exports, found with dlsym (sh_list_init). Two maps in turn: the one sent last is left alone until the next is sent.
+ * If one is missing nothing is sent, and the log says so once. */
+typedef void (*MapCtor)(void* self, int buckets);
+typedef void** (*MapAt)(void* self, const unsigned* key);
+typedef void (*MapClear)(void* self);
+typedef void (*TableCtor)(void* self, void* map, unsigned columns);
+typedef void (*TableUpdate)(bmw::PluginApp* app, unsigned model, const void* table);
+typedef void (*BoolUpdate)(bmw::PluginApp* app, unsigned model, bool on);
+static struct {
+    MapCtor map; MapAt at; MapClear clear; TableCtor table; TableUpdate send; BoolUpdate flag;
+    const unsigned long* text_vt;
+    unsigned long maps[2][16], tables[2][8];   /* 24 and 14 bytes on the CIC: the rest is margin */
+    int made[2], last;
+} sh_list;
+static void sh_list_init(void* self) {
+    sh_list.map = (MapCtor)dlsym(self, "_ZN3bmw3MapIjNS_7VariantEEC1Ei");
+    sh_list.at = (MapAt)dlsym(self, "_ZN3bmw3MapIjNS_7VariantEEixERKj");
+    sh_list.clear = (MapClear)dlsym(self, "_ZN3bmw3MapIjNS_7VariantEE9removeAllEv");
+    sh_list.table = (TableCtor)dlsym(self, "_ZN3bmw13DataTableBaseC1EPNS_3MapIjNS_7VariantEEEj");
+    if (!sh_list.table) sh_list.table = (TableCtor)dlsym(self, "_ZN3bmw13DataTableBaseC2EPNS_3MapIjNS_7VariantEEEj");
+    sh_list.send = (TableUpdate)dlsym(self, "_ZN3bmw9PluginApp11updateModelEjRKNS_13DataTableBaseE");
+    sh_list.flag = (BoolUpdate)dlsym(self, "_ZN3bmw9PluginApp11updateModelEjb");
+    sh_list.text_vt = (const unsigned long*)dlsym(self, "_ZTVN3bmw7Variant15ObjectContainerINS_11BasicStringItEEEE");
+}
+static void sh_rows(void* a, unsigned m, const char* const* rows, int n) {
+    static int told = 0;
+    if (!a || !sh_menu_loaded || n < 1) return;
+    if (!(sh_list.map && sh_list.at && sh_list.clear && sh_list.table && sh_list.send && sh_list.text_vt && sh_wide_ok)) {
+        if (!told) { told = 1; sh_clog("list: HmiMain lacks an export for lists, the list stays empty"); }
+        return;
+    }
+    ShUiGuard g;
+    int b = !sh_list.last;
+    void* map = sh_list.maps[b];
+    if (!sh_list.made[b]) { sh_list.map(map, 10); sh_list.made[b] = 1; }
+    else sh_list.clear(map);   /* deletes the rows' containers and texts */
+    for (int r = 0; r < n; ++r) {
+        unsigned short w[128];
+        unsigned key = (unsigned)r;
+        unsigned long* cell = static_cast<unsigned long*>(::operator new(2 * sizeof(unsigned long)));
+        if (!cell) return;
+        sh_widen(rows[r] ? rows[r] : "", w, sizeof w / sizeof w[0]);
+        cell[0] = (unsigned long)(sh_list.text_vt + 2);   /* past offset-to-top and typeinfo */
+        sh_wide_ctor(&cell[1], w);
+        *sh_list.at(map, &key) = cell;
+    }
+    sh_list.table(sh_list.tables[b], map, 1);
+    sh_list.send(static_cast<bmw::PluginApp*>(a), m, sh_list.tables[b]);
+    sh_list.last = b;
+}
+static void sh_bool(void* a, unsigned m, int on) {
+    if (!a || !sh_menu_loaded || !sh_list.flag) return;
+    ShUiGuard g;
+    sh_list.flag(static_cast<bmw::PluginApp*>(a), m, on != 0);
+}
+
 /* ---------------- page language (cpl_i18n.h) ---------------- */
 static volatile int sh_lang = CPL_LANG_EN;   /* column, from sh_cic_lang */
 static volatile int sh_cic_lang = 0;         /* the CIC's language number, 0 until one is read */
@@ -370,10 +438,13 @@ static int load_hmi(void* app) {
         host.tick = &sh_tick;
         host.trigger_event = &sh_trigger_event;
         host.location_activate = &sh_location_activate;
+        host.ui_rows = &sh_rows;
+        host.ui_bool = &sh_bool;
 #ifdef CPL_HMI_HOST_TEST
         const cpl_hmi_ops* ops = cicplay_hmi_bind(&host);
         if (ops && ops->version == CPL_HMI_API_VERSION) {
             sh_hmi_lang = &cicplay_hmi_lang; sh_hmi_status = &cicplay_hmi_status; sh_hmi_run = &cicplay_hmi_run;
+            sh_hmi_settings = &cicplay_hmi_settings;
             sh_hmi = ops; ok = 1;
         }
 #else
@@ -421,6 +492,8 @@ static void hmi_test_bind(bmw::PluginApp* a) {
     g_host.tick = &sh_tick;
     g_host.trigger_event = &sh_trigger_event;
     g_host.location_activate = &sh_location_activate;
+    g_host.ui_rows = &sh_rows;
+    g_host.ui_bool = &sh_bool;
     sh_hmi = &kHmiOps;
     sh_menu_loaded = 1;
 }
@@ -538,6 +611,21 @@ static void sh_menu_try_deferred() {
  * all share the exact 32-byte prologue of kIbaMarshalSigs[0]. Capturing the HMI thread's
  * ProcUnit here lets auto-open marshal Connect later without touching NOR flash for full
  * profile tables; cpl_hmi.cpp still verifies all 24 fingerprints before using it. */
+/* Is [a, a + n) inside one of HmiMain's PT_LOAD segments? Its ELF header and program headers are mapped at its link
+ * address 0x08040000 (the first PT_LOAD, as in every CIC HmiMain). kPuAddrs holds the later builds' addresses too, and an
+ * older, smaller build has nothing mapped there (B0909-500-0920E ends at 0x08d0c2c4): reading one would end HmiMain. */
+static int hmi_mapped(unsigned long a, unsigned long n) {
+    const unsigned char* eh = (const unsigned char*)0x08040000UL;
+    if (eh[0] != 0x7f || eh[1] != 'E' || eh[2] != 'L' || eh[3] != 'F') return 0;
+    unsigned long phoff = *(const unsigned long*)(eh + 28);
+    unsigned phentsize = *(const unsigned short*)(eh + 42), phnum = *(const unsigned short*)(eh + 44);
+    if (phoff + (unsigned long)phnum * phentsize > 4096 || phentsize < 32) return 0;   /* within the header page */
+    for (unsigned i = 0; i < phnum; ++i) {
+        const unsigned long* ph = (const unsigned long*)(eh + phoff + i * phentsize);
+        if (ph[0] == 1 /* PT_LOAD */ && a >= ph[2] && a + n <= ph[2] + ph[5]) return 1;
+    }
+    return 0;
+}
 static void capture_hmi_pu() {
     static const unsigned char kPuSig[32] = {
         0x86,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x12,0xc7,0x12,0xdc,0x0c,0x3c,0x12,0xd1,
@@ -563,9 +651,11 @@ static void capture_hmi_pu() {
         0x08c5b7c4UL, /* B1009-500-1023B */
         0x08d5be30UL, /* B1107-501-1123I */
         0x08aa2d50UL, /* B1003-500-0947B */
+        0x08a1c9f4UL, /* B0909-500-0920E */
     };
     typedef void* (*CurPuFn)();
     for (unsigned i = 0; i < sizeof kPuAddrs / sizeof kPuAddrs[0]; ++i) {
+        if (!hmi_mapped(kPuAddrs[i], 32)) continue;
         const unsigned char* p = (const unsigned char*)kPuAddrs[i];
         unsigned j = 0;
         for (; j < 32 && p[j] == kPuSig[j]; ++j) {}
@@ -640,10 +730,28 @@ static bool onKeysParcel(void*, const bmw::Parcel& p) {
         values[11] = ((unsigned)b[2] << 24) | ((unsigned)b[3] << 16) | ((unsigned)b[4] << 8) | b[5];
         valid = 7u << 11;
     } else if (avail == 4) {
+        /* Older builds (B1003-500-0947B, B0909-500-0920E) deliver TerminalUI input on action 411
+         * as a 4-byte big-endian uint32: rotary 13/14 once per detent, buttons/tilts {2, 8..12}
+         * once on release/long-press with no separate press event, and skip events as 71..75. */
         unsigned char s4[4]; unsigned k = 0;
         while (g_parcel_u8 && k < 4 && g_parcel_u8(&p, s4[k])) ++k;
-        if (k == 4) sh_clog_val("TUI skip event on 411, type", (int)(((unsigned)s4[0] << 24) | ((unsigned)s4[1] << 16) | ((unsigned)s4[2] << 8) | s4[3]));
-        return false;
+        if (k == 4) {
+            unsigned type = ((unsigned)s4[0] << 24) | ((unsigned)s4[1] << 16) | ((unsigned)s4[2] << 8) | s4[3];
+            if (type == 13u || type == 14u) {
+                values[11] = type; values[12] = 1; values[13] = 0; valid = 7u << 11;
+            } else if (type == 2u || (type >= 8u && type <= 12u)) {
+                values[11] = type; values[12] = 1; values[13] = 0; valid = 7u << 11;
+                if (sh_hmi) {
+                    sh_hmi->on_keys(values, valid);
+                    values[12] = 0;
+                    sh_hmi->on_keys(values, valid);
+                }
+                return false;
+            } else {
+                sh_clog_val("TUI skip event on 411, type", (int)type);
+                return false;
+            }
+        } else sh_clog_val("key parcel not decoded, bytes", (int)avail);
     } else sh_clog_val("key parcel not decoded, bytes", (int)avail);
     if (sh_hmi) sh_hmi->on_keys(values, valid);
     return false;
@@ -679,48 +787,17 @@ static bool onTuiVideoParcel(void*, const bmw::Parcel& p) {
     return false;
 }
 
-/* ---------------- "Dark mode" page ---------------- */
-static int sh_dark_mode() {
-    char t[16]; int f = open(CPL_DARK_TXT, 0 /* O_RDONLY */), n = f < 0 ? 0 : read(f, t, sizeof t);
-    if (f >= 0) close(f);
-    return dark_mode_of(t, n);
-}
-/* Written beside the old one first: a power cut leaves one or the other. */
-static int sh_dark_save(int mode) {
-    const char* w = dark_word(mode); int n = 0, ok;
-    while (w[n]) ++n;
-    int f = open(CPL_DARK_TXT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (f < 0) return 0;
-    ok = write(f, w, n) == n; fsync(f); close(f);
-    return ok && rename(CPL_DARK_TXT ".new", CPL_DARK_TXT) == 0;
-}
-static void sh_dark_show(void* app, int mode) {
-    static const char* const kText[DARK_MODES] = {CPL_MSG_DARK_NEVER, CPL_MSG_DARK_LIGHTS, CPL_MSG_DARK_NIGHT, CPL_MSG_DARK_ALWAYS};
-    for (int m = 0; m < DARK_MODES; ++m) {
-        char b[64]; unsigned n = sh_put_str(b, 0, kText[m]);
-        if (m == mode) n = sh_put_str(b, n, CPL_MSG_DARK_CHOSEN);
-        b[n] = 0; sh_ui(app, MODEL_DARK_FIRST + m, b);
-    }
-    if (sh_hmi) sh_hmi->on_dark(app, mode);
-}
-static bool onDarkFocus(void* obj, const KeyMap&) { sh_dark_show(obj, sh_dark_mode()); return false; }
-static bool onDarkParcel(void* obj, const bmw::Parcel&) { sh_dark_show(obj, sh_dark_mode()); return false; }
-static bool onDarkPage(void* obj, const bmw::Parcel&) {
-    sh_dark_show(obj, sh_dark_mode());
-    sh_trigger_event(obj, EVENT_DARK);
+/* ---------------- "Dark mode" page (opened from Settings) ---------------- */
+/* All of it in libcicplay (on_dark): the radio buttons, the line, the saved choice. A radio button's handler object is
+ * its own byte of sh_dark_obj, so one stub tells the four apart. */
+static unsigned char sh_dark_obj[DARK_MODES];
+static bool onDarkFocus(void* obj, const KeyMap&) { if (sh_hmi) sh_hmi->on_dark(obj, CPL_DARK_SHOW); return false; }
+static bool onDarkParcel(void* obj, const bmw::Parcel&) { if (sh_hmi) sh_hmi->on_dark(obj, CPL_DARK_SHOW); return false; }
+static bool onDark(void* obj, const bmw::Parcel&) {
+    void* app = sh_app;
+    if (app && load_hmi(app)) sh_hmi->on_dark(app, (int)((unsigned char*)obj - sh_dark_obj));
     return true;
 }
-static bool dark_choose(void* obj, int mode) {
-    int ok = sh_dark_save(mode);
-    sh_clog_val("dark mode chosen (0 never, 1 with the lights, 2 at night, 3 always)", mode);
-    if (!ok) sh_clog("dark mode: could not be saved");
-    sh_dark_show(obj, ok ? mode : sh_dark_mode());
-    return true;
-}
-static bool onDarkNever(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_NEVER); }
-static bool onDarkLights(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_WITH_LIGHTS); }
-static bool onDarkNight(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_AT_NIGHT); }
-static bool onDarkAlways(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_ALWAYS); }
 
 /* ---------------- the CIC's language ---------------- */
 /* Two sources, with the same numbers. First what HmiMain shows its own menus in, read from its text database
@@ -732,12 +809,17 @@ static int sh_menu_lang = 0;                   /* the last number read there, 0 
 static int sh_lang_seen = 0;                  /* the last number mmi.language gave, 0 none yet */
 static int sh_lang_tries = 0;                 /* how often mmi.language was asked for */
 static void sh_textdb_init(void* self) {
-    static const char* const kVtable[3] = {"_ZTV21TextDatabaseSubsystem", "_ZTV16CHmiTextDatabase", "_ZTV19CHmiZipTextDatabase"};
-    for (int i = 0; i < 3; ++i) {
-        unsigned long v = (unsigned long)dlsym(self, kVtable[i]);
-        if (!v) return;
-        sh_textdb_vptr[i] = v + 8;
-    }
+    sh_textdb = 0;
+    sh_textdb_vptr[0] = sh_textdb_vptr[1] = sh_textdb_vptr[2] = 0;
+    unsigned long v0 = (unsigned long)dlsym(self, "_ZTV21TextDatabaseSubsystem");
+    if (!v0) return;
+    /* Older builds (B1003-500-0947B) export CHmiTextDatabase without CHmiZipTextDatabase. */
+    unsigned long v1 = (unsigned long)dlsym(self, "_ZTV16CHmiTextDatabase");
+    unsigned long v2 = (unsigned long)dlsym(self, "_ZTV19CHmiZipTextDatabase");
+    if (!v1 && !v2) return;
+    sh_textdb_vptr[0] = v0 + 8;
+    sh_textdb_vptr[1] = v1 ? v1 + 8 : 0;
+    sh_textdb_vptr[2] = v2 ? v2 + 8 : 0;
     sh_textdb = (unsigned long* const*)dlsym(self, "_ZN21TextDatabaseSubsystem11m_pInstanceE");
 }
 /* The language number of HmiMain's menu texts: subsystem {vptr, database}, database {vptr, language byte}. 0 if an
@@ -746,7 +828,8 @@ static int sh_lang_menus() {
     const unsigned long* s = sh_textdb ? *(unsigned long* const volatile*)sh_textdb : 0;
     if (!s || ((unsigned long)s & 3) || s[0] != sh_textdb_vptr[0]) return 0;
     const unsigned long* db = (const unsigned long*)s[1];
-    if (!db || ((unsigned long)db & 3) || (db[0] != sh_textdb_vptr[1] && db[0] != sh_textdb_vptr[2])) return 0;
+    if (!db || ((unsigned long)db & 3) ||
+        !((sh_textdb_vptr[1] && db[0] == sh_textdb_vptr[1]) || (sh_textdb_vptr[2] && db[0] == sh_textdb_vptr[2]))) return 0;
     int n = *((const volatile unsigned char*)db + 4);
     return n == 0xff ? 0 : n;
 }
@@ -816,6 +899,15 @@ static bool phones(void* obj, int what) {
     return true;
 }
 template <int What> static bool onPhones(void* obj, const bmw::Parcel&) { return phones(obj, What); }
+/* The list's action: the row pressed, from 0, as 4 bytes big-endian after the action's own 2 (read already, or not). */
+static bool onPhoneRow(void* obj, const bmw::Parcel& p) {
+    unsigned char b[6] = {0, 0, 0, 0, 0, 0}; unsigned avail = g_parcel_avail ? g_parcel_avail(&p) : 0, n = 0;
+    while (g_parcel_u8 && (avail == 4 || avail == 6) && n < avail && g_parcel_u8(&p, b[n])) ++n;
+    if (n == 6) { b[0] = b[2]; b[1] = b[3]; b[2] = b[4]; b[3] = b[5]; n = 4; }
+    unsigned row = ((unsigned)b[0] << 24) | ((unsigned)b[1] << 16) | ((unsigned)b[2] << 8) | b[3];
+    if (n != 4 || row >= CPL_PHONE_ROWS) { sh_clog_val("phones: list press not decoded, bytes", (int)avail); return true; }
+    return phones(obj, CPL_PHONE_ROW + (int)row);
+}
 template <int What> static bool onPhonesFocus(void* obj, const KeyMap&) { if (sh_hmi) sh_hmi->on_phones(obj, What); return false; }
 template <int What> static bool onPhonesParcel(void* obj, const bmw::Parcel&) { if (sh_hmi) sh_hmi->on_phones(obj, What); return false; }
 
@@ -856,7 +948,7 @@ static void sh_logs_toggle(void* obj) {
     }
     if (sh_hmi) sh_hmi->on_logs(obj, sh_logs);   /* redraws the settings list */
 }
-/* The Settings button and its rows (CPPlugin.xml 520..522): all of it in libcicplay (cicplay_hmi_settings), loaded
+/* The Settings button and its rows (CPPlugin.xml 520..522, 525): all of it in libcicplay (cicplay_hmi_settings), loaded
  * here as Connect does. Each action's handler object is its own byte of sh_set_obj, so one stub tells them apart. */
 static unsigned char sh_set_obj[ACTION_SET_COUNT];
 static bool onSetting(void* obj, const bmw::Parcel&) {
@@ -890,6 +982,8 @@ static void key_handlers(bmw::PluginApp* app) {
     if (add_map && add_map_sub) {
         KeyHandler keys = {app, &onKeys}, focus = {app, &onFocus}, vis = {app, &onVisible}, page = {app, &onPageFocus}, dark = {app, &onDarkFocus};
         KeyHandler list = {app, &onPhonesFocus<CPL_PHONES_SHOW>}, one = {app, &onPhonesFocus<CPL_PHONE_SHOW>};
+        KeyHandler del = {app, &onPhonesFocus<CPL_PHONE_DEL_SHOW>}, pair = {app, &onPhonesFocus<CPL_PAIR_SHOW>};
+        KeyHandler add = {app, &onPhonesFocus<CPL_ADD_SHOW>};
         add_map(app, CP_KEYS, keys);
         add_map_sub(app, CP_SCREEN, 1, focus);
         add_map_sub(app, CP_SCREEN, CP_EVENT_VISIBLE, vis);
@@ -899,6 +993,15 @@ static void key_handlers(bmw::PluginApp* app) {
         add_map_sub(app, PAGE_PHONES_FIRST, 1, list);
         add_map_sub(app, PAGE_PHONE, 1, one);
         add_map_sub(app, PAGE_PHONE_FIRST, 1, one);
+        add_map_sub(app, PAGE_PHONE_DEL, 1, del);
+        add_map_sub(app, PAGE_PHONE_DEL_FIRST, 1, del);
+        add_map_sub(app, PAGE_PAIR, 1, pair);
+        add_map_sub(app, PAGE_PAIR_FIRST, 1, pair);
+        add_map_sub(app, PAGE_PAIR_CODE, 1, pair);
+        add_map_sub(app, PAGE_PAIR_YES, 1, pair);  /* the cursor may skip the labels and land on Yes */
+        add_map_sub(app, PAGE_ADD, 1, add);
+        add_map_sub(app, PAGE_ADD_FIRST, 1, add);
+        add_map_sub(app, PAGE_ADD_NEXT, 1, add);   /* the cursor may skip the label and land on Next */
         add_map_sub(app, PAGE_DARK, 1, dark);
         add_map_sub(app, PAGE_DARK_FIRST, 1, dark);
         sh_clog("key handlers: addHandlerWithMap");
@@ -911,6 +1014,11 @@ static void key_handlers(bmw::PluginApp* app) {
     h.stub = &onPageParcel; app->addHandler(PAGE_MAIN, 1, h); app->addHandler(PAGE_MAIN_FIRST, 1, h);
     h.stub = &onPhonesParcel<CPL_PHONES_SHOW>; app->addHandler(PAGE_PHONES, 1, h); app->addHandler(PAGE_PHONES_FIRST, 1, h);
     h.stub = &onPhonesParcel<CPL_PHONE_SHOW>; app->addHandler(PAGE_PHONE, 1, h); app->addHandler(PAGE_PHONE_FIRST, 1, h);
+    h.stub = &onPhonesParcel<CPL_PHONE_DEL_SHOW>; app->addHandler(PAGE_PHONE_DEL, 1, h); app->addHandler(PAGE_PHONE_DEL_FIRST, 1, h);
+    h.stub = &onPhonesParcel<CPL_PAIR_SHOW>; app->addHandler(PAGE_PAIR, 1, h); app->addHandler(PAGE_PAIR_FIRST, 1, h);
+    app->addHandler(PAGE_PAIR_CODE, 1, h); app->addHandler(PAGE_PAIR_YES, 1, h);
+    h.stub = &onPhonesParcel<CPL_ADD_SHOW>; app->addHandler(PAGE_ADD, 1, h); app->addHandler(PAGE_ADD_FIRST, 1, h);
+    app->addHandler(PAGE_ADD_NEXT, 1, h);
     h.stub = &onDarkParcel; app->addHandler(PAGE_DARK, 1, h); app->addHandler(PAGE_DARK_FIRST, 1, h);
     sh_clog_val("key handlers: Parcel (no addHandlerWithMap), readers found", g_parcel_u8 && g_parcel_avail);
 }
@@ -928,6 +1036,7 @@ static void location_init(bmw::PluginApp* app) {
         sh_read_u32 = (ReadU32)dlsym(self, "_ZNK3bmw6Parcel10readUInt32ERj");
         sh_wide_init(self);
         sh_textdb_init(self);
+        sh_list_init(self);
     }
     if (addh && g_vd.activate && g_vd.read && g_vd.ctor && g_vd.dtor && g_vd.c_str) {
         Handler h; h.object = app; h.stub = &onLocation;
@@ -1146,23 +1255,22 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     if (sh_logs) mkdir(CPL_LOGDIR, 0755);   /* not there before the first Connect: the lines below would be lost */
     sh_add(app, ACTION_CONNECT, &onConnect);
     sh_add(app, ACTION_DISCONNECT, &onDisconnect);
-    for (int i = 0; i < ACTION_SET_COUNT; ++i) { Handler h; h.object = &sh_set_obj[i]; h.stub = &onSetting; app->addHandler(ACTION_SET_FIRST + i, h); }
+    for (int i = 0; i < ACTION_SET_COUNT; ++i) {
+        Handler h; h.object = &sh_set_obj[i]; h.stub = &onSetting;
+        app->addHandler(i < ACTION_SET_ROWS ? ACTION_SET_FIRST + i : ACTION_SET_DARK, h);
+    }
+    for (int m = 0; m < DARK_MODES; ++m) { Handler h; h.object = &sh_dark_obj[m]; h.stub = &onDark; app->addHandler(ACTION_DARK_FIRST + m, h); }
     sh_add(app, ACTION_PHONES, &onPhones<CPL_PHONES_OPEN>);
-    sh_add(app, ACTION_PHONE_ROW + 0, &onPhones<CPL_PHONE_ROW + 0>);
-    sh_add(app, ACTION_PHONE_ROW + 1, &onPhones<CPL_PHONE_ROW + 1>);
-    sh_add(app, ACTION_PHONE_ROW + 2, &onPhones<CPL_PHONE_ROW + 2>);
-    sh_add(app, ACTION_PHONE_ROW + 3, &onPhones<CPL_PHONE_ROW + 3>);
-    sh_add(app, ACTION_PHONE_ROW + 4, &onPhones<CPL_PHONE_ROW + 4>);
-    sh_add(app, ACTION_PHONE_ROW + 5, &onPhones<CPL_PHONE_ROW + 5>);
+    sh_add(app, ACTION_PHONE_LIST, &onPhoneRow);
     sh_add(app, ACTION_PHONE_ADD, &onPhones<CPL_PHONES_ADD>);
     sh_add(app, ACTION_PHONE_CONNECT, &onPhones<CPL_PHONE_CONNECT>);
     sh_add(app, ACTION_PHONE_MAIN, &onPhones<CPL_PHONE_MAIN>);
     sh_add(app, ACTION_PHONE_REMOVE, &onPhones<CPL_PHONE_REMOVE>);
-    sh_add(app, ACTION_DARK_PAGE, &onDarkPage);
-    sh_add(app, ACTION_DARK_FIRST + DARK_NEVER, &onDarkNever);
-    sh_add(app, ACTION_DARK_FIRST + DARK_WITH_LIGHTS, &onDarkLights);
-    sh_add(app, ACTION_DARK_FIRST + DARK_AT_NIGHT, &onDarkNight);
-    sh_add(app, ACTION_DARK_FIRST + DARK_ALWAYS, &onDarkAlways);
+    sh_add(app, ACTION_PHONE_DEL_YES, &onPhones<CPL_PHONE_DEL_YES>);
+    sh_add(app, ACTION_PHONE_DEL_NO, &onPhones<CPL_PHONE_DEL_NO>);
+    sh_add(app, ACTION_PAIR_YES, &onPhones<CPL_PAIR_YES>);
+    sh_add(app, ACTION_PAIR_NO, &onPhones<CPL_PAIR_NO>);
+    sh_add(app, ACTION_ADD_NEXT, &onPhones<CPL_ADD_NEXT>);
     key_handlers(app);
     ptt_stock_capture(dlopen(0, 2));
     location_init(app);

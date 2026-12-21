@@ -34,6 +34,7 @@
 #define HCI_OP_REMOTE_NAME 0x0419u
 #define HCI_OP_IO_CAP_REPLY 0x042bu
 #define HCI_OP_USER_CFM_REPLY 0x042cu
+#define HCI_OP_USER_CFM_NEG_REPLY 0x042du
 #define HCI_OP_PIN_CODE_NEG_REPLY 0x040eu
 #define HCI_OP_WRITE_DEF_LINK_POLICY 0x080fu
 #define HCI_OP_SET_EVENT_MASK 0x0c01u
@@ -80,6 +81,12 @@ static const uint8_t CARPLAY_EIR_UUID_LE[16] = {
 #define PAGE_NEXT_MS 300       /* from a phone that did not answer to the next one in the list */
 #define SHUT_OUT_MS 15000      /* the connected phone has the Wi-Fi to itself this long to join it */
 #define ASKED_FOR_MS 60000     /* "connect this phone" and "add a phone" wait this long for the stack to start */
+#define ADD_FOR_MS 120000      /* "add a phone": the known phones are kept out this long for a new one to pair */
+#define CONFIRM_MS 30000       /* the pairing code waits this long for Yes or No on the screen, then it is No */
+
+/* Secure Simple Pairing: IO capabilities and link key types */
+#define IO_DISPLAY_YES_NO 0x01u
+#define IO_NO_INPUT_NO_OUTPUT 0x03u
 
 struct bt_bond {
     uint8_t addr[6]; /* MSB first (AA:BB:CC:DD:EE:FF) */
@@ -87,6 +94,7 @@ struct bt_bond {
     uint8_t key_type;
     int manual_disconnect;
     int no_iap2;         /* it connected and had no CarPlay for us: left alone until the next Connect */
+    int not_confirmed;   /* its pairing code was refused or not answered: not called again until the next Connect */
     int main;            /* called first (at most one) */
     int used;            /* has run CarPlay here; an iPad can pair but never does */
     int has_wifi;
@@ -109,6 +117,7 @@ struct bt_stack {
     pthread_cond_t init_cond;
     volatile int stop;
     int running;
+    int ready;           /* the controller is set up: calls may go out (under link_lock) */
     pthread_t evt_thread;
     pthread_t acl_thread;
 
@@ -148,10 +157,25 @@ struct bt_stack {
     int served;          /* iAP2 has been up on this link */
     int move_on;         /* the link is dropped to call the next phone */
     int add;             /* only a phone that is not in the list may come */
+    int64_t add_until;   /* when "add a phone" gives up and the known ones may come again; 0: not before the stop */
     uint8_t once[6];     /* picked by hand: before everyone until a phone is here */
     int has_once;
     int held;            /* CarPlay runs with held_addr: no other phone may call in */
     uint8_t held_addr[6];
+
+    /* Pairing with a code (numeric comparison), under lock. The event thread never waits for the user: the code is
+     * kept here for the screen, the answer comes back here, and the event thread sends it on its next pass. */
+    int asks;            /* the code is shown and confirmed on the screen (bt_phones_pairing_ui) */
+    int peer_io;         /* the phone's IO capability from its IO Capability Response, -1: not known */
+    uint8_t peer_io_addr[6];
+    int cfm_wait;        /* a code waits for the user */
+    int cfm_request;     /* its number, for the screen: a new one is a new pairing */
+    int cfm_answer;      /* 1 Yes, -1 No, 0 none yet */
+    uint32_t cfm_code;
+    uint8_t cfm_addr[6];
+    char cfm_name[BT_PHONE_NAME];
+    int64_t cfm_until;
+    int cfm_refused;     /* we said No (or nobody answered) on this link: its failure does not cost the phone's bond */
 
     /* Held for all of the above: the event and ACL threads, and whoever writes to the RFCOMM stream. Recursive: an
      * incoming frame's answer is sent from inside its handler. It also keeps ACL writes one at a time. */
@@ -175,12 +199,19 @@ static struct bt_stack *g_live;
 static char g_once[18];
 static int g_add;
 static int64_t g_asked_at = -ASKED_FOR_MS;
+static int g_asks;       /* bt_phones_pairing_ui: a screen shows the pairing code */
+static int g_cfm_request;
 
 static void page_next(struct bt_stack *bt);
 
 static uint16_t le16(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
 static int64_t mono_ms(void)
@@ -328,6 +359,7 @@ static void bond_put_locked(struct bt_stack *bt, const uint8_t addr[6], const ui
         memcpy(b->key, key, 16);
         b->key_type = key_type;
         b->manual_disconnect = 0;
+        b->not_confirmed = 0;
     } else { /* at the end: it moves to the front once it has run CarPlay */
         if (bt->nbonds == BT_MAX_BONDS) {
             int i = BT_MAX_BONDS - 1; /* full: the one not used for longest goes, never the main phone */
@@ -757,6 +789,7 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
         bt->connected_at = mono_ms();
         bt->served = 0;
         bt->has_once = 0;
+        bt->cfm_refused = 0;
         bt->acl_handle = handle;
         memcpy(bt->peer_addr, p_msb, 6);
         snprintf(bt->peer_mac, sizeof(bt->peer_mac), "%s", m);
@@ -782,6 +815,10 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
             /* After the one just called, or from the top if this one came by itself or is no longer in the list. */
             pthread_mutex_lock(&bt->lock);
             int after = bt->outgoing && bond_find_locked(bt, bt->peer_addr) ? bt->page_pos : -1;
+            if (bt->cfm_wait && memcmp(bt->cfm_addr, bt->peer_addr, 6) == 0) {
+                bt->cfm_wait = 0; /* the phone went while its code was on the screen */
+                LOGI(TAG, "pairing: the phone left before the code was answered");
+            }
             pthread_mutex_unlock(&bt->lock);
             bt->move_on = 0;
             reset_link_state(bt);
@@ -798,7 +835,9 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
             (void)hci_send_cmd(bt, HCI_OP_SET_CONN_ENCRYPT, enc, sizeof(enc));
         } else {
             LOGW(TAG, "BT authentication failed status=0x%02x", (unsigned)status);
-            if (status == 0x05 || status == 0x06) { /* authentication failure, key missing */
+            /* The phone forgot us: its key goes. Not when the pairing failed because of us (No on the screen, or no
+             * answer): the phone keeps its place, Main and name. */
+            if ((status == 0x05 || status == 0x06) && !bt->cfm_refused) {
                 pthread_mutex_lock(&bt->lock);
                 bond_drop_locked(bt, bt->peer_addr);
                 pthread_mutex_unlock(&bt->lock);
@@ -820,27 +859,80 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
     } else if (code == HCI_EVT_IO_CAP_RSP && plen >= 9) {
         LOGI(TAG, "pairing: the phone's IO capability %u, OOB %u, authentication 0x%02x", (unsigned)p[6],
              (unsigned)p[7], (unsigned)p[8]);
+        pthread_mutex_lock(&bt->lock);
+        bd_from_le(p, bt->peer_io_addr);
+        bt->peer_io = p[6];
+        pthread_mutex_unlock(&bt->lock);
     } else if (code == HCI_EVT_SSP_COMPLETE && plen >= 7) {
+        uint8_t p_msb[6];
+        bd_from_le(p + 1, p_msb);
+        pthread_mutex_lock(&bt->lock);
+        if (bt->cfm_wait && memcmp(bt->cfm_addr, p_msb, 6) == 0) {
+            bt->cfm_wait = 0; /* the phone said No, or gave up, while the code was on the screen */
+            LOGI(TAG, "pairing: ended before the code was answered on the screen");
+        }
+        pthread_mutex_unlock(&bt->lock);
         if (p[0] == 0)
             LOGI(TAG, "pairing complete");
         else
             LOGW(TAG, "pairing failed (status=0x%02x)", (unsigned)p[0]);
     } else if (code == HCI_EVT_IO_CAP_REQ && plen >= 6) {
-        LOGI(TAG, "pairing: IO capability asked -> no input, no output");
+        pthread_mutex_lock(&bt->lock);
+        int asks = bt->asks;
+        pthread_mutex_unlock(&bt->lock);
         uint8_t reply[9];
         memcpy(reply, p, 6);
-        reply[6] = 0x03; /* NoInputNoOutput (Just Works) */
+        if (asks) { /* numeric comparison: both sides show a code, the user confirms it on both */
+            LOGI(TAG, "pairing: IO capability asked -> display with Yes/No, MITM protection");
+            reply[6] = IO_DISPLAY_YES_NO;
+            reply[8] = 0x05; /* General Bonding, MITM protection required */
+        } else {
+            LOGI(TAG, "pairing: IO capability asked -> no input, no output");
+            reply[6] = IO_NO_INPUT_NO_OUTPUT; /* Just Works */
+            reply[8] = 0x04;                  /* General Bonding, no MITM */
+        }
         reply[7] = 0x00; /* OOB data not present */
-        reply[8] = 0x04; /* General Bonding, No MITM */
         (void)hci_send_cmd(bt, HCI_OP_IO_CAP_REPLY, reply, sizeof(reply));
-    } else if (code == HCI_EVT_USER_CFM_REQ && plen >= 6) {
-        LOGI(TAG, "pairing: confirmed");
-        (void)hci_send_cmd(bt, HCI_OP_USER_CFM_REPLY, p, 6);
+    } else if (code == HCI_EVT_USER_CFM_REQ && plen >= 10) {
+        uint8_t p_msb[6];
+        bd_from_le(p, p_msb);
+        pthread_mutex_lock(&bt->lock);
+        int asks = bt->asks;
+        int no_display = bt->peer_io == (int)IO_NO_INPUT_NO_OUTPUT && memcmp(bt->peer_io_addr, p_msb, 6) == 0;
+        if (asks && !no_display) {
+            struct bt_bond *b = bond_find_locked(bt, p_msb);
+            bt->cfm_wait = 1;
+            bt->cfm_request = ++g_cfm_request;
+            bt->cfm_answer = 0;
+            bt->cfm_code = le32(p + 6) % 1000000u;
+            memcpy(bt->cfm_addr, p_msb, 6);
+            snprintf(bt->cfm_name, sizeof(bt->cfm_name), "%s", b ? b->name : "");
+            bt->cfm_until = mono_ms() + (bt->cfg.confirm_ms > 0 ? bt->cfg.confirm_ms : CONFIRM_MS);
+        }
+        pthread_mutex_unlock(&bt->lock);
+        if (!asks) {
+            LOGI(TAG, "pairing: confirmed");
+            (void)hci_send_cmd(bt, HCI_OP_USER_CFM_REPLY, p, 6);
+        } else if (no_display) { /* Just Works: no code to compare, so anyone in range could pair */
+            LOGW(TAG, "pairing refused: the device cannot show a code");
+            bt->cfm_refused = 1;
+            (void)hci_send_cmd(bt, HCI_OP_USER_CFM_NEG_REPLY, p, 6);
+        } else {
+            LOGI(TAG, "pairing: the code is on the screen, waiting for Yes or No");
+            uint8_t a[10];
+            memset(a, 0, sizeof(a));
+            memcpy(a, p, 6);
+            a[6] = 0x02; /* Page Scan Repetition Mode R2: the name, for the screen */
+            (void)hci_send_cmd(bt, HCI_OP_REMOTE_NAME, a, sizeof(a));
+        }
     } else if (code == HCI_EVT_LINK_KEY_REQ && plen >= 6) {
         uint8_t p_msb[6];
         bd_from_le(p, p_msb);
         pthread_mutex_lock(&bt->lock);
         struct bt_bond *b = bond_find_locked(bt, p_msb);
+        /* A key made without a code (paired before the code was asked for) is still given: an iPhone that holds a key
+         * for us does not pair again when we refuse it (no dialog, the pairing fails) until the car is forgotten on it.
+         * New pairings ask for the code. */
         if (b) {
             uint8_t reply[22];
             memcpy(reply, p, 6);
@@ -858,8 +950,14 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
         pthread_mutex_lock(&bt->lock);
         bond_put_locked(bt, p_msb, p + 6, p[22]);
         bt->add = 0;
+        bt->add_until = 0;
         pthread_mutex_unlock(&bt->lock);
         LOGI(TAG, "saved the phone's Bluetooth link key (type=%u)", (unsigned)p[22]);
+        if (bt->cfg.on_paired) {
+            char m[18];
+            fmt_mac(p_msb, m);
+            bt->cfg.on_paired(bt->cfg.user, m);
+        }
     } else if (code == HCI_EVT_REMOTE_NAME && plen >= 8) {
         uint8_t p_msb[6];
         char name[BT_PHONE_NAME];
@@ -871,6 +969,8 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
             snprintf(b->name, sizeof(b->name), "%s", name);
             (void)bonds_save_locked(bt);
         }
+        if (p[0] == 0 && name[0] && bt->cfm_wait && memcmp(bt->cfm_addr, p_msb, 6) == 0)
+            snprintf(bt->cfm_name, sizeof(bt->cfm_name), "%s", name);
         pthread_mutex_unlock(&bt->lock);
         LOGI(TAG, "the phone's name: status=0x%02x, %u characters", (unsigned)p[0], (unsigned)strlen(name));
     } else if (code == HCI_EVT_CMD_STATUS && plen >= 4) {
@@ -958,6 +1058,54 @@ static void iap2_open_tick(struct bt_stack *bt)
     (void)bt_l2cap_connect(bt->l2cap, BT_L2CAP_PSM_SDP);
 }
 
+/* The pairing code's answer from the screen (bt_phones_confirm), or No once nobody answered in time. */
+static void confirm_tick(struct bt_stack *bt)
+{
+    pthread_mutex_lock(&bt->lock);
+    if (!bt->cfm_wait || (!bt->cfm_answer && mono_ms() < bt->cfm_until)) {
+        pthread_mutex_unlock(&bt->lock);
+        return;
+    }
+    int yes = bt->cfm_answer > 0, late = !bt->cfm_answer;
+    uint8_t le[6];
+    bd_to_le(bt->cfm_addr, le);
+    bt->cfm_wait = 0;
+    if (!yes) {
+        struct bt_bond *b = bond_find_locked(bt, bt->cfm_addr);
+        if (b)
+            b->not_confirmed = 1;
+    }
+    pthread_mutex_unlock(&bt->lock);
+    if (yes) {
+        LOGI(TAG, "pairing: the code was confirmed on the screen");
+    } else {
+        if (late)
+            LOGI(TAG, "pairing: the code was not answered in %d s: refused",
+                 (bt->cfg.confirm_ms > 0 ? bt->cfg.confirm_ms : CONFIRM_MS) / 1000);
+        else
+            LOGI(TAG, "pairing: the code was refused on the screen");
+        bt->cfm_refused = 1;
+    }
+    (void)hci_send_cmd(bt, yes ? HCI_OP_USER_CFM_REPLY : HCI_OP_USER_CFM_NEG_REPLY, le, 6);
+}
+
+/* "Add a phone" and no new phone paired: the known ones are no longer kept out, and called again. */
+static void add_tick(struct bt_stack *bt)
+{
+    if (!bt->add || !bt->add_until || mono_ms() < bt->add_until)
+        return;
+    pthread_mutex_lock(&bt->lock);
+    bt->add = 0;
+    bt->add_until = 0;
+    pthread_mutex_unlock(&bt->lock);
+    LOGI(TAG, "no new phone paired in %d s: the known phones may connect again", ADD_FOR_MS / 1000);
+    if (bt->ready && !bt->connected && !bt->paging && !bt->held) {
+        bt->page_fails = 0;
+        bt->page_force = 0; /* a phone disconnected by hand stays so */
+        bt->page_at = mono_ms();
+    }
+}
+
 static void *evt_thread_main(void *arg)
 {
     struct bt_stack *bt = arg;
@@ -972,6 +1120,8 @@ static void *evt_thread_main(void *arg)
         if (n > 0)
             handle_hci_event(bt, buf, (size_t)n);
         iap2_open_tick(bt);
+        confirm_tick(bt);
+        add_tick(bt);
         if (bt->page_at && !bt->stop && mono_ms() >= bt->page_at) {
             bt->page_at = 0;
             (void)bt_stack_page_bonded(bt, bt->page_force);
@@ -1118,6 +1268,7 @@ struct bt_stack *bt_stack_start(struct bt_hci_usb *usb, const struct bt_stack_cf
     bt->usb = usb;
     bt->cfg = *cfg;
     bt->wait_cmd_op = -1;
+    bt->peer_io = -1;
     snprintf(bt->local_name, sizeof(bt->local_name), "%s",
              (cfg->local_name && cfg->local_name[0]) ? cfg->local_name : "BMW CIC");
     if (cfg->state_dir && cfg->state_dir[0])
@@ -1139,10 +1290,15 @@ struct bt_stack *bt_stack_start(struct bt_hci_usb *usb, const struct bt_stack_cf
     pthread_mutex_lock(&g_live_lock);
     if (mono_ms() - g_asked_at < ASKED_FOR_MS) {
         bt->add = g_add;
+        bt->add_until = g_add ? g_asked_at + ADD_FOR_MS : 0;
         bt->has_once = !g_add && parse_mac(g_once, bt->once) == 0;
     }
     g_add = 0;
     g_once[0] = '\0';
+    bt->asks = g_asks;
+    /* From the moment the list is read: a change made on the Phones page while the controller starts goes into this
+     * list, not into the file under it, which the next save would overwrite. */
+    g_live = bt;
     pthread_mutex_unlock(&g_live_lock);
 
     if (pthread_create(&bt->evt_thread, NULL, evt_thread_main, bt) != 0)
@@ -1158,12 +1314,16 @@ struct bt_stack *bt_stack_start(struct bt_hci_usb *usb, const struct bt_stack_cf
         bt_stack_stop(bt);
         return NULL;
     }
-    pthread_mutex_lock(&g_live_lock);
-    g_live = bt;
-    pthread_mutex_unlock(&g_live_lock);
+    pthread_mutex_lock(&bt->link_lock);
+    bt->ready = 1;
+    pthread_mutex_unlock(&bt->link_lock);
     return bt;
 
 fail:
+    pthread_mutex_lock(&g_live_lock);
+    if (g_live == bt)
+        g_live = NULL;
+    pthread_mutex_unlock(&g_live_lock);
     pthread_cond_destroy(&bt->init_cond);
     pthread_mutex_destroy(&bt->lock);
     pthread_mutex_destroy(&bt->cmd_lock);
@@ -1183,6 +1343,7 @@ void bt_stack_stop(struct bt_stack *bt)
     pthread_mutex_lock(&bt->link_lock);
     bt->page_at = 0;
     bt->add = 1; /* nothing is called any more */
+    bt->add_until = 0;
     pthread_mutex_unlock(&bt->link_lock);
     bt_stack_drop_link(bt);
     /* The reset must not overtake the goodbye: a phone that still holds this link refuses the next call (0x0b) until
@@ -1235,7 +1396,7 @@ int bt_stack_page_bonded(struct bt_stack *bt, int force)
     for (int n = 0; n < count && !found; n++) { /* each phone in turn, when the one before did not answer */
         int pos = (n + bt->page_fails) % count;
         const struct bt_bond *b = &bt->bonds[idx[pos]];
-        if ((!force && b->manual_disconnect) || b->no_iap2)
+        if ((!force && b->manual_disconnect) || b->no_iap2 || b->not_confirmed)
             continue;
         memcpy(target, b->addr, 6);
         bt->page_pos = pos;
@@ -1505,27 +1666,80 @@ int bt_phones_ask(const char *mac)
     pthread_mutex_lock(&g_live_lock);
     struct bt_stack *bt = g_live;
     if (bt) {
+        /* The event thread's state (a call going out, the next one, the order's place): under its lock, or a call
+         * that starts meanwhile goes on to the next phone instead of the one asked for. */
+        pthread_mutex_lock(&bt->link_lock);
         pthread_mutex_lock(&bt->lock);
         if (bt->held || bt->connected) {
             rc = -1;
         } else {
             bt->add = !mac;
+            bt->add_until = mac ? 0 : mono_ms() + ADD_FOR_MS;
             bt->has_once = mac != NULL;
             if (mac) {
                 struct bt_bond *b = bond_find_locked(bt, addr);
                 if (b)
-                    b->no_iap2 = 0;
+                    b->no_iap2 = b->not_confirmed = 0;
                 memcpy(bt->once, addr, 6);
             }
             bt->page_fails = bt->paging ? -1 : 0; /* page_next counts the call that is still out */
             bt->page_force = 1;
-            bt->page_at = mac && !bt->paging ? mono_ms() : 0;
+            /* Before the controller is up, the first call (cp_wireless_page_phone) goes to it anyway. */
+            bt->page_at = mac && !bt->paging && bt->ready ? mono_ms() : 0;
         }
         pthread_mutex_unlock(&bt->lock);
+        pthread_mutex_unlock(&bt->link_lock);
     } else {
         snprintf(g_once, sizeof(g_once), "%s", mac ? mac : "");
         g_add = !mac;
         g_asked_at = mono_ms();
+    }
+    pthread_mutex_unlock(&g_live_lock);
+    return rc;
+}
+
+void bt_phones_pairing_ui(int on)
+{
+    pthread_mutex_lock(&g_live_lock);
+    g_asks = on != 0;
+    if (g_live) {
+        pthread_mutex_lock(&g_live->lock);
+        g_live->asks = g_asks;
+        pthread_mutex_unlock(&g_live->lock);
+    }
+    pthread_mutex_unlock(&g_live_lock);
+}
+
+int bt_phones_pairing(char code[7], char name[BT_PHONE_NAME])
+{
+    int request = 0;
+    pthread_mutex_lock(&g_live_lock);
+    struct bt_stack *bt = g_live;
+    if (bt) {
+        pthread_mutex_lock(&bt->lock);
+        if (bt->cfm_wait && !bt->cfm_answer) {
+            request = bt->cfm_request;
+            snprintf(code, 7, "%06u", (unsigned)bt->cfm_code);
+            snprintf(name, BT_PHONE_NAME, "%s", bt->cfm_name);
+        }
+        pthread_mutex_unlock(&bt->lock);
+    }
+    pthread_mutex_unlock(&g_live_lock);
+    return request;
+}
+
+int bt_phones_confirm(int request, int yes)
+{
+    int rc = -1;
+    pthread_mutex_lock(&g_live_lock);
+    struct bt_stack *bt = g_live;
+    if (bt) {
+        pthread_mutex_lock(&bt->lock);
+        if (bt->cfm_wait && !bt->cfm_answer && bt->cfm_request == request) {
+            bt->cfm_answer = yes ? 1 : -1;
+            rc = 0;
+        }
+        pthread_mutex_unlock(&bt->lock);
     }
     pthread_mutex_unlock(&g_live_lock);
     return rc;

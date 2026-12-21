@@ -210,6 +210,10 @@ void ap_mlme_tick(struct ap_mlme *ap, uint64_t now_ms);
  * while after the queue emptied. Returns ms until it wants to be called again, or -1 for no deadline. */
 int ap_mlme_poll(struct ap_mlme *ap, uint64_t now_ms);
 
+/* A new WPA2 key (the passphrase changed): handshakes from here on use it. A station already authorized keeps its
+ * keys; one in the middle of its handshake with the old key fails it. */
+void ap_mlme_set_pmk(struct ap_mlme *ap, const uint8_t pmk[WPA2_PMK_LEN]);
+
 /* Force-deauthenticates the associated STA (if any). */
 void ap_mlme_deauth_sta(struct ap_mlme *ap, uint16_t reason_code);
 

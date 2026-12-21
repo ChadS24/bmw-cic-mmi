@@ -379,25 +379,61 @@ static int restart_io_usb(void)
     return rc;
 }
 
-/* Switches the phone's port off and on: io-usb takes it as an unplug and a replug. 0 = the phone is back, or it is
- * not plugged in any more; -1 = it did not help. */
+/* Switches the phone's port off and on: io-usb takes it as an unplug and a replug. 0 = the phone is back on its
+ * high-speed bus, or it is not plugged in any more; -1 = it did not help (or fell back to a companion controller). */
 static int cycle_port(int (*cancelled)(void))
 {
     int64_t t0;
+    int tick;
+    _uint8 dead_path;
+    _uint32 dead_pid;
+    pthread_mutex_lock(&g_mx);
+    dead_path = g_dead_inst.path;
+    dead_pid = g_dead_inst.ident.device;
+    pthread_mutex_unlock(&g_mx);
     LOGW(TAG, "USB hangs: switching the port off and on");
     if (cp_ehci_port_cycle() != 0)
         return -1;
-    for (t0 = now_ms(); now_ms() - t0 < PORT_BACK_MS && !(cancelled && cancelled()); sleep_ms(100)) {
-        int back;
+    for (t0 = now_ms(), tick = 0; now_ms() - t0 < PORT_BACK_MS && !(cancelled && cancelled());
+         sleep_ms(100), tick++) {
+        int i, back = 0, wrong_path = 0;
+        _uint8 other_path = 0;
         pthread_mutex_lock(&g_mx);
-        back = !g_dead && g_ninst > 0;   /* the removal clears both */
+        if (!g_dead && g_ninst > 0) {
+            for (i = 0; i < g_ninst; i++) {
+                if (!IS_IPHONE(g_inst[i].ident.vendor, g_inst[i].ident.device) &&
+                    g_inst[i].ident.device != dead_pid)
+                    continue;
+                if (g_inst[i].path == dead_path) {
+                    back = 1;
+                } else {
+                    wrong_path = 1;
+                    other_path = g_inst[i].path;
+                }
+            }
+        }
         pthread_mutex_unlock(&g_mx);
         if (back) {
             LOGI(TAG, "the iPhone is back after its port was switched on");
             return 0;
         }
+        if (wrong_path) {
+            LOGW(TAG, "the iPhone came back on another bus path=%u (was %u, full speed?): restarting io-usb",
+                 (unsigned)other_path, (unsigned)dead_path);
+            return -1;
+        }
+        if (tick % 5 == 0 && cp_ehci_port_owned() == 1) {
+            LOGW(TAG, "EHCI handed the port to a companion controller (PORT_OWNER): restarting io-usb");
+            return -1;
+        }
     }
-    if (!g_dead && cp_ehci_connected() == 0) {
+    if (cancelled && cancelled())
+        return -1;
+    if (!g_dead && cp_ehci_port_owned() == 1) {
+        LOGW(TAG, "EHCI handed the port to a companion controller (PORT_OWNER): restarting io-usb");
+        return -1;
+    }
+    if (!g_dead && cp_ehci_connected() == 0 && cp_ehci_port_owned() == 0) {
         LOGI(TAG, "io-usb reported the iPhone removed, and nothing is plugged in");
         return 0;
     }
@@ -1800,6 +1836,22 @@ struct cp_usb *cp_usb_qnx_open(int64_t deadline_ms, int (*cancelled)(void), stru
                 scanned = in;
                 have_scanned = 1;
                 scanned_at = now_ms();
+                if (dd && best.value > 0 && (best.mux_out.mps < 512 || best.mux_in.mps < 512) &&
+                    step < 2) {
+                    LOGW(TAG, "iPhone path=%u is at full speed (usbmux packets %u/%u, OHCI instead of EHCI): "
+                              "restarting io-usb",
+                         (unsigned)in.path, (unsigned)best.mux_out.mps, (unsigned)best.mux_in.mps);
+                    q_put(q);
+                    if (cancelled && cancelled())
+                        break;
+                    step = 2;
+                    if (restart_io_usb() != 0)
+                        break;
+                    if (deadline_ms < now_ms() + AFTER_RESTART_MS)
+                        deadline_ms = now_ms() + AFTER_RESTART_MS;
+                    requested = skipping = have_scanned = announced = 0;
+                    continue;
+                }
                 if (dd && best.value > 0 && in.config != (_uint32)best.value) {
                     /* Switch, then reconnect: io-usb reports the new
                      * configuration's interfaces only to a new connection. */

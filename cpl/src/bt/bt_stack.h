@@ -1,7 +1,8 @@
 /*
  * Minimal Classic BR/EDR Bluetooth stack for Wireless CarPlay iAP2 bootstrap:
  *   - Optional RTL8821C patchram (bt_rtl_fw)
- *   - HCI init (local name, CoD, SSP Just Works, CarPlay EIR UUID, scan enable)
+ *   - HCI init (local name, CoD, SSP, CarPlay EIR UUID, scan enable); pairing with a code shown on the screen
+ *     (numeric comparison, bt_phones_pairing), or Just Works while no screen asks
  *   - Persistent link keys (<state_dir>/bt_bonds.txt)
  *   - Incoming phone pairing/connection + outgoing auto-page to bonded phones
  *   - L2CAP Basic Mode + SDP server/client + RFCOMM -> struct cp_stream
@@ -28,10 +29,15 @@ struct bt_stack_cfg {
     void (*on_rfcomm_ready)(void *user, struct cp_stream *stream, const char *peer_mac);
     /* Called if the active RFCOMM/ACL link drops unexpectedly. */
     void (*on_rfcomm_closed)(void *user, const char *peer_mac);
+    /* Called when a phone has paired (a new link key, saved), from the event thread, before its RFCOMM channel is
+     * ready. May be NULL. */
+    void (*on_paired)(void *user, const char *peer_mac);
     void *user;
     /* Start with page and inquiry scan off: no phone can find or connect to us before bt_stack_open(). For a start
      * beside the Wi-Fi's: a connected phone looks for the access point at once. */
     int closed;
+    /* How long a pairing code waits for Yes or No on the screen (bt_phones_pairing); 0: 30 s. */
+    int confirm_ms;
 };
 
 /* Starts the BT stack (loads firmware if fw_dir set, initializes HCI, starts
