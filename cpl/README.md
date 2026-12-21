@@ -142,6 +142,26 @@ to set it (`0..65535` mA, default `500`). `0` restores the old behavior, where t
 CarPlay starts. `500` mA is the standard USB 2.0 data-port maximum and matches the CIC glovebox port; the car's
 hardware still limits the actual draw. Lower it to `300` or `0` if the link is unstable. Reinstall after changing it.
 
+## CIC messages over CarPlay
+
+An empty file `popups.on` in `CPLSET/` on the stick lets the CIC's own popups (Check Control messages, "Ignition
+switched on!", an incoming call) show over CarPlay. It is a switch: the installer copies it to
+`/mnt/hbdebug/cpl/` and removes it from there when the stick no longer has it. Off by default. While it is on and a
+CarPlay session is on screen:
+
+- HmiMain's menu layer stays shown above the CarPlay picture, so its popups draw over it.
+- Page 410 is put in the stock TerminalUI's whole-screen mode (`TERMINALUI_FULLSCREEN`, RHMI property 13 of the
+  terminalUI component), so HmiMain draws no left column, title, status bar or split-screen tab around it.
+- In that mode the stock TerminalUI background (`CPeerL6ToolTUIBackground`) would draw two side panels over CarPlay.
+  The plugin hooks that class's vtable in HmiMain's writable data (no code is patched) so that it neither loads nor
+  paints them. HmiMain calls these methods through the class's second base, so both parts of the vtable group are
+  hooked; before writing, the plugin checks every entry and the thunks' targets, and leaves everything as it is if
+  one does not match. Tried in a car on B1107-501-1121A; the layout is the same in B1107-501-1123C, B1107-501-1123S,
+  B1203-490-1135A and B1203-490-1215A.
+- MENU then reaches the page too and does what `buttons.txt` says (default `home`); `option` (`cic_home`) leaves.
+
+Off, none of this runs and nothing of HmiMain is hooked.
+
 ## Languages
 
 The CarPlay page follows the language set on the CIC: the button labels, the settings page with its title and the
