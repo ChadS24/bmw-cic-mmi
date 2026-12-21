@@ -3609,12 +3609,31 @@ static const DarkCode kDarkCode1123L[] = {
     {0x08d1b450UL, 0xa6, 0xe98ef3e2u},
     {0x0820cbe0UL, 0x14, 0xed2848d2u},
 };
+/* The same code in B1107-501-1123S Build 46 (F30 HmiMain, read in Ghidra): all twelve with the same bytes, at 9283417A's
+ * address + 0x408 (its profile's shift; entries 2, 4, 5 and 7 are also the vtables' entries 8, 15, 8 and 5 there). The
+ * vehicle proxy's constructor (0x08cc5a28) makes CDippedBeam at +3564 and CDayNight_ChangeOver at +12812 there too. */
+static const DarkCode kDarkCode1123S[] = {
+    {0x08cc76f0UL, 0x3a, 0x983eb645u},
+    {0x08cc8bdcUL, 0x78, 0x163c6e6cu},
+    {0x08cc8c74UL, 0xc2, 0xa56a334bu},
+    {0x08d1b26cUL, 0x12, 0xbfdf614bu},
+    {0x08d1b5f0UL, 0x128, 0xed471da6u},
+    {0x08cd002cUL, 0x84, 0x00dfd11du},
+    {0x08d1b108UL, 0x16, 0x6c3f4727u},
+    {0x08d1a4a0UL, 0x56, 0x7cdc3760u},
+    {0x08d1fcccUL, 0x2a, 0x8bc69e75u},
+    {0x08d1b770UL, 0xc2, 0xa4112d55u},
+    {0x08d1b858UL, 0xa6, 0xe98ef3e2u},
+    {0x0820cc80UL, 0x14, 0xed2848d2u},
+};
 enum { DARK_CODE_N = sizeof kDarkCode1123B / sizeof kDarkCode1123B[0] };
 typedef char dark_code_same_size[sizeof kDarkCode1123L == sizeof kDarkCode1123B ? 1 : -1];
+typedef char dark_code_same_size_s[sizeof kDarkCode1123S == sizeof kDarkCode1123B ? 1 : -1];
 struct DarkBuild { const char* profile; const DarkCode* code; };
 static const DarkBuild kDarkBuilds[] = {
     {"B1107-501-1123B (F10 1107)", kDarkCode1123B},
     {"9283417A (E9x)", kDarkCode1123L},
+    {"B1107-501-1123S (F30 Rev 76617)", kDarkCode1123S},
 };
 static const DarkCode* g_dc = kDarkCode1123B;              /* this HmiMain's (dark_install) */
 enum { DARK_BEAM = 3564, DARK_DAY = 12812, DARK_DAY_FN = 0xc31, DARK_READ_MS = 1000, DARK_ASK_MS = 3000, DARK_ASK_RARE_MS = 30000,

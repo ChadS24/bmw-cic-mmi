@@ -114,6 +114,7 @@ touches; if it cannot be written, the mark stays on the choice before.
 - **Always**.
 
 "With lights on" and "At night" need the car's signals. The line under the choices shows what the car says now.
+They are read in HmiMain `B1107-501-1123B`, `B1107-501-1123S` and `9283417A`; in other builds only "Always" works.
 
 ## Settings on the CIC (Settings button)
 
