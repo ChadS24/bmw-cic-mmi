@@ -19,6 +19,11 @@
 #define CPL_LIB CPL_DIR "/libcicplay.so"
 #define CPL_XML CPL_DIR "/CPPlugin.xml" /* HMI menu description (HDD, loaded on deferred plugin start) */
 #define CPL_MFI_DIR CPL_DIR "/mfi" /* certificate.p7b + identity.pk8 */
+/* iAP2 PowerSourceUpdate: current the accessory offers the iPhone. 0 = tell it
+ * not to charge; 500 = ordinary USB 2.0 data-port current. CPL_CHARGE_TXT
+ * (0..65535 mA) replaces it. */
+#define CPL_CHARGE_MA 500
+#define CPL_CHARGE_TXT CPL_DIR "/charge.txt"
 #define CPL_ICONS_DIR                                                          \
   CPL_DIR "/icons" /* OEM exit icon PNGs + optional label.txt (installer) */
 #define CPL_OEM_LABEL "BMW" /* default oemIconLabel without icons/label.txt */
