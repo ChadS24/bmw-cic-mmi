@@ -599,6 +599,11 @@ int cp_rtl_qnx_present(void)
     return found;
 }
 
+int cp_rtl_qnx_gone(void)
+{
+    return g_open_gone;
+}
+
 int cp_rtl_qnx_probe(int wait_ms)
 {
     if (cp_rtl_qnx_present())
@@ -820,6 +825,7 @@ int cp_rtl_qnx_watch_start(void (*arrived)(void *user), void *user)
 }
 void cp_rtl_qnx_watch_stop(void) {}
 int cp_rtl_qnx_present(void) { return 0; }
+int cp_rtl_qnx_gone(void) { return 0; }
 int cp_rtl_qnx_probe(int wait_ms)
 {
     (void)wait_ms;
