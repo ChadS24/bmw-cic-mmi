@@ -22,6 +22,9 @@
 #define CT_OCTET "application/octet-stream"
 
 #define READ_CHUNK 16384
+/* The most a control request (headers and body) may be: its bodies are plists and pairing TLVs of a few KB. Bigger,
+ * the session is closed instead of growing the buffer without end. */
+#define CONTROL_MSG_MAX (1024u * 1024u)
 
 /* ---- small helpers ---- */
 
@@ -1015,6 +1018,10 @@ static void *control_main(void *arg)
         }
         if (failed)
             break;
+        if (plain.len > CONTROL_MSG_MAX) { /* one request still incomplete: refused before it fills the memory */
+            reason = "control request too large";
+            break;
+        }
         after_responses_sent(s);
     }
     LOGI(TAG, "session %d control closing reason=%s", s->id, reason);

@@ -140,6 +140,9 @@ static const struct cpl_tr kCplTr[] = {
     {CPL_MSG_STATE_DISCONNECTED, "iPhone ist getrennt|iPhone débranché|iPhone disconnesso|El iPhone se desconectó|iPhone ontkoppeld|O iPhone desligou-se|iPhone odłączony"},
     {CPL_MSG_USB_RESTARTING, "USB wird neu gestartet...|Relance de l'USB...|Riavvio dell'USB...|Reiniciando el USB...|USB wordt herstart...|Reinício do USB...|Restartowanie USB..."},
     {CPL_MSG_NO_IPHONE, "Kein iPhone gefunden|Aucun iPhone trouvé|iPhone non trovato|No hay iPhone|Geen iPhone gevonden|Nenhum iPhone|Nie znaleziono iPhone'a"},
+    {CPL_MSG_PAIRING_START, "iPhone wird gekoppelt...|Jumelage de l'iPhone...|Abbinamento iPhone...|Emparejando iPhone...|iPhone wordt gekoppeld...|A emparelhar o iPhone...|Parowanie iPhone'a..."},
+    {CPL_MSG_PAIRING_UNLOCK, "iPhone entsperren|Déverrouillez l'iPhone|Sblocca l'iPhone|Desbloquea el iPhone|Ontgrendel de iPhone|Desbloqueie o iPhone|Odblokuj iPhone'a"},
+    {CPL_MSG_PAIRING_TRUST, "Auf iPhone Vertrauen tippen|Touchez Faire confiance sur l'iPhone|Tocca Autorizza su iPhone|Pulsa Confiar en el iPhone|Tik Vertrouw op de iPhone|Toque em Confiar no iPhone|Stuknij Zaufaj na iPhonie"},
     {CPL_MSG_MFI_MISSING, "Ungültiges Zertifikat|Certificat non valide|Certificato non valido|Certificado no válido|Ongeldig certificaat|Certificado inválido|Nieprawidłowy certyfikat"},
     {CPL_MSG_AIRPLAY_ERROR, "Fehler bei der Verbindung|Échec de connexion|Errore nella connessione|Fallo de conexión|Fout bij verbinden|Falha na ligação|Błąd łączenia"},
     {CPL_MSG_IPHONE_NO_CONNECT, "iPhone hat sich nicht verbunden|L'iPhone ne s'est pas connecté|L'iPhone non si è collegato|El iPhone no se ha conectado|iPhone maakte geen verbinding|O iPhone não se ligou|iPhone nie nawiązał połączenia"},
@@ -156,9 +159,11 @@ static const struct cpl_tr kCplTr[] = {
     /* why a session ended */
     {CPL_MSG_RESULT_NO_DSP_ROUTE, "DSP-Route fehlt|Route DSP absente|Percorso DSP assente|Falta la ruta DSP|DSP-route ontbreekt|Falta a rota DSP|Nie ma trasy DSP"},
     {CPL_MSG_RESULT_WL_DONGLE, "WLAN-Adapter ausgefallen|Adaptateur Wi-Fi en panne|Adattatore Wi-Fi guasto|Adaptador Wi-Fi averiado|Wifi-adapter werkt niet|Adaptador Wi-Fi avariado|Awaria adaptera Wi-Fi"},
+    {CPL_MSG_RESULT_WL_UNPLUGGED, "WLAN-Adapter abgezogen|Adaptateur Wi-Fi débranché|Adattatore Wi-Fi scollegato|Adaptador Wi-Fi desconectado|Wifi-adapter losgekoppeld|Adaptador Wi-Fi desligado|Odłączono adapter Wi-Fi"},
     {CPL_MSG_RESULT_WL_BT, "Bluetooth-USB ausgefallen|Bluetooth USB en panne|Bluetooth USB guasto|Bluetooth USB averiado|Bluetooth-USB werkt niet|Bluetooth USB avariado|Awaria Bluetooth USB"},
     {CPL_MSG_RESULT_WL_FAILED, "Drahtlos fehlgeschlagen: %s|Échec du sans-fil : %s|Modalità senza fili non riuscita: %s|Falló el modo inalámbrico: %s|Draadloos lukte niet: %s|O modo sem fios falhou: %s|Błąd połączenia bezprzewodowego: %s"},
     {CPL_MSG_RESULT_NO_IPHONE, "Kein iPhone mit CarPlay gefunden|Pas d'iPhone en mode CarPlay|Nessun iPhone trovato in modalità CarPlay|No hay ningún iPhone en modo CarPlay|Geen iPhone gevonden in CarPlay-modus|Nenhum iPhone encontrado em modo CarPlay|Nie znaleziono iPhone'a w trybie CarPlay"},
+    {CPL_MSG_RESULT_PAIRING_DENIED, "Kopplung vom Nutzer abgelehnt|Jumelage refusé par l'utilisateur|Abbinamento rifiutato dall'utente|Emparejamiento rechazado por el usuario|Koppelen geweigerd door gebruiker|Emparelhamento recusado pelo utilizador|Użytkownik odrzucił parowanie"},
     {CPL_MSG_RESULT_NO_AIRPLAY_WL, "iPhone hat sich nicht verbunden (WLAN)|L'iPhone ne s'est pas connecté (Wi-Fi)|L'iPhone non si è collegato (Wi-Fi)|El iPhone no se ha conectado (Wi-Fi)|iPhone maakte geen verbinding (wifi)|O iPhone não se ligou (Wi-Fi)|iPhone nie nawiązał połączenia (Wi-Fi)"},
     {CPL_MSG_RESULT_NO_AIRPLAY_USB, "iPhone hat sich nicht verbunden (USB)|L'iPhone ne s'est pas connecté (USB)|L'iPhone non si è collegato (USB)|El iPhone no se ha conectado (USB)|iPhone maakte geen verbinding (USB)|O iPhone não se ligou (USB)|iPhone nie nawiązał połączenia (USB)"},
 };

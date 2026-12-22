@@ -12,13 +12,16 @@
 #         copy of /mnt/hbdebug/core (cpl_logs below)
 #   HDD   /mnt/hbdebug/cpl/<switch> : the files of $USB/CPLSET/ named in CPL_SWITCHES (below), as the stick says:
 #         one that is not on the stick is removed. Files not in the list (switch files no code reads any more) are
-#         never touched.
+#         never touched. When the CIC's persistency directory has no 00170001.swt (SVS FSC marker), nosvs.on is
+#         the installer's, whatever the stick has: it holds the path of the first file in that directory, which
+#         auxsrc nosvs points the speech check at (empty when there is none: auxsrc's own default).
 # The AirPlay/lockdown state in /mnt/hbdebug/cpl/state is never touched.
 
-# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt and tank.txt are only ever set from the stick,
-# never removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; tank.txt: the tank's size in litres, 0 to
-# learn it; without one on the stick the car keeps what it has).
-CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt tank.txt"
+# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt, offdelay.txt and tank.txt are only ever set
+# from the stick, never removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; offdelay.txt: seconds from the
+# car switched off to CarPlay's disconnect; tank.txt: the tank's size in litres, 0 to learn it; without one on the stick
+# the car keeps what it has).
+CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt offdelay.txt tank.txt"
 # popups.on: the CIC's popups over a full-screen CarPlay (README, "CIC messages over CarPlay").
 CPL_SWITCHES="nosvs.on popups.on"
 [ -f "$USB/CPLSET/switches.list" ] && CPL_SWITCHES="$CPL_SWITCHES $(cat "$USB/CPLSET/switches.list")"
@@ -30,6 +33,23 @@ cpl_here() {
 }
 
 cpl_switches() {
+    AUTO_NOSVS=0
+    PDIR=
+    if [ -d /mnt/persistency ]; then
+        PDIR=/mnt/persistency
+    elif [ -d /mnt/HBpersistence ]; then
+        PDIR=/mnt/HBpersistence
+    fi
+    if [ -n "$PDIR" ]; then
+        if [ -f "$PDIR/00170001.swt" ]; then
+            echo "SVS_FSC_PRESENT $PDIR/00170001.swt"
+        else
+            echo "SVS_FSC_MISSING (no $PDIR/00170001.swt)"
+            AUTO_NOSVS=1
+        fi
+    else
+        echo "SVS_FSC_DIR_MISSING"
+    fi
     for N in $CPL_SET_ONLY; do
         [ -f "$USB/CPLSET/$N" ] || continue
         inst "$USB/CPLSET/$N" "$CDIR/$N" 644 && echo "SWITCH_SET $N"
@@ -40,13 +60,36 @@ cpl_switches() {
             continue
             ;;
         esac
-        if [ -f "$USB/CPLSET/$N" ]; then
+        if [ "$N" = nosvs.on ] && [ "$AUTO_NOSVS" = 1 ]; then
+            continue
+        elif [ -f "$USB/CPLSET/$N" ]; then
             inst "$USB/CPLSET/$N" "$CDIR/$N" 644 || echo "SWITCH_FAILED $N"
             echo "SWITCH_SET $N"
         elif [ -f "$CDIR/$N" ] && cpl_here; then
             rm -f "$CDIR/$N" && echo "SWITCH_REMOVED $N (not on stick)"
         fi
     done
+    if [ "$AUTO_NOSVS" = 1 ]; then
+        # the first file in the directory (auxsrc takes a path of up to 63 bytes)
+        SVS_FILE=
+        for F in "$PDIR"/*; do
+            if [ -f "$F" ] && [ ${#F} -le 63 ]; then
+                SVS_FILE=$F
+                break
+            fi
+        done
+        [ -n "$SVS_FILE" ] || echo "SVS_FSC_NO_FILE (no file in $PDIR for nosvs.on)"
+        OLD=
+        [ -f "$CDIR/nosvs.on" ] && { read -r OLD <"$CDIR/nosvs.on" || :; }
+        if [ -f "$CDIR/nosvs.on" ] && [ "$OLD" = "$SVS_FILE" ]; then
+            echo "SWITCH_KEEP nosvs.on $SVS_FILE (no 00170001.swt)"
+        elif echo "$SVS_FILE" >"$CDIR/nosvs.on" && chmod 644 "$CDIR/nosvs.on"; then
+            echo "SWITCH_AUTO nosvs.on $SVS_FILE (no 00170001.swt)"
+            CHANGED=1
+        else
+            echo "SWITCH_FAILED nosvs.on (auto, no 00170001.swt)"
+        fi
+    fi
 }
 
 # CarPlay's DSP pieces, in $CDIR. The blob first: dspload patch puts $CDIR/h264blob.bin into the image, so a
@@ -192,7 +235,9 @@ cpl_install() {
         }
         COK=1
         CGONE=
-        mkdir -p "$CTARGET" || COK=0
+        # One level at a time: the CIC's mkdir -p walks up to /mnt, which fails there.
+        [ -d "$PLUG" ] || mkdir "$PLUG" || COK=0
+        [ "$COK" = 1 ] && { [ -d "$CTARGET" ] || mkdir "$CTARGET" || COK=0; }
         rm -f "$CTARGET"/.CPPlugin.*.new
         if [ -f "$CTARGET/CPPlugin.xml" ]; then
             rm -f "$CTARGET/CPPlugin.xml" && echo "CPL_FLASH_XML_REMOVED"
@@ -249,7 +294,7 @@ cpl_install() {
 
     for ALT in /mnt/hbuser/*/ro/Plugins; do
         [ -d "$ALT" ] || continue
-        mkdir -p "$ALT/CPL" || {
+        [ -d "$ALT/CPL" ] || mkdir "$ALT/CPL" || {
             echo "CPL_ALT_DIR_FAIL $ALT"
             continue
         }
@@ -334,7 +379,12 @@ cpl_info() {
         echo "== pidin"
         pidin -f nab
         echo "== ifconfig"
-        ifconfig -a | sed 's/address: .*/address: -/'
+        ifconfig -a | while IFS= read -r L || [ -n "$L" ]; do
+            case "$L" in
+            *"address: "*) echo "${L%%address: *}address: -" ;;
+            *) echo "$L" ;;
+            esac
+        done
         echo "== /proc/boot"
         ls -l /proc/boot
         for D in /lib/dll /usr/lib/dll /mnt/EFS_RO/lib/dll /mnt/EFS_RO/usr/lib/dll; do

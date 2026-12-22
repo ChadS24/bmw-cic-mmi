@@ -39,7 +39,9 @@ without the DSP decoder blobs (the TI tools are then not needed).
 
 | HmiMain build                             | Date       | DSP image | Status |
 | ----------------------------------------- | ---------- | --------- | ------ |
+| `CIC_L6_Release B1108-520-0835C` Build 5  | 2008/08/25 | 2021600   | ❌     |
 | `CIC_L6_Release B0903-500-0846A` Build 43 | 2008/11/10 | 2021600   | ❌     |
+| `CIC_L6_Release B0909-500-0920E` Build 84 | 2009/05/27 | 2026684   | 🟡     |
 | `CIC_L6_Release B1003-500-0947B` Build 51 | 2009/11/13 | 2026684   | 🟡     |
 | `CIC_L6_1009 B1009-500-1019C` Build 91    | 2010/05/06 | 2356132   | ✅     |
 | `CIC_L6_1009 B1009-500-1023AJ` Build 100  | 2010/06/09 | 2356132   | 🟡     |
@@ -53,6 +55,7 @@ without the DSP decoder blobs (the TI tools are then not needed).
 | `CIC_L6_1107 B1107-501-1123C` Build 15    | 2011/07/12 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123I` Build 23    | 2011/08/31 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123L` Build 32    | 2011/10/21 | 2363004   | 🟡     |
+| `CIC_L6_1107 B1107-501-1123O` Build 38    | 2011/11/25 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123Q` Build 41    | 2012/01/12 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123S` Build 46    | 2012/04/05 | 2363004   | ✅     |
 | `CIC_L6_1203 B1203-490-1135A` Build 68    | 2011/08/31 | 2363004   | 🟡     |
@@ -114,7 +117,10 @@ If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_h
 
 ## Dark mode
 
-**Apple CarPlay > Dark mode** sets when CarPlay is dark. A choice applies at once; only in a session that began with "Never" it applies from the next Connect. It is kept in `/mnt/hbdebug/cpl/dark.txt`, which the installer never touches.
+**Apple CarPlay > Settings > Dark mode** sets when CarPlay is dark. The row shows the choice ("Dark mode: Never") and
+opens a page of four BMW radio buttons, the chosen one marked. A choice applies at once; only in a session that began
+with "Never" it applies from the next Connect. It is kept in `/mnt/hbdebug/cpl/dark.txt`, which the installer never
+touches; if it cannot be written, the mark stays on the choice before.
 
 - **Never** (default): CarPlay looks as it did without this setting.
 - **With lights on**: while the dipped beam is on, also in daylight when it rains.
@@ -125,9 +131,10 @@ If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_h
 
 ## Settings on the CIC (Settings button)
 
-The CarPlay page has three buttons, Connect, Disconnect and **Settings**, then a blank line and the status line
-("Waiting" while there is nothing else to say). Settings opens a page with two rows, each with BMW's own checkbox:
-pushing a row switches it on or off, and the page stays open. Back goes to the CarPlay page:
+The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
+("Waiting" while there is nothing else to say). Settings opens a page with two rows, each with BMW's own checkbox, and
+the **Dark mode** row (see [Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
+open. Back goes to the CarPlay page:
 
 | Row | File in `/mnt/hbdebug/cpl` | Takes effect |
 | --- | --- | --- |
@@ -147,13 +154,6 @@ only shows the model. The blank line and the "Not saved" line are labels with pr
 pages, so the knob passes over them. The page's title is its hmiState's `textModel`, so it can be translated, with the English title in
 `text`. The texts and ticks come from libcicplay.so, which the Settings button loads as Connect does; should HmiMain lack
 that `updateModel`, a row that is on has a `*` before its name.
-
-## Charging current (`CPLSET/charge.txt`)
-
-The iAP2 accessory advertises how much current it can supply. Put a number in `CPLSET/charge.txt` on the USB stick
-to set it (`0..65535` mA, default `500`). `0` restores the old behavior, where the iPhone stops charging when
-CarPlay starts. `500` mA is the standard USB 2.0 data-port maximum and matches the CIC glovebox port; the car's
-hardware still limits the actual draw. Lower it to `300` or `0` if the link is unstable. Reinstall after changing it.
 
 ## CIC messages over CarPlay
 
@@ -232,8 +232,7 @@ Known limitations (Android Auto itself does not check for CarPlay):
 
 ## Troubleshooting
 
-- **No call or Siri audio (voice connection refused):** Create an empty file named `nosvs.on` inside `CPLSET/` on the USB stick
-  and reinstall.
+- **No call or Siri audio (voice connection refused):** open an issue with `CPLINSTALL.TXT` from the stick.
 
 ## Licence
 
