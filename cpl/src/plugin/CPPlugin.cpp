@@ -496,6 +496,8 @@ static void hmi_test_bind(bmw::PluginApp* a) {
     g_host.ui_bool = &sh_bool;
     sh_hmi = &kHmiOps;
     sh_menu_loaded = 1;
+    if (!g_ui_mtx_ready) g_ui_mtx_ready = (pthread_mutex_init(g_ui_mtx, 0) == 0);
+    g_ui_status_sent = 0; g_ui_status_lang = -1; g_ui_status_app = 0;
 }
 #endif
 
@@ -652,6 +654,7 @@ static void capture_hmi_pu() {
         0x08d5be30UL, /* B1107-501-1123I */
         0x08aa2d50UL, /* B1003-500-0947B */
         0x08a1c9f4UL, /* B0909-500-0920E */
+        0x08d5c614UL, /* B1107-501-1123O */
     };
     typedef void* (*CurPuFn)();
     for (unsigned i = 0; i < sizeof kPuAddrs / sizeof kPuAddrs[0]; ++i) {
@@ -854,7 +857,7 @@ static void sh_lang_sync(void* app) {
 static void* lang_thread(void*) {
     while (!g_ao_quit) {
         sh_lang_sync(sh_app);
-        sleep(1);
+        sleep(sh_cic_lang ? 5 : 1);
     }
     return 0;
 }

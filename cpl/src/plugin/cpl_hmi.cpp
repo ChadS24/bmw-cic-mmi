@@ -135,6 +135,7 @@ int cicplay_l1_auto_end(void);
 int cicplay_take_request_ui(void);
 int cicplay_call_state(void);
 void cicplay_night(int);
+void cicplay_screen_visible(int);
 }
 
 namespace {
@@ -238,6 +239,9 @@ static volatile int g_ui_mtx_ready = 0;
 /* The newest status line in English, whoever sent it (this library or CPPlugin.so through cicplay_hmi_status), so a
  * language change re-sends the line that is on the page and never an older one. Under g_ui_mtx. */
 static char g_ui_status[480];
+static int g_ui_status_sent = 0;
+static int g_ui_status_lang = -1;
+static void* g_ui_status_app = 0;
 static unsigned int put_cap(char* buf, unsigned int pos, unsigned int cap, const char* s) {
     while (*s && pos + 1 < cap) buf[pos++] = *s++;
     return pos;
@@ -268,16 +272,43 @@ static unsigned int tr_status_part(char* buf, unsigned int pos, unsigned int cap
     return put_cap(buf, pos, cap, part);
 }
 static void status_remember(const char* v) {
-    if (g_ui_mtx_ready) { pthread_mutex_lock(g_ui_mtx); copy_str(g_ui_status, v, sizeof g_ui_status); pthread_mutex_unlock(g_ui_mtx); }
+    if (g_ui_mtx_ready) {
+        pthread_mutex_lock(g_ui_mtx);
+        copy_str(g_ui_status, v, sizeof g_ui_status);
+        g_ui_status_sent = 0;
+        pthread_mutex_unlock(g_ui_mtx);
+    }
 }
 /* remember 0: a re-send of the remembered line, which must not replace a newer one sent meanwhile. */
 static void ui_send(void* a, unsigned m, const char* v, int remember) {
     if (!a || !g_host.ui) return;
     if (!v) v = "";
-    if (m == MODEL_STATUS && remember) status_remember(v);
+    int lang = g_lang;
+    if (m == MODEL_STATUS && g_ui_mtx_ready) {
+        if (remember) {
+            int same = 0;
+            pthread_mutex_lock(g_ui_mtx);
+            if (g_ui_status_sent && g_ui_status_app == a && g_ui_status_lang == lang && str_eq(g_ui_status, v))
+                same = 1;
+            else {
+                copy_str(g_ui_status, v, sizeof g_ui_status);
+                g_ui_status_sent = 1;
+                g_ui_status_app = a;
+                g_ui_status_lang = lang;
+            }
+            pthread_mutex_unlock(g_ui_mtx);
+            if (same) return;
+        } else {
+            pthread_mutex_lock(g_ui_mtx);
+            g_ui_status_sent = 1;
+            g_ui_status_app = a;
+            g_ui_status_lang = lang;
+            pthread_mutex_unlock(g_ui_mtx);
+        }
+    }
     char line[sizeof g_ui_status], part[200], out[640];
-    if (m == MODEL_STATUS && !*v) { out[cpl_word_put(out, 0, sizeof out, CPL_W_IDLE, g_lang)] = 0; g_host.ui(a, m, out); return; }
-    if (m != MODEL_STATUS || g_lang == CPL_LANG_EN) { g_host.ui(a, m, v); return; }
+    if (m == MODEL_STATUS && !*v) { out[cpl_word_put(out, 0, sizeof out, CPL_W_IDLE, lang)] = 0; g_host.ui(a, m, out); return; }
+    if (m != MODEL_STATUS || lang == CPL_LANG_EN) { g_host.ui(a, m, v); return; }
     copy_str(line, v, sizeof line);
     unsigned n = 0;
     for (const char* p = line; ; ) {
@@ -360,6 +391,7 @@ static fn_arm g_cp_l1_arm = 0;           /* optional, with the next: the first p
 static fn_int g_cp_l1_auto_end = 0;
 static fn_int g_cp_take_request_ui = 0;  /* optional: phone -> car requestUI (OEM exit icon) */
 static fn_int g_cp_call_state = 0;       /* optional: CPL_CALL_* for steering-wheel telephone button */
+static fn_void1 g_cp_screen_vis = 0;     /* optional: tell libcicplay when CarPlay's picture is visible/hidden */
 #ifdef CPL_HMI_HOST_TEST
 static unsigned long g_lib_mtx[16];
 static int g_lib_ready = 0;
@@ -368,6 +400,14 @@ static volatile int g_cp_polling = 0;
 static volatile int g_live_disp = 0;      /* CarPlay video on screen */
 static void fs_off();                     /* page 410 back in its frame (popups.on); HMI thread */
 static volatile int g_live_user = 0;      /* user wants CarPlay on screen */
+static volatile int g_screen_vis = -1;    /* last visibility sent to libcicplay (-1 = not sent yet) */
+static void screen_visible_sync() {
+    int vis = g_live_user != 0;
+    if (vis == g_screen_vis) return;
+    g_screen_vis = vis;
+    if (g_cp_screen_vis) g_cp_screen_vis(vis);
+    clog_val("screen visible", vis);
+}
 static volatile int g_focus_left = 0;     /* picture left by a focus loss (MENU, PDC...) */
 static long g_live_disp_ms = 0;
 static volatile int g_session_shown = 0;  /* a DSP picture was on screen in this session */
@@ -394,6 +434,7 @@ static void src_away_mark(const char* why) {
     long now = mono_ms();
     g_src_away_ms = now ? now : 1; g_src_back_sent = 0;
     g_live_user = 0; g_focus_left = 1;
+    screen_visible_sync();
     clog(why);
 }
 static void src_away_clear() { g_src_away_ms = 0; g_src_app_pre = -1; g_src_app = -1; g_src_back_sent = 0; }
@@ -463,6 +504,7 @@ static int load_lib(void* app) {
                 if (!(g_cp_l1_arm && g_cp_l1_auto_end)) { g_cp_l1_arm = 0; g_cp_l1_auto_end = 0; }
                 g_cp_take_request_ui = (fn_int)dlsym(h, "cicplay_take_request_ui");
                 g_cp_call_state = (fn_int)dlsym(h, "cicplay_call_state");
+                g_cp_screen_vis = (fn_void1)dlsym(h, "cicplay_screen_visible");
                 if (!g_cp_call_state)
                     clog("[cpl.lib.no_call_state] libcicplay has no cicplay_call_state -> steering-wheel tel opens Phone only");
                 clog_val("L1: menu hold only after HmiMain's lists (cicplay_l1_hmi_shows; 0: every 500 ms)",
@@ -520,6 +562,7 @@ static void hmi_bind_cicplay() {
     g_cp_l1_auto_end = &cicplay_l1_auto_end;
     g_cp_take_request_ui = &cicplay_take_request_ui;
     g_cp_call_state = &cicplay_call_state;
+    g_cp_screen_vis = &cicplay_screen_visible;
     clog("voice: libcicplay voice exports found");
     clog_val("L1: menu hold only after HmiMain's lists (cicplay_l1_hmi_shows; 0: every 500 ms)", 1);
     clog("L1: libcicplay native route exports found");
@@ -590,13 +633,13 @@ static void focus_event(int gained, int has_val) {
     if (has_val && (g_live_disp ? gained != 0 : gained == 0)) return;
     /* MENU / leaving our page while CarPlay is shown -> back to the car UI (session keeps running). */
     if (g_live_disp) {
-        if ((unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL) { g_live_user = 0; g_focus_left = 1; clog("focus lost -> leave CarPlay display"); }
+        if ((unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("focus lost -> leave CarPlay display"); }
         return;
     }
     /* Focus came back to the CarPlay page (end of PDC, BACK from the menu...): resume. */
     if (g_focus_left && g_cp_polling) {
         if (src_away()) { clog("focus back right after another audio source took over -> not a return, CarPlay stays off"); src_page_back(); return; }
-        g_focus_left = 0; g_live_user = 1; clog("focus back -> resume CarPlay display");
+        g_focus_left = 0; g_live_user = 1; screen_visible_sync(); clog("focus back -> resume CarPlay display");
     }
 }
 static void key_event(int focus, const unsigned* values, unsigned valid) {
@@ -607,7 +650,7 @@ static void key_event(int focus, const unsigned* values, unsigned valid) {
             tilt_release("key resumes the display");
             tui_keys_release("key resumes the display");
             src_away_clear();
-            g_live_user = 1; g_focus_left = 0; clog("key -> resume CarPlay display"); return;
+            g_live_user = 1; g_focus_left = 0; screen_visible_sync(); clog("key -> resume CarPlay display"); return;
         }
         cp_forward_key(values, valid);
         return;
@@ -624,12 +667,12 @@ static void visible_event(int vis) {
     if (!vis) { tilt_release("page hidden"); tui_keys_release("page hidden"); }
     if (cam_page_event(vis, 1)) return;
     if (g_live_disp) {
-        if (!vis && (unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL) { g_live_user = 0; g_focus_left = 1; clog("page 410 hidden -> leave CarPlay display"); }
+        if (!vis && (unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
         return;
     }
     if (vis && g_focus_left && g_cp_polling) {
         if (src_away()) { clog("page 410 visible right after another audio source took over -> not a return, CarPlay stays off"); src_page_back(); return; }
-        g_focus_left = 0; g_live_user = 1; clog("page 410 visible -> resume CarPlay display");
+        g_focus_left = 0; g_live_user = 1; screen_visible_sync(); clog("page 410 visible -> resume CarPlay display");
     }
 }
 /* ======================= native HMI services ======================= */
@@ -1145,6 +1188,7 @@ static CamBuild kCamBuilds[] = {
     {"B1003-500-0947B (Build 51)", 0x08dc6f08UL, 0x08d005bcUL, 0x088a87e8UL, 0x4f222fe6UL, 0x88015041UL, 0x088ad380UL, 0x088a7920UL, 1},
     /* B0909-500-0920E: as 0947B (commit slot 17, no TUI service); its getActiveApp returns the same +60 */
     {"B0909-500-0920E (Build 84)", 0x08d01000UL, 0x08c419f8UL, 0x0882ef50UL, 0x4f222fe6UL, 0x88015041UL, 0x08831124UL, 0x0882e0a8UL, 1},
+    {"B1107-501-1123O (Build 38)", 0x092e14f0UL, 0x091e170cUL, 0x08aed568UL, 0x4f222fe6UL, 0x88015041UL, 0x08aef71cUL, 0x08aec6a0UL, 0},
 };
 static const CamBuild* g_cam_b = 0;   /* checked: the guard works */
 /* g_cam: above, with the display's state */
@@ -1225,7 +1269,7 @@ static void cam_give_back() {
 }
 /* keep: the user went to another page while a view was up. As a focus loss: the poll thread hides or stops the display,
  * and until it has, rgb_show does not bring the picture back. */
-static void cam_leave(const char* why) { g_cam_left = 1; g_live_user = 0; g_focus_left = 1; clog(why); }
+static void cam_leave(const char* why) { g_cam_left = 1; g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog(why); }
 /* HMI thread, every tick before rgb_tick / menu_hold: 1 a view has the screen. */
 static int cam_tick() {
     if (!g_cam_b || !g_iba_mgr) return 0;
@@ -1286,6 +1330,7 @@ static int cam_page_event(int shown, int is_vis) {
     tui_keys_release(is_vis ? "page hidden" : "focus event");
     if (shown > 0 && g_cam_left && !g_live_user) {
         g_cam_left = 0; g_live_user = 1; g_focus_left = 0;
+        screen_visible_sync();
         clog(is_vis ? "page 410 visible after the view -> resume CarPlay display"
                     : "focus back after the view -> resume CarPlay display");
     } else if (!shown && !view && g_live_user) {
@@ -2381,6 +2426,7 @@ static void handle_phone_request_ui(void* app, NativeBackend& b, long now) {
         tilt_release("requestUI -> main page");
         tui_keys_release("requestUI -> main page");
         g_live_user = 0; g_focus_left = 1;
+        screen_visible_sync();
         clog("phone requestUI -> CarPlay main page (CIC Home unavailable)");
         cam_event(app, EVENT_MAIN);
     }
@@ -2467,6 +2513,7 @@ static void auto_tick(void* app) {
     }
     route_set((g_auto_player.phase == AUTO_STARTING || g_auto_player.phase == AUTO_PLAYING) &&
               (g_iba.sent[CPL_OP_AUDIO] || g_iba.audio_later || g_iba.sent[CPL_OP_SHOW]) && !g_iba.stopping && !g_iba.failed);
+    screen_visible_sync();
     /* The player ended without the hide step (executor failure, close timed out): the RGB
        route stops too and the HMI gets its screen back. */
     if (g_rgb_active && !g_auto_player.active()) { rgb_end("RGB: player ended -> enable 0"); rgb_hide(); }
@@ -2537,9 +2584,15 @@ static void* auto_worker(void*) {
             else { g_auto_worker = 0; g_hmi_jobs = 0; pthread_mutex_unlock(g_auto_mtx); return 0; }
             pthread_mutex_unlock(g_auto_mtx);
         } else {
-            /* A display start goes on in the next job: queued soon after the last one, not up to 250 ms later. */
-            pthread_mutex_lock(g_auto_mtx); int starting = g_auto_phase_seen == AUTO_STARTING; pthread_mutex_unlock(g_auto_mtx);
-            pause.tv_nsec = starting ? 50000000 : 250000000;
+            /* A display start goes on in the next job: queued soon after the last one, not up to 250 ms later.
+             * While playing with the picture hidden (background audio, no voice/prompt/camera/pending work),
+             * halve executor tick rate from 4 Hz to 2 Hz to reduce HmiMain executor wake-ups. */
+            pthread_mutex_lock(g_auto_mtx);
+            int starting = g_auto_phase_seen == AUTO_STARTING;
+            int hidden_idle = g_auto_phase_seen == AUTO_PLAYING && g_disp_hidden && !g_cam && !g_show_pending &&
+                              !g_auto_command && !g_hmi_jobs && !voice_needs_tick() && !prompt_needs_tick();
+            pthread_mutex_unlock(g_auto_mtx);
+            pause.tv_nsec = starting ? 50000000 : hidden_idle ? 500000000 : 250000000;
             nanosleep(&pause, 0);
         }
     }
@@ -2981,6 +3034,7 @@ static int do_connect(void* app, int automatic) {
         if (automatic) { ao_cancel("auto-open: session already running"); return 0; }
         src_away_clear();
         g_live_user = 1; g_focus_left = 0;
+        screen_visible_sync();
         /* A display whose close had ended without success: only the close can be tried again. */
         if (g_auto_player.phase == AUTO_BLOCKED && close_retry(app)) return 0;
         /* As AAPlugin: also ask for the display here, in case the poll thread's request
@@ -3017,7 +3071,9 @@ static int do_connect(void* app, int automatic) {
     g_tilt_key = 0;   /* a new receiver: nothing is held there */
     tui_keys_release("new connect");
     src_away_clear();
+    g_screen_vis = -1;
     g_live_user = 1; g_focus_left = 0; g_session_shown = 0;
+    screen_visible_sync();
     g_prep_own = ahead;
     g_cp_polling = 1;
     if (spawn(&cp_poll_thread) != 0) {
@@ -4224,6 +4280,7 @@ static int tui_go_cic_home(const char* why) {
     tilt_release(why);
     tui_keys_release(why);
     g_live_user = 0; g_focus_left = 1;
+    screen_visible_sync();
     if (g_logs) {
         char b[96]; unsigned n = put_str(b, 0, why); n = put_str(b, n, " (setActiveApp 15)"); b[n] = 0;
         clog(b);
@@ -4664,6 +4721,7 @@ static const TuiVideoBuild kTuiVideoBuilds[] = {
     {"B1107-501-1123B (F10 1107)", 0x091e1928UL, 34, 0x089dc13cUL, 0xff77dce0UL, 0x089dc14cUL, 0x2f962f86UL},
     {"B1107-501-1123I (Build 23)", 0x091e31ccUL, 34, 0x089dc9e8UL, 0xff77cce8UL, 0x089dc9f8UL, 0x2f962f86UL},
     {"B1107-501-1123Q (Build 41)", 0x091e4230UL, 34, 0x089dd2c0UL, 0xff77c55cUL, 0x089dd2d0UL, 0x2f962f86UL},
+    {"B1107-501-1123O (Build 38)", 0x091e3e60UL, 34, 0x089dcfa4UL, 0xff77c610UL, 0x089dcfb4UL, 0x2f962f86UL},
 };
 static const TuiVideoBuild* g_tuiv_b = 0;
 static unsigned long* g_tuiv_slot = 0;
@@ -4802,6 +4860,10 @@ static GpsRawBuild kGpsRawBuilds[] = {
     {"B0909-500-0920E (Build 84)",
      0x08c6b9b8UL, 0x0890f0a8UL, 0x2f962f86UL, 0x2fe62fc6UL,
      0x08c6bf90UL, 0x0890c858UL, 0x2f962f86UL, 0x2fe62fc6UL},
+    /* HmiMain B1107-501-1123O Build 38 (M11482A) */
+    {"B1107-501-1123O (Build 38)",
+     0x0921996cUL, 0x08c14b68UL, 0x2f962f86UL, 0x2fe62fc6UL,
+     0x09219f44UL, 0x08c1223cUL, 0x2f962f86UL, 0x2fe62fc6UL},
 };
 static const char kGpsRawVtable[] = "_ZTVN14CPxyNavigation12CGPS_RawDataE";
 static const char kPosVtable[] = "_ZTVN14CPxyNavigation13CPos_PositionE";
@@ -6139,6 +6201,11 @@ extern "C" const cpl_hmi_ops* cicplay_hmi_bind(const cpl_hmi_host* host) {
     g_logs = host->logs_on;
     if (!g_gps_mtx_ready) g_gps_mtx_ready = (pthread_mutex_init(g_gps_mtx, 0) == 0);
     if (!g_ui_mtx_ready) g_ui_mtx_ready = (pthread_mutex_init(g_ui_mtx, 0) == 0);
+    if (g_ui_mtx_ready) {
+        pthread_mutex_lock(g_ui_mtx);
+        g_ui_status_sent = 0; g_ui_status_lang = -1; g_ui_status_app = 0;
+        pthread_mutex_unlock(g_ui_mtx);
+    }
     auto_runtime_init();
 #ifndef CPL_HMI_HOST_TEST
     hmi_bind_cicplay();

@@ -966,15 +966,19 @@ static void rx_amsdu(struct ap_mlme *ap, const uint8_t *p, size_t len)
 {
     while (len >= 14u + 8u) {
         size_t n = (size_t)p[12] << 8 | p[13], step;
-        uint8_t eth[1600];
-        if (n < 8u || 14u + n > len || memcmp(p + 14, LLC_SNAP, 6) != 0 || 14u + n - 8u > sizeof(eth)) {
+        uint8_t stack_eth[1600];
+        if (n < 8u || 14u + n > len || memcmp(p + 14, LLC_SNAP, 6) != 0 || 14u + n - 8u > sizeof(stack_eth)) {
             ap->rx_unknown++;
             return;
         }
+        size_t eth_len = 14u + n - 8u;
+        uint8_t *eth = (ap->ops.rx_eth && ap->ops.rx_eth_buf) ? ap->ops.rx_eth_buf(ap->ops.user, eth_len) : NULL;
+        if (!eth)
+            eth = stack_eth;
         memcpy(eth, p, 12);
         memcpy(eth + 12, p + 20, n - 6u); /* EtherType and payload */
         if (ap->ops.rx_eth)
-            ap->ops.rx_eth(ap->ops.user, eth, 14u + n - 8u);
+            ap->ops.rx_eth(ap->ops.user, eth, eth_len);
         step = (14u + n + 3u) & ~(size_t)3u;
         if (step >= len)
             return;
@@ -1043,16 +1047,20 @@ static void rx_data(struct ap_mlme *ap, const uint8_t *mpdu, size_t len, const s
         return;
 
     /* Build 802.3 Ethernet frame (DA=Addr3, SA=Addr2, EtherType, payload). */
-    uint8_t eth[1600];
-    if (14u + plen > sizeof(eth))
+    size_t eth_len = 14u + plen;
+    uint8_t stack_eth[1600];
+    if (eth_len > sizeof(stack_eth))
         return;
+    uint8_t *eth = (ap->ops.rx_eth && ap->ops.rx_eth_buf) ? ap->ops.rx_eth_buf(ap->ops.user, eth_len) : NULL;
+    if (!eth)
+        eth = stack_eth;
     memcpy(eth + 0, mpdu + 16, 6); /* DA = Addr3 */
     memcpy(eth + 6, mpdu + 10, 6); /* SA = Addr2 */
     eth[12] = llc[6];
     eth[13] = llc[7];
     memcpy(eth + 14, payload, plen);
     if (ap->ops.rx_eth)
-        ap->ops.rx_eth(ap->ops.user, eth, 14u + plen);
+        ap->ops.rx_eth(ap->ops.user, eth, eth_len);
 }
 
 /* IEEE 802.11-2016 11.3.3: a Class 3 frame (data) from a station that is not associated is answered with a
@@ -1090,7 +1098,7 @@ void ap_mlme_rx_80211(struct ap_mlme *ap, const uint8_t *mpdu, size_t len,
     uint8_t type = (fc0 >> 2) & 0x03u;
     uint8_t subtype = (fc0 >> 4) & 0x0fu;
 
-    if (type == FC_TYPE_CTRL) { /* RXFLTMAP1 0x0fff lets subtypes 0..11 through: BAR (8) and PS-Poll (10) */
+    if (type == FC_TYPE_CTRL) { /* RXFLTMAP1 0x0500 lets only BAR (8) and PS-Poll (10) through */
         if (subtype == SUBTYPE_PS_POLL)
             handle_ps_poll(ap, mpdu, len, now_ms);
         else if (subtype == SUBTYPE_BAR)
