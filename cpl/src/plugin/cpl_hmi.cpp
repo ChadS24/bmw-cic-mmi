@@ -112,7 +112,6 @@ int cicplay_arrivals(void);
 int cicplay_apple_present(void);
 int cicplay_wired_present(void);
 int cicplay_usb_hung(void);
-int cicplay_dongle_lost(void);
 int cicplay_voice_wanted(void);
 void cicplay_voice_connection(int);
 int cicplay_prompt_wanted(void);
@@ -333,7 +332,6 @@ static fn_car g_cp_car = 0;            /* cicplay_car (optional export): values 
 static fn_int g_cp_watch_start = 0, g_cp_arrivals = 0, g_cp_present = 0;
 static fn_int g_cp_usb_hung = 0;         /* optional: no reconnect after a USB hang without it */
 static fn_int g_cp_wired = 0;            /* optional: without it auto-open always waits CPL_AUTO_SETTLE_MS */
-static fn_int g_cp_dongle_lost = 0;      /* optional: no reconnect when the wireless adapter comes back without it */
 static fn_void g_cp_watch_stop = 0;
 /* Voice (Siri, calls); optional: without both, no audio connection 0x31 and no
  * steering-wheel voice key (see the voice section). */
@@ -427,7 +425,6 @@ static int load_lib(void* app) {
                 g_cp_present = (fn_int)dlsym(h, "cicplay_apple_present");
                 g_cp_usb_hung = (fn_int)dlsym(h, "cicplay_usb_hung");
                 g_cp_wired = (fn_int)dlsym(h, "cicplay_wired_present");
-                g_cp_dongle_lost = (fn_int)dlsym(h, "cicplay_dongle_lost");
                 if (!(g_cp_watch_start && g_cp_watch_stop && g_cp_arrivals && g_cp_present))
                     g_cp_watch_start = 0;
                 g_cp_voice_wanted = (fn_int)dlsym(h, "cicplay_voice_wanted");
@@ -501,7 +498,6 @@ static void hmi_bind_cicplay() {
     g_cp_present = &cicplay_apple_present;
     g_cp_usb_hung = &cicplay_usb_hung;
     g_cp_wired = &cicplay_wired_present;
-    g_cp_dongle_lost = &cicplay_dongle_lost;
     g_cp_voice_wanted = &cicplay_voice_wanted;
     g_cp_voice_conn = &cicplay_voice_connection;
     g_cp_prompt_wanted = &cicplay_prompt_wanted;
@@ -2586,11 +2582,6 @@ static volatile int g_ao_need_unplug = 0; /* a session ran: wait until the phone
 static volatile int g_usb_again = 0;
 static volatile int g_usb_agains = 0;     /* such reconnects since the CIC started */
 static volatile long g_usb_again_ms = 0;
-/* The wireless adapter was pulled out in a session (not Disconnect): once it is back within CPL_DONGLE_AGAIN_MS, connect
- * again by itself, whatever Auto-open says. 1 armed, 2 seen gone. */
-enum { CPL_DONGLE_AGAIN_MS = 600000 };
-static volatile int g_dongle_again = 0;
-static volatile long g_dongle_again_ms = 0;
 /* How the last automatic start ended, for the owner's manual sync pause (mme_pass): MME_AO_* */
 enum { MME_AO_NONE, MME_AO_SHOWN, MME_AO_NO_PICTURE, MME_AO_NOT_MADE };
 static volatile int g_mme_ao_end = MME_AO_NONE;
@@ -2925,10 +2916,6 @@ static void* cp_poll_thread(void*) {
         clog_val("USB hung in this session; reconnects so far", g_usb_agains);
         if (g_session_shown && !g_bye && g_usb_agains < CPL_USB_AGAIN_MAX) { g_usb_again_ms = g_ao_last_end; g_usb_again = 1; }
     }
-    if (g_cp_dongle_lost && g_cp_dongle_lost() && !g_bye) {
-        g_dongle_again = 1; g_dongle_again_ms = g_ao_last_end;
-        clog("wireless adapter unplugged: CarPlay connects again when it is back (10 min)");
-    }
     g_cp_polling = 0;
     return 0;
 }
@@ -2970,7 +2957,7 @@ static int do_connect(void* app, int automatic) {
         return 0;
     }
     ahead = ao_ahead_claim() && ahead;
-    g_usb_again = 0; g_bye = 0; g_dongle_again = 0;
+    g_usb_again = 0; g_bye = 0;
     if (!load_lib(app)) { if (automatic) ao_cancel("auto-open: libcicplay not loaded"); return 0; }
     if (g_logs) mkdir(CPL_LOGDIR, 0755);
     clog_val("connect: native route exports found", rgb_lib());
@@ -5438,9 +5425,6 @@ static void hmi_ao_loop(volatile int* quit_flag) {
     int first = 1, said_wait = 0;
     if (!g_mme_mtx_ready) g_mme_mtx_ready = pthread_mutex_init(g_mme_mtx, 0) == 0;
     g_mme_t0 = mono_ms();
-    /* The wireless adapter's return: a USB watch of its own when auto-open has none (with auto-open off nothing would
-     * see the adapter come back). dw_arr: arrivals when it began; dw_ms: the last change seen. */
-    int dwatch = 0, dw_arr = 0, dw_seen = 0; long dw_ms = 0;
     while (!(*quit_flag) && g_app) {
         int st = ao_eval();
         int on = st == AO_ON;
@@ -5451,7 +5435,6 @@ static void hmi_ao_loop(volatile int* quit_flag) {
             if (!first) clog("[cpl.iousb.up] io-usb up");   /* there at the loop's start: CPPlugin has said it */
         }
         first = 0;
-        if (dwatch && st == AO_ON) { dwatch = 0; watching = 1; early = 0; armed = mono_ms(); last = g_cp_arrivals(); pending = 0; }   /* auto-open takes it over */
         if (st == AO_ON && !watching && !g_ao_lib_failed && !g_cp_polling && usb &&
             (!g_ao_usb_tries || (unsigned long)(mono_ms() - tried) >= (unsigned long)CPL_AUTO_USB_RETRY_MS)) {
             if (!load_lib(0) || !g_cp_watch_start) { g_ao_lib_failed = 1; clog("auto-open: libcicplay not usable"); }
@@ -5500,24 +5483,6 @@ static void hmi_ao_loop(volatile int* quit_flag) {
             if (g_ao_need_unplug && !g_cp_polling && !g_cp_present()) { g_ao_need_unplug = 0; clog("auto-open: iPhone unplugged"); }
             ao_take(&pending);
         }
-        /* The wireless adapter back after it was pulled out: connect again once it has been there, unchanged, 6 s (it
-         * re-enumerates while it starts). */
-        if (g_dongle_again && !watching && !dwatch && !g_cp_polling && g_cp_watch_start && g_cp_arrivals) {
-            if (g_cp_watch_start() == 0) { dwatch = 1; dw_arr = g_cp_arrivals(); dw_seen = 0; dw_ms = mono_ms(); clog("wireless adapter: watching for its return"); }
-            else { g_dongle_again = 0; clog("wireless adapter: no USB watch, press Connect"); }
-        }
-        if (g_dongle_again && !g_cp_polling && !g_ao_running) {
-            long now = mono_ms();
-            int arr = g_cp_arrivals ? g_cp_arrivals() : 0, here = g_cp_present();
-            if (arr != dw_arr) { dw_arr = arr; dw_seen = 1; dw_ms = now; clog_val("wireless adapter: plugged in, arrivals", arr); }
-            if ((unsigned long)(now - g_dongle_again_ms) > (unsigned long)CPL_DONGLE_AGAIN_MS) { g_dongle_again = 0; clog("wireless adapter: not back in 10 min, press Connect"); }
-            else if (!here) { if (g_dongle_again == 1) { g_dongle_again = 2; clog("wireless adapter: gone"); } dw_ms = now; }
-            else if ((dw_seen || g_dongle_again == 2) && (unsigned long)(now - dw_ms) >= 6000UL) {
-                ao_trigger();
-                if (g_ao_running) { g_dongle_again = 0; clog("wireless adapter back: connecting again"); }
-            }
-        }
-        if (dwatch && !g_dongle_again && !g_cp_polling && !g_ao_running) { g_cp_watch_stop(); dwatch = 0; }
         /* After a USB hang. Tried each second while the old picture is still closing, then given up. */
         if (g_usb_again && !g_cp_polling && !g_ao_running) {
             unsigned long since = (unsigned long)(mono_ms() - g_usb_again_ms);
@@ -5532,14 +5497,14 @@ static void hmi_ao_loop(volatile int* quit_flag) {
         ao_wait(st == AO_WAIT && on && !watching && !usb_ms, watching && !ao_settled(armed, usb_ms), armed, usb_ms);
     }
     mme_stop("plugin quit");
-    if ((watching || dwatch) && g_cp_watch_stop) g_cp_watch_stop();
+    if (watching && g_cp_watch_stop) g_cp_watch_stop();
 }
 
 static void hmi_on_connect(void* app) {
     do_connect(app, 0);
 }
 static void hmi_on_disconnect(void* app) {
-    g_bye = 1; g_usb_again = 0; g_dongle_again = 0;
+    g_bye = 1; g_usb_again = 0;
     if (g_cp_busy && g_cp_busy() && g_cp_input) { g_cp_input(CICPLAY_IN_BYEBYE, 0, 0); clog("Disconnect pressed"); }
     else if (!g_cp_polling) close_retry(app);
 }
