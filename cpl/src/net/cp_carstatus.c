@@ -51,13 +51,21 @@ static const char kStyle[] =
     "a.map{display:block;margin-top:16px;padding:15px;border-radius:20px;background:var(--card);color:var(--link);font-weight:600;text-align:center;text-decoration:none}\n";
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static int g_value[CP_CAR_VALUES] = {-1, -1, -1, -1, -1, -1, 0, 0, 0};
+static int g_value[] = {-1, -1, -1, -1, -1, -1,
+                        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, /* CP_CAR_DOOR_DRIVER .. CP_CAR_ENGINE */
+                        0, 0, 0};
+typedef char g_value_has_all[sizeof(g_value) / sizeof(g_value[0]) == CP_CAR_VALUES ? 1 : -1];
 static int g_fuel_most;              /* since the start, litres */
 static int g_lat, g_lon, g_located;
 
+/* The most each value can be: more is "not known". */
+static const int kMost[] = {3000, 3000000, 200, CP_CAR_OPEN, CP_CAR_OPEN, 1,
+                            255, 255, 127, 255, 127, 255, 255, 255, 1, 255, 255, 255, /* CP_CAR_DOOR_DRIVER .. CP_CAR_ENGINE */
+                            7, 255, 255};
+typedef char most_has_all[sizeof(kMost) / sizeof(kMost[0]) == CP_CAR_VALUES ? 1 : -1];
+
 void cp_carstatus_set(enum cp_car_value what, int v)
 {
-    static const int kMost[CP_CAR_VALUES] = {3000, 3000000, 200, CP_CAR_OPEN, CP_CAR_OPEN, 1, 7, 255, 255};
     if (what < 0 || what >= CP_CAR_VALUES)
         return;
     if (v < 0 || v > kMost[what])
@@ -256,6 +264,45 @@ size_t cp_carstatus_page(char *buf, size_t cap, const struct tm *now)
         add(&o, "<a class=\"map\" href=\"https://maps.apple.com/?ll=%s,%s&amp;q=%s,%s\">%s</a>", la, lo, la, lo, t->map);
     } else {
         add(&o, "<p class=\"row\"><span>%s</span><b>\xe2\x80\x93</b></p></section>", t->location);
+    }
+    /* HmiMain's CarData signals, where the plugin reads them (cpl_hmi.cpp, car_more): the car's own numbers, and in English
+     * only, until they have been read in a car. Nothing of it is shown where nothing has come. */
+    {
+        static const struct {
+            enum cp_car_value what;
+            const char *name;
+        } kRaw[] = {
+            {CP_CAR_DOOR_DRIVER, "Door, driver"},
+            {CP_CAR_DOOR_PASSENGER, "Door, passenger"},
+            {CP_CAR_WIN_DF_POS, "Window front, driver: position"},
+            {CP_CAR_WIN_DF, "Window front, driver: status"},
+            {CP_CAR_WIN_PF_POS, "Window front, passenger: position"},
+            {CP_CAR_WIN_PF, "Window front, passenger: status"},
+            {CP_CAR_WIN_DR, "Window rear, driver: status"},
+            {CP_CAR_WIN_PR, "Window rear, passenger: status"},
+            {CP_CAR_BATTERY, "Battery"},
+            {CP_CAR_PARKING_BRAKE, "Parking brake"},
+            {CP_CAR_ENGINE, "Engine status"},
+        };
+        size_t i;
+        int any = 0;
+        for (i = 0; i < sizeof(kRaw) / sizeof(kRaw[0]); i++) {
+            if (v[kRaw[i].what] < 0)
+                continue;
+            if (!any)
+                add(&o, "<section class=\"card\"><p class=\"sub\">CarData (the car's own numbers)</p>");
+            any = 1;
+            add(&o, "<p class=\"row\"><span>%s</span><b>%d</b></p>", kRaw[i].name, v[kRaw[i].what]);
+        }
+        if (v[CP_CAR_TYRES] >= 0) {
+            if (!any)
+                add(&o, "<section class=\"card\"><p class=\"sub\">CarData</p>");
+            any = 1;
+            add(&o, "<p class=\"row\"><span>Tyre pressure</span><b%s>%s</b></p>",
+                v[CP_CAR_TYRES] ? " class=\"open\"" : "", v[CP_CAR_TYRES] ? "Warning" : "OK");
+        }
+        if (any)
+            add(&o, "</section>\n");
     }
     add(&o, "</main></body></html>\n");
     return o.n;

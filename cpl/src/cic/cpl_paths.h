@@ -423,6 +423,21 @@ enum cp_car_value {
   CP_CAR_TRUNK,   /* enum cp_car_lid */
   CP_CAR_TOP,     /* enum cp_car_lid */
   CP_CAR_HAS_TOP, /* 1 coded as a convertible, 0 not */
+  /* What HmiMain's CarData properties read, from the same signals (cpl_hmi.cpp, car_more). The numbers are the car's own:
+   * what each one means has yet to be read in a car. Only the tyres' is known, from HmiMain's sensors.tirePressureWarning:
+   * 0 no warning, 1 a warning. The front windows' positions are HmiMain's (the signal's byte halved). */
+  CP_CAR_DOOR_DRIVER,
+  CP_CAR_DOOR_PASSENGER,
+  CP_CAR_WIN_DF_POS,
+  CP_CAR_WIN_DF,
+  CP_CAR_WIN_PF_POS,
+  CP_CAR_WIN_PF,
+  CP_CAR_WIN_DR,
+  CP_CAR_WIN_PR,
+  CP_CAR_TYRES,
+  CP_CAR_BATTERY,
+  CP_CAR_PARKING_BRAKE,
+  CP_CAR_ENGINE,
   CP_CAR_LANG,    /* CPL_LANG_* (cpl_i18n.h) */
   CP_CAR_UNIT_FUEL,     /* as set in the car: 2 UK gallons, 3 US gallons, else litres */
   CP_CAR_UNIT_DISTANCE, /* 2 miles, else km */

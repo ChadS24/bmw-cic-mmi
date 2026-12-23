@@ -4412,6 +4412,33 @@ static CarSignal g_car_s[3] = {
     {0, 8764, 124, 4, "_ZTVN11CPxyVehicle31CPositionFoldingtopCabrioStatusE", "car: convertible top", 0, -1, 0}};
 static unsigned long g_car_vptr[2] = {0, 0};
 static int g_car_ok = 0, g_car_top = -1;
+/* More of the car for the status page, from the signals HmiMain's CarData properties read (CCdsProperty*, what BMW's
+ * apps get as sensors.doors, controls.windowDriverFront, ...). For each property its signal, the signal's place in the
+ * vehicle proxy and the field were read in B1107-501-1123S: the place from the property's constructor, the field from the
+ * function that makes its JSON text (vtable entry 10): sensors.doors 0x08e1c5ec, controls.window* 0x08e1e914, 0x08e1eb28,
+ * 0x08e1ea34, 0x08e1ec48, sensors.tirePressureWarning 0x08e1e3d0, sensors.battery 0x08e1b9ac, driving.parkingBrake
+ * 0x08e1d520, engine.status 0x08e1cd5c. Only in that build: in 9283417A the places were not read.
+ * mode: 0 the field as it is; 1 its byte halved, as HmiMain makes a window's position; 2 the tyres, for which HmiMain
+ * reports no warning with 160 and a warning with any other number. ask: the first field of a signal that nothing else
+ * here asks to be told of (the doors' signal is the trunk's). What the numbers mean has yet to be read in a car, but the
+ * tyres': they go to the page as they are. */
+struct CarMore { int at, value_at, bytes, mode, ask, what; const char *vtable, *name; unsigned long vptr; int raw; char* told; };
+enum { CAR_TYRES_FINE = 160, CAR_NO_RAW = 0x7fffffff };
+static CarMore g_car_m[] = {
+    {16092, 124, 4, 0, 0, CP_CAR_DOOR_DRIVER, "_ZTVN11CPxyVehicle23CVehicleDoorSwitchStateE", "car: door, driver", 0, CAR_NO_RAW, 0},
+    {16092, 128, 4, 0, 0, CP_CAR_DOOR_PASSENGER, "_ZTVN11CPxyVehicle23CVehicleDoorSwitchStateE", "car: door, passenger", 0, CAR_NO_RAW, 0},
+    {19072, 124, 1, 1, 1, CP_CAR_WIN_DF_POS, "_ZTVN11CPxyVehicle19CWindowRegulatorDRDE", "car: window front driver, position", 0, CAR_NO_RAW, 0},
+    {19072, 128, 4, 0, 0, CP_CAR_WIN_DF, "_ZTVN11CPxyVehicle19CWindowRegulatorDRDE", "car: window front driver, status", 0, CAR_NO_RAW, 0},
+    {18940, 124, 1, 1, 1, CP_CAR_WIN_PF_POS, "_ZTVN11CPxyVehicle19CWindowRegulatorPSDE", "car: window front passenger, position", 0, CAR_NO_RAW, 0},
+    {18940, 128, 4, 0, 0, CP_CAR_WIN_PF, "_ZTVN11CPxyVehicle19CWindowRegulatorPSDE", "car: window front passenger, status", 0, CAR_NO_RAW, 0},
+    {20236, 124, 4, 0, 1, CP_CAR_WIN_DR, "_ZTVN11CPxyVehicle20CWindowRegulatorDRDRE", "car: window rear driver, status", 0, CAR_NO_RAW, 0},
+    {20108, 124, 4, 0, 1, CP_CAR_WIN_PR, "_ZTVN11CPxyVehicle20CWindowRegulatorPSDRE", "car: window rear passenger, status", 0, CAR_NO_RAW, 0},
+    {9644, 136, 4, 2, 1, CP_CAR_TYRES, "_ZTVN11CPxyVehicle12CTyresStatusE", "car: tyres (0 fine, 1 a warning)", 0, CAR_NO_RAW, 0},
+    {18428, 124, 1, 0, 1, CP_CAR_BATTERY, "_ZTVN11CPxyVehicle8CBatteryE", "car: battery", 0, CAR_NO_RAW, 0},
+    {5824, 124, 4, 0, 1, CP_CAR_PARKING_BRAKE, "_ZTVN11CPxyVehicle14CParkingBrake2E", "car: parking brake", 0, CAR_NO_RAW, 0},
+    {4084, 124, 4, 0, 1, CP_CAR_ENGINE, "_ZTVN11CPxyVehicle13CEngineStatusE", "car: engine status", 0, CAR_NO_RAW, 0},
+};
+static int g_car_more = 0;                                 /* this many of them are read */
 static long g_car_read = 0;
 static int g_car_x[2] = {-1, -1}, g_car_x_logged = 0;      /* two bytes beside the fuel level, meaning not known */
 static void car_take(int k, int raw) {
@@ -4450,6 +4477,20 @@ static void car_tick(long now) {
         }
         car_take(k, s.bytes == 1 ? (int)*(unsigned char*)(sig + s.value_at) : *(int*)(sig + s.value_at));
     }
+    for (unsigned i = 0; g_car_more && i < IBA_N(g_car_m); ++i) {
+        CarMore& m = g_car_m[i];
+        char* q = p[0]; char* sig = q && m.vptr ? q + m.at : 0;
+        if (!sig || *(unsigned long*)sig != m.vptr || *(char**)(sig + 20) != q) { m.told = 0; continue; }
+        if (m.ask && m.told != sig) { m.told = sig; ((int (*)(void*))g_cc[3].at)(sig); }
+        if (!((int (*)(void*))g_cc[2].at)(sig)) continue;
+        int raw = m.bytes == 1 ? (int)*(unsigned char*)(sig + m.value_at) : *(int*)(sig + m.value_at);
+        if (raw == m.raw) continue;
+        m.raw = raw;
+        int v = m.mode == 1 ? raw >> 1 : m.mode == 2 ? raw != CAR_TYRES_FINE : raw;
+        clog_val(m.name, v);
+        if (m.mode == 2) clog_val("car: tyres, the signal's own number", raw);
+        g_cp_car(m.what, v);
+    }
 }
 static void car_install(void* self) {
     g_car_ok = 0; g_car_read = 0; g_car_top = -1;
@@ -4473,6 +4514,15 @@ static void car_install(void* self) {
     if (ok) { g_car_vptr[0] = (unsigned long)(vt[0] + 2); g_car_vptr[1] = (unsigned long)(vt[1] + 2); }
     g_car_ok = ok;
     clog_val("car: fuel, trunk and top are read", ok);
+    g_car_more = 0;
+    for (unsigned i = 0; i < IBA_N(g_car_m); ++i) {       /* each for itself: a signal that is not there costs only its row */
+        CarMore& m = g_car_m[i];
+        unsigned long* st = ok && g_cc == kCarCode1123S ? (unsigned long*)dlsym(self, m.vtable) : 0;
+        m.vptr = st && st[15] == g_cc[3].at ? (unsigned long)(st + 2) : 0;
+        m.raw = CAR_NO_RAW; m.told = 0;
+        if (m.vptr) ++g_car_more;
+    }
+    clog_val("car: CarData signals read", g_car_more);
 }
 
 /* ---- steering-wheel single-button hooks (CPTTButton1 + CTelephoneButton) ----
