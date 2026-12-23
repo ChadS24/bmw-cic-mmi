@@ -15,6 +15,12 @@
 
 #define CP_CARSTATUS_MAX 4096        /* the page always fits */
 
+/* HmiMain's CarData properties (cicplay_car_text, from the plugin): number id's name and its JSON text as HmiMain
+ * made it; text NULL or "": HmiMain has given the property back. Any thread. */
+void cp_carstatus_cds(int id, const char *name, const char *text);
+/* Number id as a row of the /cardata page (HTML, its texts escaped) into buf; its length, 0 if there is none. */
+size_t cp_carstatus_cds_row(int id, char *buf, size_t cap);
+
 /* v < 0: not known. Out of any sensible range counts as not known too. */
 void cp_carstatus_set(enum cp_car_value what, int v);
 /* In CIC units: signed 32 bits, 2^32 = 360 degrees. */

@@ -402,6 +402,13 @@ struct cpl_location {
   unsigned char second;
 };
 #define CPL_ARROWS_ON CPL_DIR "/arrows.on" /* exists = the phone's turn arrows in the instrument cluster */
+/* exists = every value of HmiMain's CarData service on the status page's /cardata (cpl_hmi.cpp, cds_tick) */
+#define CPL_CARDATA_ON CPL_DIR "/cardata.on"
+/* HmiMain's CarData properties as libcicplay keeps them for the page (cicplay_car_text): their numbers are below
+ * CP_CDS_MAX (HmiMain has 1..94), a name and its JSON text are cut to these sizes. */
+#define CP_CDS_MAX 96
+#define CP_CDS_NAME 48
+#define CP_CDS_TEXT 256
 #define CPL_ARROWTEST_ON CPL_DIR "/arrowtest.on" /* for a test: two arrows without a route after each Connect */
 
 /* The phone's route guidance (iAP2 0x5201 / 0x5202), cicplay_guidance(). type: the maneuver's kind as the phone numbers

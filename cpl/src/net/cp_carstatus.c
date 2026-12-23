@@ -93,6 +93,28 @@ struct out {
     size_t n, cap;
 };
 
+static void add(struct out *o, const char *f, ...);
+
+/* s into the page: what HTML reads as its own becomes an entity, a control character a '?'. */
+static void add_escaped(struct out *o, const char *s)
+{
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '<')
+            add(o, "&lt;");
+        else if (c == '>')
+            add(o, "&gt;");
+        else if (c == '&')
+            add(o, "&amp;");
+        else if (c == '"')
+            add(o, "&quot;");
+        else if (c < 0x20 || c == 0x7f)
+            add(o, "?");
+        else
+            add(o, "%c", c);
+    }
+}
+
 static void add(struct out *o, const char *f, ...)
 {
     va_list a;
@@ -203,6 +225,47 @@ static void degrees(char *t, size_t cap, int cic)
     snprintf(t, cap, "%s%ld.%04ld", d < 0 && u ? "-" : "", u / 10000, u % 10000);
 }
 
+/* HmiMain's CarData properties, by number: a name and the JSON text HmiMain made, both as they came. text[0] == 0:
+ * none. */
+static struct {
+    char name[CP_CDS_NAME];
+    char text[CP_CDS_TEXT];
+} g_cds[CP_CDS_MAX];
+
+void cp_carstatus_cds(int id, const char *name, const char *text)
+{
+    if (id < 1 || id >= CP_CDS_MAX)
+        return;
+    pthread_mutex_lock(&g_lock);
+    snprintf(g_cds[id].name, sizeof(g_cds[id].name), "%s", name ? name : "");
+    snprintf(g_cds[id].text, sizeof(g_cds[id].text), "%s", text ? text : "");
+    pthread_mutex_unlock(&g_lock);
+}
+
+size_t cp_carstatus_cds_row(int id, char *buf, size_t cap)
+{
+    struct out o;
+    char name[CP_CDS_NAME], text[CP_CDS_TEXT];
+    if (id < 1 || id >= CP_CDS_MAX || !cap)
+        return 0;
+    pthread_mutex_lock(&g_lock);
+    memcpy(name, g_cds[id].name, sizeof(name));
+    memcpy(text, g_cds[id].text, sizeof(text));
+    pthread_mutex_unlock(&g_lock);
+    if (!text[0])
+        return 0;
+    o.b = buf;
+    o.n = 0;
+    o.cap = cap;
+    buf[0] = 0;
+    add(&o, "<tr><td>%d<td>", id);
+    add_escaped(&o, name);
+    add(&o, "<td><code>");
+    add_escaped(&o, text);
+    add(&o, "</code>\n");
+    return o.n;
+}
+
 size_t cp_carstatus_page(char *buf, size_t cap, const struct tm *now)
 {
     struct out o;
@@ -303,6 +366,15 @@ size_t cp_carstatus_page(char *buf, size_t cap, const struct tm *now)
         }
         if (any)
             add(&o, "</section>\n");
+    }
+    {
+        int i, any = 0;
+        pthread_mutex_lock(&g_lock);
+        for (i = 1; i < CP_CDS_MAX && !any; i++)
+            any = g_cds[i].text[0] != 0;
+        pthread_mutex_unlock(&g_lock);
+        if (any)
+            add(&o, "<a class=\"map\" href=\"/cardata\">CarData</a>");
     }
     add(&o, "</main></body></html>\n");
     return o.n;

@@ -102,6 +102,18 @@ numbers, because what each number means has yet to be read in a car; `plugin.log
 (`car: door, driver` ...). The tyre pressure row says OK or Warning, as HmiMain itself tells a warning from none. A
 row is only there once the car has sent its value.
 
+With an empty file `cardata.on` in `CPLSET/` on the stick (a switch: the installer copies it and removes it again when
+the stick no longer has it), `http://192.168.50.1/cardata` lists everything HmiMain's CarData service tells of the
+car: every one of its properties that the car's variant has (up to 94: doors, windows, sunroof, lights, fuel, tyres,
+battery, temperatures, engine, gear, consumption, the navigation's destination, radio and media, the last call, VIN
+...), each with its name (`sensors.doors`) and its value as the JSON text BMW's own apps would get
+(`{"doors":{"driver":0,"passenger":0}}`). Only in HmiMain `B1107-501-1123S`, and off by default, because it does more
+inside HmiMain than the rest: it makes HmiMain's CarData objects the way HmiMain's own BMW Apps server makes them,
+asks the car for each value in turn (two every 2 s, so each about every minute and a half), and gives the objects back
+when the session ends. It checks the code it calls by fingerprint and stays off, with a line in `plugin.log`
+(`CarData: off, ...`), if HmiMain is not as it was read. The values are not logged. The page has no login: whoever is
+on the CarPlay Wi-Fi can read it.
+
 The car does not tell the size of its tank. Put it in litres, e.g. `55`, in `CPLSET/tank.txt` on the stick, and the
 fuel bar goes by that number. Without the file, or with `0`, full is the most that has been in the tank, and the bar
 appears after the first refuelling (at least 10 litres more than the last time the page was opened).

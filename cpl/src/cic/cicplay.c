@@ -2625,6 +2625,8 @@ int cicplay_location(const struct cpl_location *loc)
 
 /* Plugin thread (HMI): a value for the status page (enum cp_car_value). */
 void cicplay_car(int what, int v) { cp_carstatus_set((enum cp_car_value)what, v); }
+/* HmiMain's CarData property number id: its name and JSON text for the status page's /cardata (optional export). */
+void cicplay_car_text(int id, const char *name, const char *text) { cp_carstatus_cds(id, name, text); }
 
 /* ---------------- USB watch, for auto-open (CPPlugin) ---------------- */
 static volatile unsigned g_arrivals = 0;

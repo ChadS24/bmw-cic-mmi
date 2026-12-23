@@ -156,6 +156,20 @@ static void serve(struct cp_logpage *p)
         struct tm tm;
         ok_head(p, NULL);
         put(p, p->b, cp_carstatus_page(p->b, BUF, localtime_r(&now, &tm)));
+    } else if (!post && strcmp(path, "/cardata") == 0) {
+        int id;
+        size_t n;
+        ok_head(p, NULL);
+        put_text(p, "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">"
+                    "<title>CarData</title><body style=\"font:15px sans-serif;margin:16px\"><h2>CarData</h2>"
+                    "<p>What the car tells through HmiMain's CarData service, as BMW's apps get it. A row is there once "
+                    "the car has sent its value; each is asked for again every minute or two. It has the VIN, the "
+                    "position and the last call: do not post it in public."
+                    "<table cellpadding=4 style=\"border-collapse:collapse;word-break:break-all\">");
+        for (id = 1; id < CP_CDS_MAX && !p->bad; id++)
+            if ((n = cp_carstatus_cds_row(id, p->b, BUF)) != 0)
+                put(p, p->b, n);
+        put_text(p, "</table><p><a href=/>BMW Status</a>");
     } else if (!post && strcmp(path, "/logs") == 0) {
         ok_head(p, NULL);
         put_text(p, "<!doctype html><meta name=viewport content=\"width=device-width\"><title>CIC logs</title>"
