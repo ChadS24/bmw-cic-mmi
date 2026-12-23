@@ -4365,6 +4365,28 @@ static const DarkCode kCarCode1123L[] = {
     {0x0890cc60UL, 0x3a, 0x66495af3u},    /* the car's coding */
     {0x08914f6cUL, 0x1e, 0x8edd023bu},    /*                  is this set? */
 };
+/* The same code in B1107-501-1123S Build 46 (F30 HmiMain, read in Ghidra): the same bytes at their own addresses. The
+ * fingerprints of entries 1 and 5 are not theirs alone (every proxy's getter has entry 1's bytes; entry 5 is the first of
+ * three forwarders with the same bytes), so they were read there: 0x08be0fe0 asks for FBlock 0xE0, and 0x08915214 is the
+ * one CCdsPropertyConvertibleTop (vtable entry at 0x09235a24) asks with 0x717. The signals are at the same places in
+ * their proxies (constructors 0x08be07c0 and 0x08cc5a28) and keep their values at the same places (0x08be4638,
+ * 0x08cd3478, 0x08ccc9f8). */
+static const DarkCode kCarCode1123S[] = {
+    {0x08cc76f0UL, 0x3a, 0x983eb645u},
+    {0x08be0fe0UL, 0x3a, 0xf3ddadc0u},
+    {0x08d1b26cUL, 0x12, 0xbfdf614bu},
+    {0x08d1b5f0UL, 0x128, 0xed471da6u},
+    {0x0890cf08UL, 0x3a, 0x66495af3u},
+    {0x08915214UL, 0x1e, 0x8edd023bu},
+};
+enum { CAR_CODE_N = sizeof kCarCode1123L / sizeof kCarCode1123L[0] };
+typedef char car_code_same_size[sizeof kCarCode1123S == sizeof kCarCode1123L ? 1 : -1];
+struct CarBuild { const char* profile; const DarkCode* code; };
+static const CarBuild kCarBuilds[] = {
+    {"9283417A (E9x)", kCarCode1123L},
+    {"B1107-501-1123S (F30 Rev 76617)", kCarCode1123S},
+};
+static const DarkCode* g_cc = kCarCode1123L;               /* this HmiMain's (car_install) */
 enum { CAR_COD_CONVERTIBLE = 0x717, CAR_READ_MS = 2000 };
 struct CarSignal { int cluster, at, value_at, bytes; const char *vtable, *name; unsigned long vptr; int raw; char* told; };
 static CarSignal g_car_s[3] = {
@@ -4387,23 +4409,23 @@ static void car_tick(long now) {
     if (!g_car_ok || (g_car_read && now - g_car_read < CAR_READ_MS)) return;
     g_car_read = now ? now : 1;
     if (g_car_top < 0) {
-        void* cod = ((void* (*)())kCarCode1123L[4].at)();
+        void* cod = ((void* (*)())g_cc[4].at)();
         if (cod) {
-            g_car_top = (((int (*)(void*, int))kCarCode1123L[5].at)(cod, CAR_COD_CONVERTIBLE) & 0xff) != 0;
+            g_car_top = (((int (*)(void*, int))g_cc[5].at)(cod, CAR_COD_CONVERTIBLE) & 0xff) != 0;
             g_cp_car(CP_CAR_HAS_TOP, g_car_top); clog_val("car: coded as a convertible", g_car_top);
         }
     }
     char* p[2];
     for (int i = 0; i < 2; ++i) {
-        p[i] = (char*)((void* (*)(int))kCarCode1123L[i].at)(0);
+        p[i] = (char*)((void* (*)(int))g_cc[i].at)(0);
         if (p[i] && (*(unsigned long*)p[i] != g_car_vptr[i] || *(int*)(p[i] + 88) != 2 || !*(void**)(p[i] + 52))) p[i] = 0;
     }
     for (int k = 0; k < 3; ++k) {
         CarSignal& s = g_car_s[k];
         char* q = p[s.cluster]; char* sig = q ? q + s.at : 0;
         if (!sig || *(unsigned long*)sig != s.vptr || *(char**)(sig + 20) != q) { s.told = 0; continue; }
-        if (!s.cluster && s.told != sig) { s.told = sig; ((int (*)(void*))kCarCode1123L[3].at)(sig); }
-        if (!((int (*)(void*))kCarCode1123L[2].at)(sig)) continue;
+        if (!s.cluster && s.told != sig) { s.told = sig; ((int (*)(void*))g_cc[3].at)(sig); }
+        if (!((int (*)(void*))g_cc[2].at)(sig)) continue;
         for (int i = 0; !k && i < 2; ++i) {                  /* only logged: perhaps the tank's size, or percent */
             int x = *(unsigned char*)(sig + 133 + i);
             if (x == g_car_x[i] || g_car_x_logged >= 100) continue;
@@ -4417,18 +4439,20 @@ static void car_install(void* self) {
     g_car_x[0] = g_car_x[1] = -1; g_car_x_logged = 0;
     for (int k = 0; k < 3; ++k) { g_car_s[k].raw = -1; g_car_s[k].told = 0; }
     if (g_cp_car) g_cp_car(CP_CAR_LANG, g_lang);            /* it may have come before libcicplay was bound */
-    if (!self || !g_cp_car || !g_iba_profile || !str_eq(g_iba_profile->name, "9283417A (E9x)")) {
-        clog("car: fuel, trunk and top not read in this HmiMain"); return;
-    }
+    const CarBuild* cb = 0;
+    for (unsigned i = 0; self && g_cp_car && g_iba_profile && i < IBA_N(kCarBuilds); ++i)
+        if (str_eq(kCarBuilds[i].profile, g_iba_profile->name)) cb = &kCarBuilds[i];
+    if (!cb) { clog("car: fuel, trunk and top not read in this HmiMain"); return; }
+    g_cc = cb->code;
     unsigned long* vt[2] = {(unsigned long*)dlsym(self, "_ZTV11CPxyVehicle"), (unsigned long*)dlsym(self, "_ZTV18CPxyKombiInterface")};
     int ok = vt[0] && vt[1];
     for (int k = 0; ok && k < 3; ++k) {
         unsigned long* st = (unsigned long*)dlsym(self, g_car_s[k].vtable);
-        ok = st && st[15] == kCarCode1123L[3].at;
+        ok = st && st[15] == g_cc[3].at;
         if (ok) g_car_s[k].vptr = (unsigned long)(st + 2);
     }
-    for (unsigned i = 0; ok && i < IBA_N(kCarCode1123L); ++i)
-        ok = dark_fnv((const unsigned char*)kCarCode1123L[i].at, kCarCode1123L[i].bytes) == kCarCode1123L[i].fnv;
+    for (unsigned i = 0; ok && i < (unsigned)CAR_CODE_N; ++i)
+        ok = dark_fnv((const unsigned char*)g_cc[i].at, g_cc[i].bytes) == g_cc[i].fnv;
     if (ok) { g_car_vptr[0] = (unsigned long)(vt[0] + 2); g_car_vptr[1] = (unsigned long)(vt[1] + 2); }
     g_car_ok = ok;
     clog_val("car: fuel, trunk and top are read", ok);
