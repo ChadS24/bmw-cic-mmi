@@ -388,11 +388,17 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d) {
     hud_clear(q, shown);
     return next;
 }
-/* The phone's distance text for the 4 places there are: "1,2" and "1.2" as 1.2. */
-static void hud_distance(char* to, const char* from) {
+/* The phone's distance text for the 4 places there are: "1,2" and "1.2" as 1.2. A separator before exactly three digits
+ * groups thousands ("1,000" is 1000), and so does any separator in a unit that has no decimals (whole: m, yd, ft). */
+static void hud_distance(char* to, const char* from, int whole) {
     int n = 0;
     for (int i = 0; from[i] && n < 4; ++i) {
         char ch = from[i] == ',' ? '.' : from[i];
+        if (ch == '.') {
+            int d = 0;
+            while (from[i + 1 + d] >= '0' && from[i + 1 + d] <= '9') ++d;
+            if (whole || d == 3) continue;
+        }
         if ((ch >= '0' && ch <= '9') || ch == '.') to[n++] = ch;
     }
     while (n && to[n - 1] == '.') --n;

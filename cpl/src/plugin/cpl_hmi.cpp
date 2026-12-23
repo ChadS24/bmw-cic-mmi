@@ -3008,7 +3008,8 @@ static void* cp_poll_thread(void*) {
         if (g_ao_running && g_live_disp && g_session_shown && (unsigned long)(mono_ms() - g_live_disp_ms) > (unsigned long)CPL_AUTO_OK_MS) ao_done(1);
         /* Voice with the picture hidden: the executor worker is idle then, wake it
            (it keeps ticking while voice_needs_tick()). */
-        if (((voice_lib() && g_cp_voice_wanted()) || (prompt_lib() && g_cp_prompt_wanted())) && !auto_busy_control()) hmi_post(JOB_VOICE);
+        /* The same for the cluster's arrows: the phone's guidance can begin while nothing ticks. */
+        if (((voice_lib() && g_cp_voice_wanted()) || (prompt_lib() && g_cp_prompt_wanted()) || hud_needs_tick()) && !auto_busy_control()) hmi_post(JOB_VOICE);
         if (!g_cp_busy()) break;
     }
     /* also with no request of ours open: Connect asks for the display too (do_connect) */
@@ -3937,7 +3938,13 @@ static unsigned long g_hud_vptr = 0, g_hud_nav_vptr = 0;
 static HudQueue g_hud_q;
 static int g_hud_shown = 0, g_hud_why = -1, g_hud_logged = 0;
 static unsigned g_hud_buf = 0; static int g_hud_kind = -1, g_hud_deg = 0;
-static char g_hud_dist[8], g_hud_unit[4];
+static char g_hud_dist[8] = {1, 0}, g_hud_unit[4] = {1, 0};   /* {1}: nothing sent yet, so the first text always goes out */
+/* dirty: something of ours may be on the cluster (set when a frame is begun, cleared when its hud_end is out or BMW's
+ * guidance takes the areas). hud_forget() keeps it, so an arrow left behind by a channel that went away, a send that
+ * failed or a state that was not known for a moment is still taken off: at the next tick that can send, or at the next
+ * Connect. ending: the queue holds that hud_end. fail: ticks in a row that could not send the command at the head. */
+static int g_hud_dirty = 0, g_hud_ending = 0, g_hud_fail = 0;
+enum { HUD_SEND_TRIES = 8 };                       /* 2 s of ticks before the arrows are given up until the next Connect */
 static unsigned short g_hud_road[HUD_STREET_MAX]; static int g_hud_road_n = -1;   /* the road on show, -1 none sent */
 /* The cluster's answer to the road's text, for the log: its first bytes (the area's number, then what the cluster says of
  * the text; BMW's navigation reads from it how many characters did not fit). A message's data is a CHmiBufferStream at
@@ -3960,7 +3967,7 @@ static volatile unsigned g_hud_bad_fkt = 0, g_hud_bad_op = 0;
 typedef int (*HudUnknown)(void*, unsigned);
 extern "C" int cpl_hud_answer(void* self, unsigned fkt, const unsigned char* msg, unsigned long ret) {
     if (ret != g_hud_dispatch_ret || !g_hud_dispatch_ret) msg = 0;
-    if (msg && *(const unsigned short*)(msg + 6) == fkt && fkt >= 0x200) {
+    if (msg && *(const unsigned short*)(msg + 6) == fkt && hud_is_drawing(0x82, fkt, 6)) {   /* ours only */
         unsigned op = msg[8];
         if (fkt == 0x210) hud_street_answer(msg, op);
         if (op == 0x0d || op == 0x0c) g_hud_good = g_hud_good + 1;
@@ -4010,11 +4017,11 @@ static void hud_log(int why) {
     clog("cluster arrows:"); clog(t[why]);
 }
 /* HmiMain's proxy if it can send, else 0. */
-static char* hud_proxy() {
+static char* hud_proxy(int say = 1) {
     char* p = (char*)((void* (*)(int))g_hud_code[0].at)(0);
-    if (!p || *(unsigned long*)p != g_hud_vptr) { hud_log(4); return 0; }
+    if (!p || *(unsigned long*)p != g_hud_vptr) { if (say) hud_log(4); return 0; }
     char* fn = p + HUD_PROXY_FN;
-    if (*(char**)(fn + 20) != p || *(int*)(p + 88) != 2 || !*(void**)(p + 52)) { hud_log(5); return 0; }
+    if (*(char**)(fn + 20) != p || *(int*)(p + 88) != 2 || !*(void**)(p + 52)) { if (say) hud_log(5); return 0; }
     return fn;
 }
 static HudAddress g_hud_bmw_at;                    /* BMW's navigation's address of the cluster */
@@ -4074,10 +4081,10 @@ static HudAreas g_hud_own, g_hud_frames[2];        /* the frame for the guidance
 static int g_hud_test = 0;                         /* 0 none, 1 to do, 2 on */
 static long g_hud_test_at = 0;
 static long g_hud_first_at = 0;                    /* the first command of this Connect; -1 looked at */
-static void hud_forget() { g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; }
+static void hud_forget() { g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
 static int hud_needs_tick() {
     struct cpl_guidance g;
-    return g_hud_ok && (g_hud_shown || g_hud_q.n || g_hud_test || (cicplay_guidance(&g) && g.active));
+    return g_hud_ok && (g_hud_shown || g_hud_q.n || g_hud_test || g_hud_dirty || (cicplay_guidance(&g) && g.active));
 }
 /* The areas' numbers, from the memory of BMW's navigation (another process): only read, once per Connect, on a thread of
  * its own. 0 not looked yet, 1 looking, 2 done. The object's place is kept for the next Connect. */
@@ -4122,7 +4129,7 @@ static void* hud_look_thread(void*) {
     int npids = fd < 0 ? cp_proc_pids(pids, (int)(sizeof pids / sizeof pids[0])) : 0;
     for (int i = 0; fd < 0 && i < npids; ++i) {
         int pid = pids[i];
-        unsigned char c[8];
+        unsigned char c[8] = {0};
         int f = hud_open_as(pid);
         if (f < 0) continue;
         int same = hud_peek(f, 0x089cda2cUL, c, 8) == 8;
@@ -4130,9 +4137,14 @@ static void* hud_look_thread(void*) {
         if (same) { fd = f; g_hud_nav_pid = pid; } else close(f);
     }
     if (fd < 0) clog(npids < 0 ? "cluster arrows: /proc not readable" : "cluster arrows: BMW's navigation program not found in /proc");
+    unsigned misses = 0;
     for (unsigned long at = 0x0a000000UL; fd >= 0 && !found && at < 0x14000000UL;) {
         int n = hud_peek(fd, at, block, sizeof block);
-        if (n < 4) { at += 4096; continue; }                   /* nothing there */
+        if (n < 4) {                                           /* nothing there: most of the range, so not in one go */
+            at += 4096;
+            if (!(++misses & 255)) { struct timespec ts = {0, 5000000}; nanosleep(&ts, 0); }
+            continue;
+        }
         for (int i = 0; i + 4 <= n && !found; i += 4)
             if (hud_word(block + i) == HUDR_VPTR && hud_peek(fd, at + i, o, sizeof o) == (int)sizeof o && hud_is_renderer(o)) {
                 found = 1; g_hud_nav_at = at + i;
@@ -4211,7 +4223,7 @@ static void hud_tick(long now) {
     if (kind == HUD_NOTHING) want = 0;
     const HudAreas* use = &g_hud_own;
     if (want) g_hud_test = 0;                              /* the phone's guidance goes first */
-    if (g_hud_test == 1 && g_cp_busy && g_cp_busy() && !hud_bmw() && hud_proxy()) { g_hud_test = 2; g_hud_test_at = now; clog("cluster arrows: test starts"); }
+    if (g_hud_test == 1 && g_cp_busy && g_cp_busy() && !hud_bmw() && hud_proxy(0)) { g_hud_test = 2; g_hud_test_at = now; clog("cluster arrows: test starts"); }
     if (g_hud_test == 1 && now - g_hud_test_at > 60000) { g_hud_test = 0; clog("cluster arrows: no test, the channel was not free for a minute"); }
     if (g_hud_test == 2) {
         int frame = now - g_hud_test_at < HUD_TEST_MS ? 2 : now - g_hud_test_at < 2 * HUD_TEST_MS ? 1 : 0;
@@ -4223,10 +4235,10 @@ static void hud_tick(long now) {
         }
     }
     if (g_hud_at.area != use->area) {                      /* another frame: the one on show goes first */
-        if (g_hud_shown) want = 0;
+        if (g_hud_shown || g_hud_dirty) want = 0;          /* dirty: ours may still be in the frame we leave */
         else if (!g_hud_q.n) { g_hud_at = *use; if (g_logs) clog_val("cluster arrows: now in frame area", g_hud_at.area); }
     }
-    if (!want && !g_hud_shown && !g_hud_q.n) { hud_log(1); return; }
+    if (!want && !g_hud_shown && !g_hud_q.n && !g_hud_dirty) { hud_log(1); return; }
     static int checked = 0;
     if (g_logs && !checked) {                              /* once: the channel's state, whatever BMW's guidance says */
         checked = 1;
@@ -4240,19 +4252,19 @@ static void hud_tick(long now) {
         b[n] = 0; clog(b);
     }
     int bmw = hud_bmw();
-    if (bmw) { hud_log(bmw > 0 ? 2 : 3); hud_forget(); return; }   /* what is there is BMW's now */
+    if (bmw) { hud_log(bmw > 0 ? 2 : 3); hud_forget(); if (bmw > 0) g_hud_dirty = 0; return; }   /* > 0: what is there is BMW's now */
     char* fn = hud_proxy();
     if (!fn) { hud_forget(); return; }
     if (!g_hud_q.n) {                                      /* the last change is out */
         if (want) {
             hud_log(0);
-            if (!g_hud_shown) { hud_begin(&g_hud_q); g_hud_shown = 1; g_hud_buf = HUD_BUF_B; g_hud_road_n = -1; }
+            if (!g_hud_shown) { hud_begin(&g_hud_q); g_hud_shown = 1; g_hud_dirty = 1; g_hud_buf = HUD_BUF_B; g_hud_road_n = -1; }
             if (kind != g_hud_kind || deg != g_hud_deg) {
                 HudPicture d; hud_draw(&d, kind, deg);
                 g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d); g_hud_kind = kind; g_hud_deg = deg;
                 if (g_logs) { clog_val("cluster arrows: maneuver kind of the phone", g.type); clog_val("  its angle (999: none)", g.has_angle ? g.angle : 999); clog_val("  picture", kind); clog_val("  drawn at degrees", deg); }
             }
-            char s[8]; hud_distance(s, g.distance);
+            char s[8]; hud_distance(s, g.distance, g.unit >= 2);
             if (g.type == 11) s[0] = 0;                    /* "start": the phone gives 0 or a few yards to the road, no turn to count down to */
             const char* u = s[0] ? hud_unit(g.unit) : "";
             if (!str_eq(s, g_hud_dist) || !str_eq(u, g_hud_unit)) {        /* both: a new distance takes the unit off the display */
@@ -4275,16 +4287,21 @@ static void hud_tick(long now) {
                 }
             }
         } else {
-            hud_end(&g_hud_q);
+            hud_end(&g_hud_q); g_hud_ending = 1;
             g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1;
             hud_log(1);
         }
     }
     for (int i = 0; i < HUD_PER_TICK && g_hud_q.n; ++i) {
-        if (!hud_send(fn, &g_hud_q.c[g_hud_q.at])) { clog_val("cluster arrows: not sent, function", g_hud_q.c[g_hud_q.at].fkt); hud_forget(); g_hud_ok = 0; return; }
+        if (!hud_send(fn, &g_hud_q.c[g_hud_q.at])) {
+            if (++g_hud_fail < HUD_SEND_TRIES) return;     /* the same command again at the next tick */
+            clog_val("cluster arrows: not sent, function", g_hud_q.c[g_hud_q.at].fkt); hud_forget(); g_hud_ok = 0; g_hud_fail = 0; return;
+        }
+        g_hud_fail = 0;
         g_hud_q.at = (g_hud_q.at + 1) % HUD_MAX_CMD; --g_hud_q.n;
         if (!g_hud_first_at) g_hud_first_at = now ? now : 1;
     }
+    if (!g_hud_q.n && g_hud_ending) { g_hud_ending = 0; g_hud_dirty = 0; }     /* our hud_end is out */
     if (g_logs && g_hud_first_at > 0 && now - g_hud_first_at >= 5000) { g_hud_first_at = -1; if (spawn(&hud_after_thread) != 0) clog("cluster arrows: state not read"); }
     static int gate_said = 0;
     if (g_logs && !gate_said && g_hud_gate_dev) {
@@ -4341,7 +4358,7 @@ static void hud_install(void* self) {
         unsigned long* bt = (unsigned long*)dlsym(self, "_ZTV16CHmiBufferStream");
         g_hud_stream_vptr = bt ? (unsigned long)(bt + 2) : 0;
     }
-    g_hud_ok = ok; g_hud_logged = 0; g_hud_first_at = 0;
+    g_hud_ok = ok; g_hud_logged = 0; g_hud_first_at = 0; g_hud_fail = 0;
     clog_val("cluster arrows ready", ok);
     g_hud_test = ok && file_exists(CPL_ARROWTEST_ON);
     g_hud_test_at = mono_ms();
@@ -4350,7 +4367,7 @@ static void hud_install(void* self) {
 }
 /* Session end: the phone's guidance is over (cicplay), one more tick takes the arrow away. The wrapped entry stays: answers
  * may still come, and it only counts. */
-static void hud_restore() { if (g_hud_shown || g_hud_q.n) hmi_post(JOB_VOICE); }
+static void hud_restore() { if (g_hud_shown || g_hud_q.n || g_hud_dirty) hmi_post(JOB_VOICE); }
 
 /* ---- the car for the status page (net/cp_carstatus.h): fuel, trunk, convertible top ---- */
 /* Only read, every 2 s on the HMI thread, and only in the build whose code was read (fingerprints, vtables); range,
