@@ -13,11 +13,17 @@ int cp_proc_pids(int *out, int max)
         return -1;
     while (n < max && (e = readdir(d)) != NULL) {
         const char *s = e->d_name;
-        int pid = 0, digits = 0;
-        for (; *s >= '0' && *s <= '9' && digits < 9; ++s, ++digits)
-            pid = pid * 10 + (*s - '0');
-        if (digits && !*s && pid > 1)
-            out[n++] = pid;
+        unsigned long pid = 0;
+        int digits = 0, fits = 1;
+        for (; *s >= '0' && *s <= '9'; ++s, ++digits) {
+            unsigned long d = (unsigned long)(*s - '0');
+            if (pid > (0x7fffffffUL - d) / 10)
+                fits = 0;
+            else
+                pid = pid * 10 + d;
+        }
+        if (fits && digits && !*s && pid > 1)
+            out[n++] = (int)pid;
     }
     closedir(d);
     return n;

@@ -1221,6 +1221,11 @@ static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, siz
     if (!body || iap2_params_validate(body, len) != 0)
         return;
     pthread_mutex_lock(&g_rg_lock);
+    /* The tunnel's guidance stays the tunnel's: a late message on the Bluetooth link must not make its end clear it. */
+    if (g_rg_link == (int)IAP2_LINK_TUNNEL && link == IAP2_LINK_BLUETOOTH) {
+        pthread_mutex_unlock(&g_rg_lock);
+        return;
+    }
     g_rg_link = (int)link;
     if (id == 0x5202) {
         if (iap2_param_find(body, len, 1, &p) == 1 && iap2_param_u16(&p, &v) == 0) {
