@@ -84,6 +84,8 @@
  * new CPL_HMI_CORE since the marker, counts as a crash: the marker stays, and
  * auto-open stays off until Auto-open is set to On. */
 #define CPL_AUTO_OFF CPL_DIR "/autostart.off"
+#define CPL_TANK_TXT CPL_DIR "/tank.txt" /* the tank's size in litres, from the stick, for the status page (net/cp_carstatus.c); none or 0: learned */
+#define CPL_TANK_SEEN_TXT CPL_DIR "/tank_seen.txt" /* what it has learned: the fullest the tank has been */
 #define CPL_DARK_TXT CPL_DIR "/dark.txt" /* the choice made on the "Dark mode" page (dark_mode.h); none: never */
 #define CPL_AUTO_MARK CPL_DIR "/autostart.run"
 #define CPL_AUTO_RETRY CPL_DIR "/autostart.retry"
@@ -412,4 +414,19 @@ struct cpl_guidance {
     char road[CPL_ROAD_BYTES];
 };
 
+
+/* The car's values for the status page, from the plugin through cicplay_car() (optional export). v < 0: not known. */
+enum cp_car_value {
+  CP_CAR_RANGE,   /* km */
+  CP_CAR_MILEAGE, /* km */
+  CP_CAR_FUEL,    /* litres */
+  CP_CAR_TRUNK,   /* enum cp_car_lid */
+  CP_CAR_TOP,     /* enum cp_car_lid */
+  CP_CAR_HAS_TOP, /* 1 coded as a convertible, 0 not */
+  CP_CAR_LANG,    /* CPL_LANG_* (cpl_i18n.h) */
+  CP_CAR_UNIT_FUEL,     /* as set in the car: 2 UK gallons, 3 US gallons, else litres */
+  CP_CAR_UNIT_DISTANCE, /* 2 miles, else km */
+  CP_CAR_VALUES
+};
+enum cp_car_lid { CP_CAR_CLOSED, CP_CAR_OPEN };
 #endif

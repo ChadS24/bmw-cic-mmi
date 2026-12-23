@@ -55,6 +55,7 @@ without the DSP decoder blobs (the TI tools are then not needed).
 | `CIC_L6_1107 B1107-501-1123C` Build 15    | 2011/07/12 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123I` Build 23    | 2011/08/31 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123L` Build 32    | 2011/10/21 | 2363004   | 🟡     |
+| `CIC_L6_1107 B1107-501-1123O` Build 38    | 2011/11/25 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123Q` Build 41    | 2012/01/12 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123S` Build 46    | 2012/04/05 | 2363004   | ✅     |
 | `CIC_L6_1203 B1203-490-1135A` Build 68    | 2011/08/31 | 2363004   | 🟡     |
@@ -85,6 +86,19 @@ If your HmiMain or DSP image is not listed:
 Wireless CarPlay needs a USB Wi-Fi + Bluetooth dongle with the Realtek **RTL8821CU** chip. Tested: TP-Link Archer
 T2UB Nano. Other RTL8821CU Wi-Fi + Bluetooth dongles should work but are untested. Dongles with other Realtek chips
 (RTL8811CU, RTL8812BU, RTL8188 and so on) are not supported.
+
+While wireless CarPlay runs, the logs can be fetched without the stick: open `http://192.168.50.1/logs` in the phone's
+browser. They contain the CarPlay Wi-Fi password and the phone's identifiers.
+
+`http://192.168.50.1/` shows the car's last known values in the CIC's language: range, mileage, location, fuel, and
+whether the trunk or the convertible top is open. It is one small page without scripts, so a phone shortcut can fetch
+it while CarPlay runs and keep it. Range, mileage and location come from BMW's own data models; fuel, trunk and top
+are only read in HmiMain 9283417A (E9x). Units are the ones set in the car. A value the car has not told, or whose
+meaning is not known yet (trunk, and the top in any position but fully open), is shown as a dash.
+
+The car does not tell the size of its tank. Put it in litres, e.g. `55`, in `CPLSET/tank.txt` on the stick, and the
+fuel bar goes by that number. Without the file, or with `0`, full is the most that has been in the tank, and the bar
+appears after the first refuelling (at least 10 litres more than the last time the page was opened).
 
 ## Button remapping (`CPLSET/buttons.txt`)
 

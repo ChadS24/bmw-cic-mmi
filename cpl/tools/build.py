@@ -383,9 +383,11 @@ def build_libcicplay(t, b, mbedtls):
     if r.returncode != 0:
         raise SystemExit(f'SH4 ChaCha/Poly verification failed:\n{r.stdout}{r.stderr}')
     objs += asm_objs
-    # AAC, the echo canceller, and mbed TLS bignum core: leaf/local-call PIC, no relocations.
+    # AAC, the echo canceller (its library replacements: aec_sse_<name>_sh4.S), and mbed TLS bignum core: leaf/local-call
+    # PIC, no relocations.
     objs += compile_all(t, [SRC / 'cic' / f for f in ('aac_fb_sh4.S', 'aac_spectrum_sh4.S', 'aec_fast_sh4.S',
-                                                      'mbedtls_bn_sh4.S')],
+                                                      'mbedtls_bn_sh4.S')]
+                        + sorted((SRC / 'cic').glob('aec_sse_*_sh4.S')),
                         b / 'obj/cicplay', ['-m4', '-ml', '-fPIC'])
     hmi_o = b / 'obj/cicplay/plugin_cpl_hmi.o'
     t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti',

@@ -21,6 +21,7 @@
 #include "cp_log.h"
 #include "net/cp_ctrl.h"
 #include "net/cp_dhcpd.h"
+#include "net/cp_logpage.h"
 #include "net/cp_mdns.h"
 #include "net/cp_net_eth.h"
 #include "wireless/ap_mlme.h"
@@ -58,10 +59,19 @@ static void wireless_raise_prio(const char *role)
 
 #define TX_QUEUE_SLOTS 96
 #define TX_FRAME_MAX 1600
+#define RX_BATCH_SLOTS 32u
+#define RX_BATCH_FRAME_MAX 1600u
 
 struct tx_item {
     size_t len;
     uint8_t data[TX_FRAME_MAX];
+};
+
+struct rx_eth_batch {
+    size_t count;
+    const uint8_t *ptrs[RX_BATCH_SLOTS];
+    size_t lens[RX_BATCH_SLOTS];
+    uint8_t frames[RX_BATCH_SLOTS][RX_BATCH_FRAME_MAX];
 };
 
 /* The sender: every 802.11 frame ap_mlme makes is queued here and sent to the dongle by a dedicated thread that does
@@ -104,6 +114,7 @@ struct cp_wireless {
     struct cp_dhcpd *dhcpd;
     struct cp_mdns *mdns;
     struct cp_ctrl *ctrl;
+    struct cp_logpage *logpage;
     struct bt_stack *bt;
     uint8_t shut_out[AP_SHUT_OUT_MAX][6]; /* as last given to mlme */
     int shut_out_n;
@@ -141,6 +152,7 @@ struct cp_wireless {
     int psk_due;
 
     /* WLAN RX + watchdog thread */
+    struct rx_eth_batch *rx_batch; /* used only by rx_thread_main to batch cp_net_eth_rx_batch calls */
     volatile int stop;
     volatile int rx_ended; /* the RX thread ended by itself: bulk IN failed (unplugged, or the dongle's USB failed) */
     pthread_t rx_thread;
@@ -321,12 +333,11 @@ static void *snd_thread_main(void *arg)
 }
 
 /* From the RX thread: a send under way for SND_STUCK_MS gets one line of the chip's TX queues, read while it waits. */
-static void snd_check_stuck(struct cp_wireless *w)
+static void snd_check_stuck(struct cp_wireless *w, uint64_t now)
 {
     char why[128];
     int dump = 0;
     pthread_mutex_lock(&w->snd_lock);
-    uint64_t now = mono_ms();
     if (w->snd_busy_since && !w->snd_busy_logged && now - w->snd_busy_since >= SND_STUCK_MS) {
         w->snd_busy_logged = 1;
         dump = 1;
@@ -367,9 +378,42 @@ static int cb_sta_media(void *user, uint8_t mac_id, int connected)
     return rtl8821c_sta_media_status(&w->rtl, mac_id, connected);
 }
 
+static void rx_batch_flush(struct cp_wireless *w)
+{
+    struct rx_eth_batch *b = w->rx_batch;
+    if (!b || b->count == 0)
+        return;
+    if (w->net)
+        cp_net_eth_rx_batch(w->net, b->ptrs, b->lens, b->count);
+    b->count = 0;
+}
+
+static uint8_t *cb_rx_eth_buf(void *user, size_t len)
+{
+    struct cp_wireless *w = user;
+    struct rx_eth_batch *b = w->rx_batch;
+    if (!b || len > RX_BATCH_FRAME_MAX)
+        return NULL;
+    if (b->count >= RX_BATCH_SLOTS)
+        rx_batch_flush(w);
+    return b->frames[b->count];
+}
+
 static void cb_rx_eth(void *user, const uint8_t *eth, size_t len)
 {
     struct cp_wireless *w = user;
+    struct rx_eth_batch *b = w->rx_batch;
+    if (b && len <= RX_BATCH_FRAME_MAX) {
+        if (b->count >= RX_BATCH_SLOTS)
+            rx_batch_flush(w);
+        uint8_t *dst = b->frames[b->count];
+        if (eth != dst)
+            memcpy(dst, eth, len);
+        b->ptrs[b->count] = dst;
+        b->lens[b->count] = len;
+        b->count++;
+        return;
+    }
     if (w->net)
         cp_net_eth_rx(w->net, eth, len);
 }
@@ -470,16 +514,22 @@ static void *tx_thread_main(void *arg)
             pthread_cond_wait(&w->tx_cond, &w->tx_lock);
         if (w->tx_count == 0)
             break;
-        struct tx_item item = w->txq[w->tx_head];
-        w->tx_head = (w->tx_head + 1u) % TX_QUEUE_SLOTS;
-        w->tx_count--;
+        /* Keep the slots counted while sending so net_tx_cb cannot overwrite them, avoiding a 1.6 KB struct copy per
+         * frame; drain a short burst under one rtl_lock without starving the RX thread. */
+        unsigned head = w->tx_head;
+        unsigned n = w->tx_count > 16u ? 16u : w->tx_count;
         pthread_mutex_unlock(&w->tx_lock);
 
         pthread_mutex_lock(&w->rtl_lock);
-        (void)ap_mlme_tx_eth(&w->mlme, item.data, item.len);
+        for (unsigned i = 0; i < n; i++) {
+            const struct tx_item *slot = &w->txq[(head + i) % TX_QUEUE_SLOTS];
+            (void)ap_mlme_tx_eth(&w->mlme, slot->data, slot->len);
+        }
         pthread_mutex_unlock(&w->rtl_lock);
 
         pthread_mutex_lock(&w->tx_lock);
+        w->tx_head = (head + n) % TX_QUEUE_SLOTS;
+        w->tx_count -= n;
     }
     pthread_mutex_unlock(&w->tx_lock);
     return NULL;
@@ -492,6 +542,7 @@ static void *rx_thread_main(void *arg)
     struct cp_wireless *w = arg;
     /* A transfer goes after the part of a packet the last one cut off (rtl8821c_rx_cut), kept at the start. */
     uint8_t *buf = malloc(RTL8821C_RX_KEEP_MAX + RTL_USB_MAX_BULK_SZ);
+    struct rx_eth_batch *batch = calloc(1, sizeof(*batch));
     size_t keep = 0;
     uint64_t last_tick = mono_ms();
     uint64_t last_rssi = last_tick;
@@ -500,52 +551,72 @@ static void *rx_thread_main(void *arg)
     uint64_t next_state = last_tick + 2000u;
     unsigned state_lines = 0;
     uint64_t ack_since = 0; /* when TCP data came in that may have an ACK not yet sent; 0: none */
-    if (!buf)
+    if (!buf) {
+        free(batch);
         return NULL;
+    }
+    w->rx_batch = batch;
     wireless_raise_prio("rx");
 
     int wait_ms = 250;
     while (!w->stop) {
-        int got = w->wlan_usb->bulk_in(w->wlan_usb, buf + keep, RTL_USB_MAX_BULK_SZ, wait_ms);
+        const uint8_t *rx_src = buf;
+        int got;
+        if (w->wlan_usb->bulk_in_view) {
+            const uint8_t *view = NULL;
+            got = w->wlan_usb->bulk_in_view(w->wlan_usb, &view, RTL_USB_MAX_BULK_SZ, wait_ms);
+            if (got > 0) {
+                if (keep == 0) {
+                    rx_src = view; /* fast path: parse straight from cached DMA view, zero copy */
+                } else {
+                    memcpy(buf + keep, view, (size_t)got);
+                    rx_src = buf;
+                }
+            }
+        } else {
+            got = w->wlan_usb->bulk_in(w->wlan_usb, buf + keep, RTL_USB_MAX_BULK_SZ, wait_ms);
+        }
         uint64_t now = mono_ms();
         if (got < 0) {
             LOGW(TAG, "RTL8821CU WLAN bulk IN ended (unplugged?)");
             w->rx_ended = 1; /* nothing more comes from the phone: the session ends (cp_wireless_dongle_gone) */
             break;
         }
+        size_t len = keep + (size_t)(got > 0 ? got : 0), off = 0;
+        /* Hold rtl_lock once across the transfer's packets and ap_mlme_poll; decoded Ethernet frames accumulate in
+         * rx_batch and are handed to lwIP in one cp_net_eth_rx_batch() call after releasing rtl_lock. */
+        pthread_mutex_lock(&w->rtl_lock);
         if (got > 0) {
-            size_t len = keep + (size_t)got, off = 0;
             while (off + RTL8821C_RX_DESC_SZ <= len) {
                 struct rtl8821c_rx_info info;
                 size_t poff = 0, noff = 0;
-                if (rtl8821c_parse_rx_desc(buf + off, len - off, &info, &poff, &noff) != 0)
+                if (rtl8821c_parse_rx_desc(rx_src + off, len - off, &info, &poff, &noff) != 0)
                     break;
                 if (info.is_c2h) /* TX reports of frames sent to the phone, among others */
-                    rtl8821c_handle_c2h(&w->rtl, buf + off + poff, info.pkt_len);
+                    rtl8821c_handle_c2h(&w->rtl, rx_src + off + poff, info.pkt_len);
                 if (!info.is_c2h) {
-                    uint8_t fc = buf[off + poff];
+                    uint8_t fc = rx_src[off + poff];
                     rx_frames++;
                     rx_bad += info.crc32_err ? 1u : 0u;
                     rx_probes += (!info.crc32_err && fc == 0x40u) ? 1u : 0u;
                     rx_auth += (!info.crc32_err && fc == 0xb0u) ? 1u : 0u;
                 }
-                if (!info.is_c2h && !info.crc32_err) {
-                    pthread_mutex_lock(&w->rtl_lock);
-                    ap_mlme_rx_80211(&w->mlme, buf + off + poff, info.pkt_len, &info, now);
-                    pthread_mutex_unlock(&w->rtl_lock);
-                }
+                if (!info.is_c2h && !info.crc32_err)
+                    ap_mlme_rx_80211(&w->mlme, rx_src + off + poff, info.pkt_len, &info, now);
                 if (noff == 0)
                     break;
                 off += noff;
             }
-            keep = rtl8821c_rx_cut(buf, len, off, (size_t)got == RTL_USB_MAX_BULK_SZ);
-            if (keep)
-                memmove(buf, buf + off, keep);
         }
         /* Reorder holes timed out, the TIM bit off: and how long the next bulk IN may wait before that is due. */
-        pthread_mutex_lock(&w->rtl_lock);
         int due = ap_mlme_poll(&w->mlme, now);
         pthread_mutex_unlock(&w->rtl_lock);
+        if (got > 0) {
+            keep = rtl8821c_rx_cut(rx_src, len, off, (size_t)got == RTL_USB_MAX_BULK_SZ);
+            if (keep)
+                memmove(buf, rx_src + off, keep);
+        }
+        rx_batch_flush(w);
         wait_ms = (due < 0 || due > 250) ? 250 : (due < 1 ? 1 : due);
         if (cp_net_eth_acks_held(w->net)) {
             if (!ack_since)
@@ -557,7 +628,7 @@ static void *rx_thread_main(void *arg)
                 wait_ms = (int)ACK_QUIET_MS;
             }
         }
-        snd_check_stuck(w);
+        snd_check_stuck(w, now);
         if (now >= next_state) { /* 2 s after the start, every 10 s for two minutes, then once a minute */
             next_state = now + (++state_lines <= 12u ? 10000u : 60000u);
             struct ap_mlme_stats st;
@@ -617,6 +688,8 @@ static void *rx_thread_main(void *arg)
             pthread_mutex_unlock(&w->rtl_lock);
         }
     }
+    w->rx_batch = NULL;
+    free(batch);
     free(buf);
     return NULL;
 }
@@ -840,6 +913,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     mops.sta_ra_init = cb_sta_ra;
     mops.sta_media_status = cb_sta_media;
     mops.rx_eth = cb_rx_eth;
+    mops.rx_eth_buf = cb_rx_eth_buf;
     mops.rand_bytes = cb_rand;
     mops.on_sta_authorized = cb_sta_authorized;
     mops.on_sta_disconnected = cb_sta_disconnected;
@@ -929,6 +1003,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     w->ctrl = cp_ctrl_start(&ccfg);
     if (!w->dhcpd || !w->mdns || !w->ctrl) /* the phone could join and nothing more */
         goto fail;
+    w->logpage = cp_logpage_start();
 
     /* 5. Start WLAN RX thread. */
     if (pthread_create(&w->rx_thread, NULL, rx_thread_main, w) != 0)
@@ -982,6 +1057,8 @@ void cp_wireless_stop(struct cp_wireless *w)
     /* After the RX thread, which is what calls cp_ctrl_joined, _left and _found. */
     cp_ctrl_stop(w->ctrl);
     w->ctrl = NULL;
+    cp_logpage_stop(w->logpage);
+    w->logpage = NULL;
     if (w->mdns) {
         cp_mdns_stop(w->mdns);
         w->mdns = NULL;
