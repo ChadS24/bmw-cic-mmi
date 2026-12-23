@@ -4544,7 +4544,13 @@ static void car_install(void* self) {
  * without asking whether there is one. Read in B1107-501-1123S: the table at 0x092efc80 (number - 1), the object that
  * stands for "the car has none of it" at 0x092efc2c, a property's text at +0x20 and a creator's name at +4 (each a
  * pointer to its characters, THmiString<char>). Nothing of the values is logged: they have the VIN, the position and
- * the last call. */
+ * the last call.
+ * Beside BMW's remoting server, where it runs: its CCarDataMainProvider is made on the remoting server's own ProcUnit
+ * (CRemotingServer's constructor 0x08da9924 takes the ProcUnit of its thread, 0x08d5c930), and HmiMain keeps one set of
+ * proxies for each thread (0x08d2c190 looks the proxy manager up by the calling thread). So its properties hang on that
+ * thread's proxies and ours on the HMI thread's, the ones the rest of this file reads: neither sees the other's. What
+ * both use is the creators' table, which is only read once it is filled; filling it has a flag and no lock in HmiMain,
+ * so the one moment the two could meet is each one's very first property of a boot. */
 static const DarkCode kCdsCode1123S[] = {
     {0x08de4478UL, 0x50, 0xb5528b77u},    /* the creators' table is filled, once */
     {0x08e1ace8UL, 0x1ac, 0xc996b880u},   /* CCdsEnvironment's constructor */
