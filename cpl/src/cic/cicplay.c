@@ -69,6 +69,7 @@
 #include "iap2/iap2.h"
 #include "cpl_meta_iap2.h"
 #include "iap2/iap2_wire.h"
+#include "net/cp_carstatus.h"
 #include "net/cp_net.h"
 #include "audio.h"
 #include "audio_dra300.h"
@@ -188,6 +189,19 @@ static pthread_mutex_t g_video_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_audio_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_route_req = 0;       /* plugin: 1 = the CIC's video route is ours */
 static int g_route_on = 0;                 /* worker: what was last applied */
+/* Plugin (HMI thread): 1 while CarPlay's picture is (or is wanted) on screen, 0 while hidden
+ * (background audio, another source, CIC pages over CarPlay). Default 1 so an older plugin or
+ * standalone build keeps streaming as before. */
+static volatile int g_screen_visible = 1;
+static volatile int g_video_need_idr = 0;  /* drop non-IDR CarPlay frames after hiding until an IDR */
+#define HIDDEN_TAKE_DELAY_MS 1000
+#define MIRROR_SETTLE_MS 2500
+static int g_hidden_take_delay_ms = HIDDEN_TAKE_DELAY_MS;
+static int g_hidden_vis_was = 1;
+static long long g_hidden_since_ms = 0;
+static int g_hidden_took = 0;
+static volatile int g_mirror_session = 0;  /* 1 between on_mirror_session(1) and on_mirror_session(0) */
+static long long g_mirror_end_ms = 0;      /* mono_ms() when mirroring ended while hidden (under g_lock) */
 void cicplay_l1_release(const char *why);  /* rgb_route.c: L1 handed back, the camera bound back (idempotent) */
 static volatile int g_want_key_frame = 0;  /* an IDR is needed: the decoder has no references (KEY_FRAME_NEED) */
 static volatile int g_want_catch_up = 0;   /* an IDR would let the DSP drop what it is behind on (KEY_FRAME_CATCH_UP) */
@@ -241,6 +255,7 @@ static void sink_file(const char *line)
             close(fd);
             return;
         }
+        cp_fw_limit(g_log, CPL_LOGDIR "/cicplay.log");
     }
     if (g_log_lost) {
         char t[80];
@@ -402,6 +417,7 @@ static void wake_init(void)
 
 static void wake_worker(void)
 {
+    pthread_once(&g_wake_once, wake_init);
     pthread_mutex_lock(&g_wake_lock);
     g_wake = 1;
     pthread_cond_signal(&g_wake_cond);
@@ -412,6 +428,7 @@ static void wake_worker(void)
 static void worker_wait(long ms)
 {
     struct timespec ts;
+    pthread_once(&g_wake_once, wake_init);
     clock_gettime(CLOCK_MONOTONIC, &ts);
     ts.tv_sec += ms / 1000;
     ts.tv_nsec += (ms % 1000) * 1000000L;
@@ -524,37 +541,6 @@ static void screen_prio(struct screen_prio *p)
     }
 }
 
-static int on_video_wanted(void *user, int stream_type)
-{
-    (void)user;
-    if (stream_type != AIRPLAY_STREAM_MAIN_SCREEN)
-        return 0;
-    screen_prio(&g_screen_low);
-    return g_route_on && !g_mirror_live;   /* while mirroring, CarPlay's frames are not decrypted */
-}
-
-static void on_video_frame(void *user, int stream_type, const uint8_t *data, size_t len,
-                           uint64_t timestamp_ns)
-{
-    struct session *s = user;
-    (void)timestamp_ns;
-    if (stream_type != AIRPLAY_STREAM_MAIN_SCREEN)
-        return;
-    pthread_mutex_lock(&g_video_lock);
-    if (s->video && !g_mirror_live)   /* under the lock: on_mirror_stream switches the owner under it */
-        video_frame_length4(s->video, data, len);
-    pthread_mutex_unlock(&g_video_lock);
-}
-
-/* ---------------- screen mirroring callbacks (ap_mirror.h) ---------------- */
-
-static void gop_clear(void)
-{
-    g_gop_len = 0;
-    g_gop_n = 0;
-    g_gop_over = 0;
-}
-
 /* 1 if the access unit (4-byte NAL lengths) has an IDR slice. */
 static int au_has_idr(const uint8_t *data, size_t len)
 {
@@ -569,6 +555,49 @@ static int au_has_idr(const uint8_t *data, size_t len)
         pos += 4 + n;
     }
     return 0;
+}
+
+static int on_video_wanted(void *user, int stream_type)
+{
+    (void)user;
+    if (stream_type != AIRPLAY_STREAM_MAIN_SCREEN)
+        return 0;
+    screen_prio(&g_screen_low);
+    if (!g_route_on || !g_screen_visible || g_mirror_live) {
+        g_video_need_idr = 1;
+        return 0; /* undecrypted: picture hidden, route off, or mirroring owns the screen */
+    }
+    return 1;
+}
+
+static void on_video_frame(void *user, int stream_type, const uint8_t *data, size_t len,
+                           uint64_t timestamp_ns)
+{
+    struct session *s = user;
+    (void)timestamp_ns;
+    if (stream_type != AIRPLAY_STREAM_MAIN_SCREEN)
+        return;
+    pthread_mutex_lock(&g_video_lock);
+    if (s->video && !g_mirror_live && g_screen_visible) {
+        if (g_video_need_idr) {
+            if (!au_has_idr(data, len)) {
+                pthread_mutex_unlock(&g_video_lock);
+                return;
+            }
+            g_video_need_idr = 0;
+        }
+        video_frame_length4(s->video, data, len);
+    }
+    pthread_mutex_unlock(&g_video_lock);
+}
+
+/* ---------------- screen mirroring callbacks (ap_mirror.h) ---------------- */
+
+static void gop_clear(void)
+{
+    g_gop_len = 0;
+    g_gop_n = 0;
+    g_gop_over = 0;
 }
 
 /* Caller holds g_video_lock. */
@@ -653,6 +682,12 @@ static int key_frame_serve(struct session *s, struct airplay_server *airplay, lo
         mirror_replay(s);
         return 1;
     }
+    if (!g_screen_visible) {
+        g_want_catch_up = 0;
+        return 0;
+    }
+    if (airplay_screen_back_running(airplay))
+        return 0;
     if (!(g_want_key_frame || g_want_catch_up) || since < 500)
         return 0;
     g_want_key_frame = 0;
@@ -664,17 +699,91 @@ static int key_frame_serve(struct session *s, struct airplay_server *airplay, lo
     return 1;
 }
 
-/* Worker: while CarPlay's screen is being asked back after screen mirroring (airplay_screen_back, up to ~7 s, close
- * to the picture route's 8 s first-picture give-up), the route waits for it (cicplay_rgb_screen_wait); when the
- * asking ends, whether the screen stream is open says if it came back. */
+/* Worker: pauses the phone's screen stream (changeModes Main Screen Take -> phone sends TEARDOWN 110) once the
+ * CarPlay picture has been hidden for g_hidden_take_delay_ms, and gives Main Screen back at once on return
+ * (airplay_screen_return + forceKeyFrame). Debouncing avoids tearing down stream 110 on brief switches. */
+static void hidden_screen_reset(void)
+{
+    g_hidden_vis_was = g_screen_visible;
+    g_hidden_since_ms = 0;
+    g_hidden_took = 0;
+    pthread_mutex_lock(&g_lock);
+    g_mirror_end_ms = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void hidden_screen_tick(struct airplay_server *airplay, long long now_ms)
+{
+    if (!airplay || g_state != AIRPLAY_STATE_ACTIVE || !g_video_ready) {
+        if (g_state != AIRPLAY_STATE_ACTIVE)
+            hidden_screen_reset();
+        return;
+    }
+    int vis = g_screen_visible;
+    if (vis) {
+        long long mirror_end = 0;
+        pthread_mutex_lock(&g_lock);
+        mirror_end = g_mirror_end_ms;
+        g_mirror_end_ms = 0;
+        pthread_mutex_unlock(&g_lock);
+        if (!g_hidden_vis_was || g_hidden_took || mirror_end > 0) {
+            int took = g_hidden_took;
+            g_hidden_vis_was = 1;
+            g_hidden_since_ms = 0;
+            g_hidden_took = 0;
+            if (!g_mirror_session && !g_mirror_live) {
+                if (took || mirror_end > 0 || !airplay_screen_active(airplay)) {
+                    int delay_ms = 0;
+                    if (mirror_end > 0) {
+                        long long rem = MIRROR_SETTLE_MS - (now_ms - mirror_end);
+                        if (rem > 0)
+                            delay_ms = (int)rem;
+                    }
+                    int rc = airplay_screen_return(airplay, delay_ms);
+                    g_want_key_frame = 1;
+                    LOGI(TAG, "picture visible again: returning Main Screen (delay %d ms, rc %d)", delay_ms, rc);
+                } else {
+                    g_want_key_frame = 1;
+                    LOGI(TAG, "picture visible again: stream 110 still open, requesting key frame");
+                }
+            }
+        }
+        return;
+    }
+    if (g_hidden_vis_was) {
+        g_hidden_vis_was = 0;
+        g_hidden_since_ms = now_ms ? now_ms : 1;
+        if (airplay_screen_back_running(airplay))
+            airplay_screen_back_cancel(airplay);
+    } else if (!g_hidden_since_ms) {
+        g_hidden_since_ms = now_ms ? now_ms : 1;
+    }
+    if (!g_hidden_took && !g_mirror_session && !g_mirror_live &&
+        now_ms - g_hidden_since_ms >= g_hidden_take_delay_ms) {
+        if (airplay_screen_active(airplay)) {
+            if (airplay_take_screen(airplay, true, "Display hidden") == 0) {
+                g_hidden_took = 1;
+                LOGI(TAG, "picture hidden for %lld ms: took Main Screen to pause phone video",
+                     now_ms - g_hidden_since_ms);
+            } else {
+                g_hidden_since_ms = now_ms ? now_ms : 1; /* rate-limit retry */
+            }
+        }
+    }
+}
+
+/* Worker: while CarPlay's screen is being asked back (after mirroring or hidden display) or while the display is
+ * intentionally hidden, the picture route waits for it (cicplay_rgb_screen_wait) so it does not trip no-picture
+ * timeouts; when the wait ends, whether the screen stream is open says if it came back. */
 static int g_screen_back_was;
 static void screen_back_watch(struct airplay_server *airplay)
 {
-    int running = airplay_screen_back_running(airplay);
-    if (running == g_screen_back_was)
+    int waiting = airplay_screen_back_running(airplay) ||
+                  (!g_screen_visible && !g_mirror_live && g_video_ready);
+    if (waiting == g_screen_back_was)
         return;
-    g_screen_back_was = running;
-    cicplay_rgb_screen_wait(running, !running && airplay && airplay_screen_active(airplay));
+    g_screen_back_was = waiting;
+    cicplay_rgb_screen_wait(waiting, !waiting && airplay && airplay_screen_active(airplay));
 }
 
 /* A mirroring stream started or ended: the DSP stream is opened anew (video_open: L1's window back to full until the
@@ -790,6 +899,9 @@ static void on_mirror_session(void *user, int on)
     struct airplay_server *ap;
     pthread_mutex_lock(&g_lock);
     ap = g_airplay;
+    g_mirror_session = on ? 1 : 0;
+    if (on)
+        g_mirror_end_ms = 0;
     pthread_mutex_unlock(&g_lock);
     if (on) {
         if (ap)
@@ -809,6 +921,14 @@ static void on_mirror_session(void *user, int on)
         LOGI(TAG, "mirroring session up: CarPlay main screen %s after %d ms",
              airplay_screen_active(ap) ? "still open" : "released", waited);
     } else if (ap && !g_stop && !g_closed) {
+        if (!g_screen_visible) {
+            pthread_mutex_lock(&g_lock);
+            g_mirror_end_ms = mono_ms();
+            pthread_mutex_unlock(&g_lock);
+            LOGI(TAG, "mirroring session ended while display hidden: Main Screen kept taken");
+            wake_worker();
+            return;
+        }
         (void)airplay_screen_back(ap);
         g_want_key_frame = 1;
         wake_worker();
@@ -1144,14 +1264,14 @@ static void on_iap2_stage(void *user, enum iap2_link link, enum iap2_stage stage
     }
 }
 
-static void rg_clear(void);
+static void rg_link_closed(enum iap2_link link);
 static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reason reason,
                            const char *detail)
 {
     (void)user;
     LOGI(TAG, "iap2[%d] closed: %s (%s)", (int)link, iap2_close_reason_name(reason), detail);
     cpl_meta_link_closed(link);
-    rg_clear();
+    rg_link_closed(link);
     if (link == IAP2_LINK_USB) {
         pthread_mutex_lock(&g_lock);
         snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_IAP2_ENDED); /* the reason: logged above */
@@ -1179,15 +1299,32 @@ static struct rg_maneuver g_rg[RG_MANEUVERS];
 static int g_rg_state, g_rg_next = -1, g_rg_unit;
 static char g_rg_distance[12];
 static int g_rg_road_told;                          /* the log said once per session whether roads come */
+static int g_rg_link = -1;                          /* the iAP2 link the guidance came from, -1 none yet */
 
-static void rg_clear(void)
+static void rg_clear_locked(void)
 {
-    pthread_mutex_lock(&g_rg_lock);
     memset(g_rg, 0, sizeof(g_rg));
     g_rg_state = g_rg_unit = 0;
     g_rg_next = -1;
     g_rg_distance[0] = '\0';
     g_rg_road_told = 0;
+    g_rg_link = -1;
+}
+
+static void rg_clear(void)
+{
+    pthread_mutex_lock(&g_rg_lock);
+    rg_clear_locked();
+    pthread_mutex_unlock(&g_rg_lock);
+}
+
+/* An iAP2 link ended: the guidance goes with the link it came from, as the now playing data does
+ * (cpl_meta_link_closed). With wireless CarPlay the Bluetooth link can end while the tunnel's guidance goes on. */
+static void rg_link_closed(enum iap2_link link)
+{
+    pthread_mutex_lock(&g_rg_lock);
+    if (g_rg_link < 0 || g_rg_link == (int)link)
+        rg_clear_locked();
     pthread_mutex_unlock(&g_rg_lock);
 }
 
@@ -1206,7 +1343,7 @@ static void rg_road(const struct iap2_param *p, char *out, size_t size)
     out[n] = '\0';
 }
 
-static void rg_update(uint16_t id, const uint8_t *body, size_t len)
+static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, size_t len)
 {
     struct iap2_param p;
     uint16_t v;
@@ -1215,6 +1352,12 @@ static void rg_update(uint16_t id, const uint8_t *body, size_t len)
     if (!body || iap2_params_validate(body, len) != 0)
         return;
     pthread_mutex_lock(&g_rg_lock);
+    /* The tunnel's guidance stays the tunnel's: a late message on the Bluetooth link must not make its end clear it. */
+    if (g_rg_link == (int)IAP2_LINK_TUNNEL && link == IAP2_LINK_BLUETOOTH) {
+        pthread_mutex_unlock(&g_rg_lock);
+        return;
+    }
+    g_rg_link = (int)link;
     if (id == 0x5202) {
         if (iap2_param_find(body, len, 1, &p) == 1 && iap2_param_u16(&p, &v) == 0) {
             struct rg_maneuver *m = &g_rg[v % RG_MANEUVERS];
@@ -1282,7 +1425,7 @@ static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const 
 {
     cpl_meta_on_iap2_message(user, link, id, body, len);
     if (id == 0x5201 || id == 0x5202)
-        rg_update(id, body, len);
+        rg_update(link, id, body, len);
 }
 
 /* ---------------- Wireless transport callbacks ---------------- */
@@ -1740,6 +1883,9 @@ static void *worker(void *arg)
     g_start_sent_ms = 0;
     g_dongle_lost = 0;
     g_phone_came = 0;
+    g_video_need_idr = 0;
+    g_mirror_session = 0;
+    hidden_screen_reset();
     pthread_mutex_lock(&g_lock);
     g_location_wanted = 0;
     g_loc_logged_flags = ~0u;
@@ -2038,7 +2184,9 @@ static void *worker(void *arg)
     cpu_read(&cpu_a);
     while (!g_stop && !g_closed) {
         struct timespec now;
-        worker_wait(200);
+        int steady = g_state == AIRPLAY_STATE_ACTIVE && !g_start_sent_ms && !g_screen_back_was &&
+                     !g_hidden_since_ms && !g_want_key_frame && !g_want_catch_up;
+        worker_wait(steady ? 500 : 200);
         /* The dongle's RX has ended: nothing comes from the phone any more, and with screen mirroring no timeout would
            end the session. It ends now, also while waiting for the phone. */
         if (wireless && wireless_ctx && cp_wireless_dongle_gone(wireless_ctx)) {
@@ -2114,6 +2262,7 @@ static void *worker(void *arg)
             phones_tick(wireless_ctx, phone, &phone_used);
         }
         media_apply(&s);
+        hidden_screen_tick(airplay, mono_ms());
         if (g_mirror && g_start_sent_ms && g_state == AIRPLAY_STATE_LISTENING &&
             mono_ms() - g_start_sent_ms > AIRPLAY_CONNECT_MS) {
             LOGI(TAG, "no CarPlay for %d s: the session stays for screen mirroring",
@@ -2254,6 +2403,9 @@ out:
     if (mfi)
         cp_mfi_local_free(mfi);
     g_video_ready = 0;
+    g_video_need_idr = 0;
+    g_mirror_session = 0;
+    hidden_screen_reset();
     g_state = AIRPLAY_STATE_LISTENING;
     if (!g_result[0])
         snprintf(g_result, sizeof(g_result), "%s", g_stop ? CPL_MSG_RESULT_STOPPED : CPL_MSG_RESULT_ENDED);
@@ -2277,6 +2429,7 @@ int cicplay_start(void)
         return 1;
     g_stop = 0;
     g_closed = 0;
+    g_screen_visible = 1;
     g_result[0] = 0;
     snprintf(g_status, sizeof(g_status), "starting...");
     pthread_attr_init(&a);
@@ -2314,7 +2467,22 @@ int cicplay_video_ready(void)
 int cicplay_video_route(int on)
 {
     g_route_req = on != 0;
+    wake_worker();
     return 0;
+}
+
+/* CPPlugin (HMI thread): 1 while CarPlay's picture is (or is wanted) on screen,
+ * 0 while hidden (background audio, another source, CIC pages over CarPlay).
+ * Returns at once; the worker pauses and resumes the phone's screen stream. */
+void cicplay_screen_visible(int visible)
+{
+    int v = visible != 0;
+    if (v == g_screen_visible)
+        return;
+    g_screen_visible = v;
+    if (!v)
+        g_video_need_idr = 1;
+    wake_worker();
 }
 
 /* CPPlugin (HMI thread, display start): 1 if this session offered the phone 1280x480 for the
@@ -2398,6 +2566,7 @@ int cicplay_input(int kind, int a, int b)
     int rc = -1;
     if (kind == CICPLAY_IN_BYEBYE) {
         g_stop = 1;
+        wake_worker();
         return 0;
     }
     if (kind != CICPLAY_IN_KNOB && kind != CICPLAY_IN_TILT && kind != CICPLAY_IN_BUTTON &&
@@ -2439,6 +2608,7 @@ int cicplay_location(const struct cpl_location *loc)
     int rc = -1;
     if (!loc)
         return -1;
+    cp_carstatus_location(loc->lat, loc->lon);
     pthread_mutex_lock(&g_inq_lock);
     if (g_inq_run && g_inq_head - g_inq_tail < INPUT_QUEUE) {
         struct input_event *e = &g_inq[g_inq_head % INPUT_QUEUE];
@@ -2452,6 +2622,11 @@ int cicplay_location(const struct cpl_location *loc)
     pthread_mutex_unlock(&g_inq_lock);
     return rc;
 }
+
+/* Plugin thread (HMI): a value for the status page (enum cp_car_value). */
+void cicplay_car(int what, int v) { cp_carstatus_set((enum cp_car_value)what, v); }
+/* HmiMain's CarData property number id: its name and JSON text for the status page's /cardata (optional export). */
+void cicplay_car_text(int id, const char *name, const char *text) { cp_carstatus_cds(id, name, text); }
 
 /* ---------------- USB watch, for auto-open (CPPlugin) ---------------- */
 static volatile unsigned g_arrivals = 0;
