@@ -295,7 +295,9 @@ goes to the full one 450 before the maneuver (its `showVorhinweis`), unless the 
 one. The plugin does the same with the phone's own distance: the small layout while the maneuver is more than 450 m
 away, the full one from there, and back to the small one after the turn once the next is more than 500 m away. The
 road's name and the lanes are in the full layout only, as BMW's. A phone that does not tell the distance in metres
-gets the full layout all along. `plugin.log`: `cluster arrows: near the maneuver, the full frame; metres ...`,
+gets the full layout all along. How the car is coded (BMW's `GUIDING_TIMING_KM`: permanent, dynamic, not active or
+a distance) is in `plugin.log` as `cluster arrows: BMW's guiding timing coded=...`; with the permanent coding the
+plugin stays in the full layout, as BMW does. The other lines there: `cluster arrows: near the maneuver, the full frame; metres ...`,
 `cluster arrows: far from the maneuver, the small frame; metres ...`, `cluster arrows: now in frame area ...`.
 
 ### Lanes (`CPLSET/lanes.on`)

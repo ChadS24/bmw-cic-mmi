@@ -30,7 +30,8 @@ static HudAreas g_hud_at = {1, 13, 14, 4, 5, 2, 59, 42, 0, 38, 0};
 enum { HUDR_BYTES = 3684, HUDR_VPTR = 0x09ad6238, HUDR_VPTR24 = 0x09ad63ec, HUDR_VPTR76 = 0x09ad6418,
        HUDR_KIND = 2948, HUDR_FRAME = 2988, HUDR_DIST = 2996, HUDR_UNIT = 3000, HUDR_ICON1 = 3004, HUDR_ICON2 = 3008,
        HUDR_FRAME2 = 3032, HUDR_DIST2 = 3036, HUDR_UNIT2 = 3040, HUDR_ICON2_1 = 3044, HUDR_ICON2_2 = 3048,
-       HUDR_TIMING = 3680 /* 2: coded to stay in frame 1 */ };
+       HUDR_TIMING = 3680,        /* fGUIDING_TIMING_KM as BMW keeps it: 0 a distance, 1 dynamic, 2 permanent, 3 not active */
+       HUDR_TIMING_KM = 3076, HUDR_TIMING_MLS = 3078 /* 16 bits each: that distance in metres, for km and for miles */ };
 /* The road after the turn: BMW's "ComingStreet" text area, in frame 1 only (setTurnToStreet, 0x089cb836, sends its text
  * to +2992; TopFrame2 has none). BMW sends it if +2820 is 0 or +2952 is not, else an empty text and "suppressed coming
  * street due to coding fCOMINGSTREET_KOMBI_HUD inactive". */
@@ -78,12 +79,20 @@ static int hud_square_from(const unsigned char* size, HudAreas* to) {
     return 1;
 }
 /* Which of the two frames while a guidance runs. BMW's navigation, in a cluster with both (kind 2) that is not coded to
- * stay in the first (+3680 == 2), shows the second while the maneuver is far, the small one with the arrow and the
- * distance, and the first from 450 before the maneuver, the full one with the next road, the lanes and the bar
- * (showVorhinweis, 0x089cac58: "Switch to layout 2!" above 450, "Switch to layout 1!" from there, for +3680 == 1;
- * the distance is the navigation's own to the next maneuver, taken as metres). Seen so in a 6WA cluster. Here the
- * same with the phone's metres; back to the small one only above HUD_FAR_M, so that a distance that goes up and
- * down around the line does not switch each time. Not told how far: the full one. */
+ * stay in the first, shows the second while the maneuver is far, the small one with the arrow and the distance, and
+ * the first from 450 m before the maneuver, the full one with the next road, the lanes and the bar. Read in
+ * CicHighEceUsaSecond:
+ *  - showVorhinweis (0x089cac58), dynamic coding: "Switch to layout 2!" above 450, "Switch to layout 1!" from there.
+ *  - The cluster's own request for a frame (0x089cf744): the second only above 450 ("No topframe switching in TF1
+ *    situations !"), and never with the permanent coding. So the line holds for every coding but that one.
+ *  - The 450 is metres: the coding fGUIDING_TIMING_KM (0x089d19ec) is permanent (+3680 = 2), not active (3), dynamic
+ *    (1) or a number n (0), kept as n * 500 + 1 at +3076 and fGUIDING_TIMING_MLS * 805 + 1 at +3078, half kilometres
+ *    and half miles in metres, and those are compared with the same distance (+3544) as the 450.
+ * What that coding also decides, whether BMW draws the maneuver's arrow or not yet while it is far (its "Vorhinweis"),
+ * is not copied: here the phone's maneuver is drawn all along. Seen in a 6WA cluster: the small frame 44 miles before
+ * a maneuver, the full one at 150 ft.
+ * Here the same with the phone's metres; back to the small one only above HUD_FAR_M, so that a distance that goes up
+ * and down around the line does not switch each time. Not told how far: the full one. */
 enum { HUD_NEAR_M = 450, HUD_FAR_M = 500 };
 static int hud_near(int* near, int metres) {
     if (metres < 0 || metres <= HUD_NEAR_M) *near = 1;

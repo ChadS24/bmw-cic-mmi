@@ -4218,6 +4218,12 @@ static void* hud_look_thread(void*) {
             n = put_str(t, n, " connected="); n = put_int(t, n, (int)hud_word(o + 2848)); n = put_str(t, n, " areas=");
             for (int k = HUDR_FRAME; k <= 3092 && n < 220; k += 4) { n = put_int(t, n, (int)hud_word(o + k)); t[n++] = ' '; }
             t[n] = 0; clog(t);
+            /* How the car is coded to time its guidance (hud_near), and whether the frame goes by the distance here. */
+            n = put_str(t, 0, "cluster arrows: BMW's guiding timing coded="); n = put_int(t, n, o[HUDR_TIMING]);
+            n = put_str(t, n, " (0 a distance, 1 dynamic, 2 permanent, 3 not active) metres km="); n = put_int(t, n, o[HUDR_TIMING_KM] | o[HUDR_TIMING_KM + 1] << 8);
+            n = put_str(t, n, " miles="); n = put_int(t, n, o[HUDR_TIMING_MLS] | o[HUDR_TIMING_MLS + 1] << 8);
+            n = put_str(t, n, "; small frame far, full frame near="); n = put_int(t, n, g_hud_two);
+            t[n] = 0; clog(t);
             /* Whether this cluster has BMW's lane areas at all (hud_arrow.h): what lanes in the cluster would need. */
             n = put_str(t, 0, "cluster arrows: BMW's lane areas 1="); n = put_int(t, n, (int)hud_word(o + HUDR_LANE1));
             n = put_str(t, n, " 2="); n = put_int(t, n, (int)hud_word(o + HUDR_LANE2));
