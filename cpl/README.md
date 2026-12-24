@@ -287,6 +287,17 @@ reports and logs from other builds and other instrument clusters are welcome. Wi
 with "2" and then a right arrow with "1" show for 12 seconds each after a Connect, without a route: a test of the
 channel that needs no drive.
 
+### The two layouts
+
+BMW's navigation has two layouts in a cluster like the 6WA: far from a turn a small one, the arrow and the distance
+above the odometer, and near the turn the full one, with the next road's name, the lanes and the distance bar. It
+goes to the full one 450 before the maneuver (its `showVorhinweis`), unless the car is coded to stay in the full
+one. The plugin does the same with the phone's own distance: the small layout while the maneuver is more than 450 m
+away, the full one from there, and back to the small one after the turn once the next is more than 500 m away. The
+road's name and the lanes are in the full layout only, as BMW's. A phone that does not tell the distance in metres
+gets the full layout all along. `plugin.log`: `cluster arrows: near the maneuver, the full frame; metres ...`,
+`cluster arrows: far from the maneuver, the small frame; metres ...`, `cluster arrows: now in frame area ...`.
+
 ### Lanes (`CPLSET/lanes.on`)
 
 With the switch `lanes.on` (an empty file) beside `arrows.on`, the cluster also shows the lanes before a maneuver, as

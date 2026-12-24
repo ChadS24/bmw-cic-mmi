@@ -433,6 +433,8 @@ struct cpl_guidance {
     int active, type, has_angle, angle, left_hand, unit;
     char distance[12];
     char road[CPL_ROAD_BYTES];
+  /* How far the maneuver is, in metres, as the phone counts it (0x5201 parameter 10); -1: not told. */
+  int metres;
   /* The lanes before the maneuver, from the left, where the phone tells them (iAP2 0x5204, lane_guidance.h) and
    * CPLSET/lanes.on asked for them: lanes of them (0: none to show), each with its status (0 not good, 1 good,
    * 2 preferred, -1 not told), its main direction in degrees clockwise from straight on (1000: none) and up to

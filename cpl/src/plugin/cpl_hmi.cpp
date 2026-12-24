@@ -4088,6 +4088,7 @@ static HudAreas g_hud_own, g_hud_frames[2];        /* the frame for the guidance
  * while the guidance is in frame 1, whose they are (BMW takes its lanes away in frame 2: actRemoveLG, 0x089c6628); the
  * one on show, and the number of the picture in it. */
 static int g_hud_lanes = 0;
+static int g_hud_two = 0;                          /* the frame goes by how far the maneuver is (hud_near) */
 static unsigned g_hud_lane_id[2] = {0, 0}, g_hud_lane_on = 0, g_hud_lane_sig = 0;
 static HudLaneBox g_hud_lane_box = HUD_LANE_BOX;
 static int g_hud_test = 0;                         /* 0 none, 1 to do, 2 on */
@@ -4170,9 +4171,9 @@ static void* hud_look_thread(void*) {
         if (hud_areas_from(o, i + 1, &g_hud_frames[i]) && i + 1 == frame) own = 1;
     }
     if (found && !own && frame == 2 && g_hud_frames[0].area) { frame = 1; own = 1; }
-    /* The road after the turn has its area in frame 1 only: with it, frame 1 is ours all along, as BMW's own is when coded
-     * to stay there (fGUIDING_TIMING_KM permanent). */
-    if (found && frame == 2 && g_hud_frames[0].area && g_hud_frames[0].street) { frame = 1; own = 1; }
+    /* Both frames, and not coded to stay in the first: the small one while the maneuver is far, the full one near it, as
+     * BMW's own (hud_near). */
+    g_hud_two = found && own && o[HUDR_KIND] == 2 && o[HUDR_TIMING] != 2 && g_hud_frames[0].area && g_hud_frames[1].area;
     if (own) g_hud_at = g_hud_frames[frame - 1];
     else { g_hud_ok = 0; clog("cluster arrows: off, the cluster's areas were not found in BMW's navigation"); }
     g_hud_lane_id[0] = g_hud_lane_id[1] = 0;
@@ -4183,9 +4184,10 @@ static void* hud_look_thread(void*) {
             if (!v[i] || v[i] > 255 || v[i] == f.area || v[i] == f.a || v[i] == f.b || v[i] == f.dist || v[i] == f.unit || v[i] == f.street) v[i] = 0;
         if (v[0] == v[1]) v[1] = 0;
         if (!v[0]) { v[0] = v[1]; v[1] = 0; }
-        if (frame == 1 && v[0]) { g_hud_lane_id[0] = v[0]; g_hud_lane_id[1] = v[1]; }
+        int in_1 = frame == 1 || g_hud_two;                /* the guidance is in frame 1 at some time */
+        if (in_1 && v[0]) { g_hud_lane_id[0] = v[0]; g_hud_lane_id[1] = v[1]; }
         char t[120]; unsigned n = put_str(t, 0, !v[0] ? "cluster lanes: off, this cluster made no lane areas"
-                                                  : frame != 1 ? "cluster lanes: off, the guidance is in frame 2, which has no lanes: areas " : "cluster lanes: areas ");
+                                                  : !in_1 ? "cluster lanes: off, the guidance is in frame 2, which has no lanes: areas " : "cluster lanes: areas ");
         if (v[0]) { n = put_int(t, n, (int)v[0]); n = put_str(t, n, "/"); n = put_int(t, n, (int)v[1]); }
         t[n] = 0; clog(t);
     }
@@ -4286,6 +4288,12 @@ static void hud_tick(long now) {
     int kind = want ? hud_kind(g.type, g.has_angle, g.angle, g.left_hand, &deg) : HUD_NOTHING;
     if (kind == HUD_NOTHING) want = 0;
     const HudAreas* use = &g_hud_own;
+    static int near = 1;
+    if (want && g_hud_two) {                               /* far: the small frame; near: the full one */
+        int was = near;
+        use = &g_hud_frames[hud_near(&near, g.metres) ? 0 : 1];
+        if (g_logs && was != near) clog_val(near ? "cluster arrows: near the maneuver, the full frame; metres" : "cluster arrows: far from the maneuver, the small frame; metres", g.metres);
+    }
     if (want) g_hud_test = 0;                              /* the phone's guidance goes first */
     if (g_hud_test == 1 && g_cp_busy && g_cp_busy() && !hud_bmw() && hud_proxy(0)) { g_hud_test = 2; g_hud_test_at = now; clog("cluster arrows: test starts"); }
     if (g_hud_test == 1 && now - g_hud_test_at > 60000) { g_hud_test = 0; clog("cluster arrows: no test, the channel was not free for a minute"); }

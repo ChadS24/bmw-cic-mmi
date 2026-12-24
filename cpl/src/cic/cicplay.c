@@ -1306,6 +1306,7 @@ struct rg_maneuver {
 static pthread_mutex_t g_rg_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct rg_maneuver g_rg[RG_MANEUVERS];
 static int g_rg_state, g_rg_next = -1, g_rg_unit;
+static long g_rg_metres = -1;                       /* to the next maneuver, -1 not told */
 static char g_rg_distance[12];
 static int g_rg_road_told;                          /* the log said once per session whether roads come */
 static int g_rg_link = -1;                          /* the iAP2 link the guidance came from, -1 none yet */
@@ -1335,6 +1336,7 @@ static void rg_clear_locked(void)
     memset(g_rg, 0, sizeof(g_rg));
     g_rg_state = g_rg_unit = 0;
     g_rg_next = -1;
+    g_rg_metres = -1;
     g_rg_distance[0] = '\0';
     g_rg_road_told = 0;
     g_rg_link = -1;
@@ -1443,12 +1445,17 @@ static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, siz
             g_rg_unit = b;
         if (iap2_param_find(body, len, 13, &p) == 1)
             g_rg_next = p.len >= 2 ? (p.data[0] << 8 | p.data[1]) : -1;
+        if (iap2_param_find(body, len, 10, &p) == 1 && p.len == 4) {   /* DistanceToNextManeuver, metres */
+            unsigned long m = (unsigned long)p.data[0] << 24 | (unsigned long)p.data[1] << 16 | p.data[2] << 8 | p.data[3];
+            g_rg_metres = m <= 30000000UL ? (long)m : -1;
+        }
         if (iap2_param_find(body, len, 16, &p) == 1 && (p.len == 1 || p.len == 2))
             g_rg_lane_now = p.len == 2 ? p.data[0] << 8 | p.data[1] : p.data[0];
         if (iap2_param_find(body, len, 18, &p) == 1 && p.len >= 1)
             g_rg_lane_show = p.data[p.len - 1] != 0;
         if (g_rg_state == 0) {
             g_rg_next = -1;
+            g_rg_metres = -1;
             g_rg_distance[0] = '\0';
         }
         /* The same update's destination and what is left to it. No guidance (0) or arrived (2): no route. */
@@ -1482,6 +1489,7 @@ static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, siz
 int cicplay_guidance(struct cpl_guidance *g)
 {
     memset(g, 0, sizeof(*g));
+    g->metres = -1;
     pthread_mutex_lock(&g_rg_lock);
     const struct rg_maneuver *m = g_rg_next >= 0 ? &g_rg[g_rg_next % RG_MANEUVERS] : NULL;
     if (g_rg_state != 0 && g_rg_state != 2 && m && m->known && m->index == g_rg_next) {
@@ -1493,6 +1501,7 @@ int cicplay_guidance(struct cpl_guidance *g)
         g->unit = g_rg_unit;
         snprintf(g->distance, sizeof(g->distance), "%s", g_rg_distance);
         snprintf(g->road, sizeof(g->road), "%s", m->road);
+        g->metres = (int)g_rg_metres;
         if (g_rg_lanes_set && g_rg_lane_show && g_rg_lane_now >= 0) {
             const struct cpl_lane_picture *pic = &g_rg_lanes[g_rg_lane_now % RG_LANE_PICTURES];
             int i, k;

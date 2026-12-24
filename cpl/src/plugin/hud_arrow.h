@@ -77,6 +77,19 @@ static int hud_square_from(const unsigned char* size, HudAreas* to) {
     to->half = (unsigned char)((w < h ? w : h) / 4);
     return 1;
 }
+/* Which of the two frames while a guidance runs. BMW's navigation, in a cluster with both (kind 2) that is not coded to
+ * stay in the first (+3680 == 2), shows the second while the maneuver is far, the small one with the arrow and the
+ * distance, and the first from 450 before the maneuver, the full one with the next road, the lanes and the bar
+ * (showVorhinweis, 0x089cac58: "Switch to layout 2!" above 450, "Switch to layout 1!" from there, for +3680 == 1;
+ * the distance is the navigation's own to the next maneuver, taken as metres). Seen so in a 6WA cluster. Here the
+ * same with the phone's metres; back to the small one only above HUD_FAR_M, so that a distance that goes up and
+ * down around the line does not switch each time. Not told how far: the full one. */
+enum { HUD_NEAR_M = 450, HUD_FAR_M = 500 };
+static int hud_near(int* near, int metres) {
+    if (metres < 0 || metres <= HUD_NEAR_M) *near = 1;
+    else if (metres > HUD_FAR_M) *near = 0;
+    return *near;
+}
 /* Which frame BMW starts a guidance in: 2 or 1. */
 static int hud_frame_of(const unsigned char* o) { return o[HUDR_KIND] == 2 && o[HUDR_TIMING] != 2 ? 2 : 1; }
 /* 1: *to has the cluster's own numbers for that frame; 0: BMW's navigation has none (then *to is untouched). */
