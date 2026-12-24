@@ -300,6 +300,15 @@ a distance) is in `plugin.log` as `cluster arrows: BMW's guiding timing coded=..
 plugin stays in the full layout, as BMW does. The other lines there: `cluster arrows: near the maneuver, the full frame; metres ...`,
 `cluster arrows: far from the maneuver, the small frame; metres ...`, `cluster arrows: now in frame area ...`.
 
+What is in the small layout is BMW's too, as far as the phone's data goes. BMW's navigation shows the next maneuver
+there as a small picture to the right of the distance, and under it a large hollow arrow that points to where that
+maneuver is. The plugin draws the small picture: the phone's maneuver, at the place and in the size BMW's has in
+photos of a 6WA cluster (measured there, not read from BMW's code). It does not draw the large arrow: the phone
+tells how far the maneuver is and what it is, not where, and an arrow that always pointed ahead would show something
+nobody knows. Near the maneuver the arrow is large, in the middle, as before. With `arrowtest.on` the test shows
+both: a small left arrow beside a `2` in the small layout, then a large right arrow and a `1` in the full one.
+A cluster with one layout only is as it was: the large arrow all along.
+
 ### Lanes (`CPLSET/lanes.on`)
 
 With the switch `lanes.on` (an empty file) beside `arrows.on`, the cluster also shows the lanes before a maneuver, as

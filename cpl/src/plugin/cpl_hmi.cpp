@@ -4345,8 +4345,12 @@ static void hud_tick(long now) {
             hud_log(0);
             if (!g_hud_shown) { hud_begin(&g_hud_q); g_hud_shown = 1; g_hud_dirty = 1; g_hud_buf = HUD_BUF_B; g_hud_road_n = -1; }
             if (kind != g_hud_kind || deg != g_hud_deg) {
+                /* In the small frame of a cluster that has both: the maneuver small, beside the distance (hud_spot). A
+                 * change of frame takes the picture away first, so it is drawn anew in the other size. */
+                int small = g_hud_two && g_hud_at.area == g_hud_frames[1].area;
                 HudPicture d; hud_draw(&d, kind, deg);
-                g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d); g_hud_kind = kind; g_hud_deg = deg;
+                g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d, small); g_hud_kind = kind; g_hud_deg = deg;
+                if (g_logs && small) clog("cluster arrows: the maneuver as the small picture beside the distance");
                 if (g_logs) { clog_val("cluster arrows: maneuver kind of the phone", g.type); clog_val("  its angle (999: none)", g.has_angle ? g.angle : 999); clog_val("  picture", kind); clog_val("  drawn at degrees", deg); }
             }
             char s[8]; hud_distance(s, g.distance, g.unit >= 2);

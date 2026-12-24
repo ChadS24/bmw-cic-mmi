@@ -88,9 +88,9 @@ static int hud_square_from(const unsigned char* size, HudAreas* to) {
  *  - The 450 is metres: the coding fGUIDING_TIMING_KM (0x089d19ec) is permanent (+3680 = 2), not active (3), dynamic
  *    (1) or a number n (0), kept as n * 500 + 1 at +3076 and fGUIDING_TIMING_MLS * 805 + 1 at +3078, half kilometres
  *    and half miles in metres, and those are compared with the same distance (+3544) as the 450.
- * What that coding also decides, whether BMW draws the maneuver's arrow or not yet while it is far (its "Vorhinweis"),
- * is not copied: here the phone's maneuver is drawn all along. Seen in a 6WA cluster: the small frame 44 miles before
- * a maneuver, the full one at 150 ft.
+ * Seen in a 6WA cluster: the small frame 44 and 12 miles before a maneuver, the full one at 150 and 100 ft.
+ * What BMW draws in the small frame is another picture than near the maneuver (hud_spot): the maneuver small, beside
+ * the distance, and a large arrow towards it.
  * Here the same with the phone's metres; back to the small one only above HUD_FAR_M, so that a distance that goes up
  * and down around the line does not switch each time. Not told how far: the full one. */
 enum { HUD_NEAR_M = 450, HUD_FAR_M = 500 };
@@ -395,21 +395,45 @@ static HudFit hud_fit_of(const HudPicture* d) {
     if (f.size < 2 * g_hud_at.half) f.size = 2 * g_hud_at.half;
     return f;
 }
-static int hud_fit(int v, int mid2, int size, int to) {
-    int r = (2 * v - mid2) * g_hud_at.half;
+static int hud_fit(int v, int mid2, int size, int to, int half) {
+    int r = (2 * v - mid2) * half;
     return to + (r >= 0 ? r + size / 2 : r - size / 2) / size;
 }
-static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d) {
+/* Where a picture goes: the square around the middle, or, small, the place of BMW's advance notice.
+ * Far from a maneuver BMW's navigation shows two things in the small frame (photos of a 6WA cluster, 44 and 12 miles
+ * before a maneuver): the maneuver itself as a small picture to the right of the distance, above the square (its
+ * "Vorhinweis": symbols 0x22 .. 0x2c, drawn into the same area as the arrow and moved right by 2 to 7 units,
+ * drawRGS 0x089d2be4, "PreAdvice ID %d moved right by %d units"), and in the square a large hollow arrow that points
+ * to where the maneuver is. That arrow is not drawn here: the phone tells how far the maneuver is and what it is, not
+ * where (0x5201 and 0x5202 have no position and no bearing), and an arrow that always pointed ahead would say
+ * something that is not known. So far from the maneuver the square stays empty and the maneuver is the small picture.
+ * Its place and size are measured in the photos, not read: with the arrow's square taken as 31 .. 94 of 126, the
+ * small picture is about 27 wide around 91, 15: 0.9 of the square's half to the right of the middle, 1.5 above it,
+ * 0.43 of its size. BMW shows its own only as its coding says (showVorhinweis); here it is there all the time the
+ * small frame is. */
+enum { HUD_SMALL_X = 90, HUD_SMALL_Y = -150, HUD_SMALL_SIZE = 43 };       /* hundredths of the square's half */
+struct HudSpot { int cx, cy, half; };
+static HudSpot hud_spot(int small) {
+    HudSpot s = {g_hud_at.cx, g_hud_at.cy, g_hud_at.half};
+    if (small) {
+        s.cx += g_hud_at.half * HUD_SMALL_X / 100; s.cy += g_hud_at.half * HUD_SMALL_Y / 100;
+        s.half = g_hud_at.half * HUD_SMALL_SIZE / 100;
+        if (s.cy < s.half) s.cy = s.half;                  /* an area lower than BMW's: not above its edge */
+    }
+    return s;
+}
+static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, int small) {
     unsigned next = shown == HUD_BUF_A ? HUD_BUF_B : HUD_BUF_A;
     HudFit f = hud_fit_of(d);
+    HudSpot at = hud_spot(small);
     hud_clear(q, next);
     hud_u8(hud_cmd(q, 0x21b, next), g_hud_at.colour);
     for (int i = 0; i < d->n; ++i) {
         HudCmd* c = hud_cmd(q, 0x21d, next);
         hud_u16(c, i + 1); hud_u8(c, 3); hud_u8(c, d->p[i].n);
         for (int k = 0; k < d->p[i].n; ++k) {
-            hud_u16(c, hud_fit(d->p[i].xy[2 * k], f.x, f.size, g_hud_at.cx));
-            hud_u16(c, hud_fit(d->p[i].xy[2 * k + 1], f.y, f.size, g_hud_at.cy));
+            hud_u16(c, hud_fit(d->p[i].xy[2 * k], f.x, f.size, at.cx, at.half));
+            hud_u16(c, hud_fit(d->p[i].xy[2 * k + 1], f.y, f.size, at.cy, at.half));
         }
     }
     hud_switch(q, shown, next);
