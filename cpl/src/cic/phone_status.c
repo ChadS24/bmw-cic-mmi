@@ -1,0 +1,126 @@
+/* phone_status.h: the phone's battery, signal and route out of its iAP2 updates. */
+#include "phone_status.h"
+
+#include <string.h>
+
+#include "iap2/iap2_wire.h"
+
+void cpl_phone_clear(struct cpl_phone *p)
+{
+    p->battery = p->charging = p->signal = -1;
+    p->carrier[0] = '\0';
+}
+
+void cpl_route_clear(struct cpl_route *r)
+{
+    r->left_s = r->left_m = -1;
+    r->unit = -1;
+    r->left[0] = '\0';
+    r->destination[0] = '\0';
+}
+
+int cpl_phone_told(const struct cpl_phone *p)
+{
+    return p->battery >= 0 || p->signal >= 0 || p->carrier[0] != '\0';
+}
+
+int cpl_route_told(const struct cpl_route *r)
+{
+    return r->left_s >= 0 || r->left_m >= 0 || r->left[0] != '\0' || r->destination[0] != '\0';
+}
+
+/* A number of 1, 2, 4 or 8 bytes, big-endian. 0: read. */
+static int number(const struct iap2_param *p, uint64_t *v)
+{
+    size_t i;
+    if (p->len != 1 && p->len != 2 && p->len != 4 && p->len != 8)
+        return -1;
+    *v = 0;
+    for (i = 0; i < p->len; i++)
+        *v = *v << 8 | p->data[i];
+    return 0;
+}
+
+/* A text (UTF-8), with or without the phone's terminator, cut at a character's start if it does not fit, and at a
+ * NUL inside. 1: out is another text than before. */
+static int text(const struct iap2_param *p, char *out, size_t size)
+{
+    char was[CPL_DEST_BYTES];
+    size_t n = p->len, i;
+    if (size > sizeof(was))
+        return 0;
+    memcpy(was, out, size);
+    if (n && p->data[n - 1] == 0)
+        n--;
+    for (i = 0; i < n; i++)
+        if (p->data[i] == 0)
+            n = i;
+    if (n > size - 1) {
+        n = size - 1;
+        while (n && (p->data[n] & 0xC0) == 0x80)
+            n--;
+    }
+    memcpy(out, p->data, n);
+    out[n] = '\0';
+    return strcmp(was, out) != 0;
+}
+
+/* *to = v if it is another value. */
+static int put_int(int *to, int v)
+{
+    if (*to == v)
+        return 0;
+    *to = v;
+    return 1;
+}
+
+static int put_long(long *to, long v)
+{
+    if (*to == v)
+        return 0;
+    *to = v;
+    return 1;
+}
+
+int cpl_phone_merge(struct cpl_phone *p, uint16_t id, const uint8_t *body, size_t len)
+{
+    struct iap2_param q;
+    uint64_t v;
+    int changed = 0;
+    if (id != 0xAE01 && id != 0x4158)
+        return 0;
+    if (!body || iap2_params_validate(body, len) != 0)
+        return -1;
+    if (id == 0xAE01) {
+        if (iap2_param_find(body, len, 5, &q) == 1 && number(&q, &v) == 0 && v <= 2)
+            changed |= put_int(&p->charging, (int)v);
+        if (iap2_param_find(body, len, 6, &q) == 1 && number(&q, &v) == 0 && v <= 100)
+            changed |= put_int(&p->battery, (int)v);
+    } else {
+        if (iap2_param_find(body, len, 0, &q) == 1 && number(&q, &v) == 0 && v <= 5)
+            changed |= put_int(&p->signal, (int)v);
+        if (iap2_param_find(body, len, 4, &q) == 1)
+            changed |= text(&q, p->carrier, sizeof(p->carrier));
+    }
+    return changed;
+}
+
+int cpl_route_merge(struct cpl_route *r, const uint8_t *body, size_t len)
+{
+    struct iap2_param q;
+    uint64_t v;
+    int changed = 0;
+    if (!body || iap2_params_validate(body, len) != 0)
+        return -1;
+    if (iap2_param_find(body, len, 4, &q) == 1)
+        changed |= text(&q, r->destination, sizeof(r->destination));
+    if (iap2_param_find(body, len, 6, &q) == 1 && number(&q, &v) == 0 && v <= (uint64_t)CPL_LEFT_S_MOST)
+        changed |= put_long(&r->left_s, (long)v);
+    if (iap2_param_find(body, len, 7, &q) == 1 && number(&q, &v) == 0 && v <= (uint64_t)CPL_LEFT_M_MOST)
+        changed |= put_long(&r->left_m, (long)v);
+    if (iap2_param_find(body, len, 8, &q) == 1)
+        changed |= text(&q, r->left, sizeof(r->left));
+    if (iap2_param_find(body, len, 9, &q) == 1 && number(&q, &v) == 0 && v <= 4)
+        changed |= put_int(&r->unit, (int)v);
+    return changed;
+}

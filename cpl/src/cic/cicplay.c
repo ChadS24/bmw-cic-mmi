@@ -70,6 +70,7 @@
 #include "cpl_meta_iap2.h"
 #include "iap2/iap2_wire.h"
 #include "net/cp_carstatus.h"
+#include "phone_status.h"
 #include "net/cp_net.h"
 #include "audio.h"
 #include "audio_dra300.h"
@@ -1265,6 +1266,7 @@ static void on_iap2_stage(void *user, enum iap2_link link, enum iap2_stage stage
 }
 
 static void rg_link_closed(enum iap2_link link);
+static void phone_link_closed(enum iap2_link link);
 static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reason reason,
                            const char *detail)
 {
@@ -1272,6 +1274,7 @@ static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reas
     LOGI(TAG, "iap2[%d] closed: %s (%s)", (int)link, iap2_close_reason_name(reason), detail);
     cpl_meta_link_closed(link);
     rg_link_closed(link);
+    phone_link_closed(link);
     if (link == IAP2_LINK_USB) {
         pthread_mutex_lock(&g_lock);
         snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_IAP2_ENDED); /* the reason: logged above */
@@ -1300,6 +1303,10 @@ static int g_rg_state, g_rg_next = -1, g_rg_unit;
 static char g_rg_distance[12];
 static int g_rg_road_told;                          /* the log said once per session whether roads come */
 static int g_rg_link = -1;                          /* the iAP2 link the guidance came from, -1 none yet */
+/* The route's destination and what is left to it, for the status page (phone_status.h): kept and cleared with the
+ * guidance. */
+static struct cpl_route g_rg_route = {-1, -1, -1, "", ""};
+static int g_rg_route_told;                         /* the log said once per session that it comes */
 
 static void rg_clear_locked(void)
 {
@@ -1309,6 +1316,9 @@ static void rg_clear_locked(void)
     g_rg_distance[0] = '\0';
     g_rg_road_told = 0;
     g_rg_link = -1;
+    cpl_route_clear(&g_rg_route);
+    g_rg_route_told = 0;
+    cp_carstatus_route(NULL, 0);
 }
 
 static void rg_clear(void)
@@ -1349,6 +1359,9 @@ static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, siz
     uint16_t v;
     uint8_t b;
     int road_told = -1;                             /* -1 nothing to say, else the road's length in bytes */
+    struct cpl_route route;
+    int route_told = 0, route_page = 0;             /* the page: 1 the route as it is now, 2 none */
+    memset(&route, 0, sizeof(route));
     if (!body || iap2_params_validate(body, len) != 0)
         return;
     pthread_mutex_lock(&g_rg_lock);
@@ -1394,8 +1407,25 @@ static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, siz
             g_rg_next = -1;
             g_rg_distance[0] = '\0';
         }
+        /* The same update's destination and what is left to it. No guidance (0) or arrived (2): no route. */
+        cpl_route_merge(&g_rg_route, body, len);
+        if (g_rg_state == 0 || g_rg_state == 2) {
+            cpl_route_clear(&g_rg_route);
+            route_page = 2;
+        } else if (cpl_route_told(&g_rg_route)) {
+            route_page = 1;
+            if (!g_rg_route_told)
+                g_rg_route_told = route_told = 1;
+        }
+        route = g_rg_route;
     }
     pthread_mutex_unlock(&g_rg_lock);
+    if (route_page)                                 /* every update: the time left counts down */
+        cp_carstatus_route(route_page == 1 ? &route : NULL, time(NULL));
+    if (route_told)                                 /* what it has, not what it says: a destination is not logged */
+        LOGI(TAG, "route guidance: the phone tells the route for the status page (destination %d bytes, time %s, distance %s)",
+             (int)strlen(route.destination), route.left_s >= 0 ? "yes" : "no",
+             route.left[0] ? "as text" : route.left_m >= 0 ? "in metres" : "no");
     if (road_told >= 0)                             /* its length only: a street name is not logged */
         LOGI(TAG, "route guidance: the phone sends the road after a maneuver (%d bytes)", road_told);
 }
@@ -1419,13 +1449,53 @@ int cicplay_guidance(struct cpl_guidance *g)
     return 1;
 }
 
+/* The phone's battery and signal (0xAE01, 0x4158: phone_status.h), for the status page. They go with the link they
+ * came from last, as the guidance does. */
+static pthread_mutex_t g_phone_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct cpl_phone g_phone = {-1, -1, -1, ""};
+static int g_phone_link = -1, g_phone_told;
+
+static void phone_update(enum iap2_link link, uint16_t id, const uint8_t *body, size_t len)
+{
+    struct cpl_phone ph;
+    int rc, told = 0;
+    pthread_mutex_lock(&g_phone_lock);
+    rc = cpl_phone_merge(&g_phone, id, body, len);
+    if (rc > 0) {
+        g_phone_link = (int)link;
+        if (!g_phone_told)
+            g_phone_told = told = 1;
+    }
+    ph = g_phone;
+    pthread_mutex_unlock(&g_phone_lock);
+    if (rc > 0)
+        cp_carstatus_phone(&ph);
+    if (told)                                       /* that it comes, once: its values belong to the page */
+        LOGI(TAG, "the phone tells its battery or signal for the status page (iap2 0x%04x)", id);
+}
+
+static void phone_link_closed(enum iap2_link link)
+{
+    pthread_mutex_lock(&g_phone_lock);
+    if (g_phone_link < 0 || g_phone_link == (int)link) {
+        cpl_phone_clear(&g_phone);
+        g_phone_link = -1;
+        g_phone_told = 0;
+        cp_carstatus_phone(NULL);
+    }
+    pthread_mutex_unlock(&g_phone_lock);
+}
+
 /* Every iAP2 message of the phone comes here (iAP2 thread): the now playing data to cpl_meta, which takes 0x5001 and
- * ignores the rest, the route guidance to rg_update. Nothing of the route is logged: it has street names. */
+ * ignores the rest, the route guidance to rg_update, the phone's battery and signal to phone_update. Nothing of the
+ * route is logged: it has street names and the destination. */
 static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const uint8_t *body, size_t len)
 {
     cpl_meta_on_iap2_message(user, link, id, body, len);
     if (id == 0x5201 || id == 0x5202)
         rg_update(link, id, body, len);
+    else if (id == 0xAE01 || id == 0x4158)
+        phone_update(link, id, body, len);
 }
 
 /* ---------------- Wireless transport callbacks ---------------- */

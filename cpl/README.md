@@ -102,6 +102,14 @@ numbers, because what each number means has yet to be read in a car; `plugin.log
 (`car: door, driver` ...). The tyre pressure row says OK or Warning, as HmiMain itself tells a warning from none. A
 row is only there once the car has sent its value.
 
+Two more cards come from the phone, in any HmiMain build, each only with what the phone has told. "Route", while a
+navigation app on the phone guides: the destination's name, the arrival (the page's own time plus the time left, so
+it is in the car's clock), the time left and the distance left, as the phone writes it or, without that, in the
+car's unit. "iPhone": its battery in percent, with "charging" or "charged", and the signal's bars out of 5 with the
+carrier's name. They go when the guidance ends and when the phone leaves. None of it is logged: `cicplay.log` only
+says once per session that it comes. The fields are read as iOS names them (see `src/cic/phone_status.h`), not yet
+from a capture of our own: a value that is not of its kind is left out, never shown as something else.
+
 With an empty file `cardata.on` in `CPLSET/` on the stick (a switch: the installer copies it and removes it again when
 the stick no longer has it), `http://192.168.50.1/cardata` lists everything HmiMain's CarData service tells of the
 car: every one of its properties that the car's variant has (up to 94: doors, windows, sunroof, lights, fuel, tyres,
