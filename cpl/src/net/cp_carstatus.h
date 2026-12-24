@@ -12,8 +12,9 @@
 #include <time.h>
 
 #include "cic/cpl_paths.h"          /* enum cp_car_value */
+#include "cic/phone_status.h"       /* struct cpl_phone, struct cpl_route */
 
-#define CP_CARSTATUS_MAX 4096        /* the page always fits */
+#define CP_CARSTATUS_MAX 6144        /* the page always fits */
 
 /* HmiMain's CarData properties (cicplay_car_text, from the plugin): number id's name and its JSON text as HmiMain
  * made it; text NULL or "": HmiMain has given the property back. Any thread. */
@@ -25,6 +26,11 @@ size_t cp_carstatus_cds_row(int id, char *buf, size_t cap);
 void cp_carstatus_set(enum cp_car_value what, int v);
 /* In CIC units: signed 32 bits, 2^32 = 360 degrees. */
 void cp_carstatus_location(int lat, int lon);
+/* The phone's battery and signal, and its route's destination and what is left to it, as it tells them over iAP2
+ * (cicplay.c; any thread). NULL: the phone is gone, or its route has ended: nothing of it is shown. at: when the route
+ * was told, time(NULL): the time left is that much shorter by the time the page is asked for. */
+void cp_carstatus_phone(const struct cpl_phone *p);
+void cp_carstatus_route(const struct cpl_route *r, time_t at);
 /* The page, NUL-terminated. Returns its length. */
 size_t cp_carstatus_page(char *out, size_t cap, const struct tm *now);
 

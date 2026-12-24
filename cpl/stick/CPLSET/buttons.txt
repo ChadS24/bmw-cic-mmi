@@ -56,6 +56,13 @@
 #   call_accept  Answer call (Telephony Hook Switch)
 #   call_end     End call (Telephony Drop)
 #   mute         Mute call microphone
+#   hold         Put the active call on hold, or take the held one back (callcontrol.on only)
+#   dtmf_0 .. dtmf_9, dtmf_star, dtmf_hash
+#                Send a DTMF tone into the call (callcontrol.on only)
+#
+# With the switch CPLSET/callcontrol.on (an empty file), call, call_accept, call_end and mute
+# go to the phone as iAP2 messages instead of telephony keys; hold and the DTMF tones have no
+# key and only work with it. During a call only; otherwise the button is the BMW CIC's.
 #
 # Example: the scroll wheel as the iDrive knob
 #   mfl_wheel=knob

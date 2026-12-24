@@ -29,6 +29,21 @@ static const struct texts {
 };
 #define LANGS ((int)(sizeof(kTexts) / sizeof(kTexts[0])))
 
+/* The phone's rows, in kTexts' order. */
+static const struct phone_texts {
+    const char *battery, *charging, *charged, *signal, *route, *destination, *arrival, *time_left, *distance_left;
+} kPhoneTexts[] = {
+    {"Battery", "charging", "charged", "Signal", "Route", "Destination", "Arrival", "Time left", "Distance left"},
+    {"Akku", "lädt", "geladen", "Empfang", "Route", "Ziel", "Ankunft", "Restzeit", "Reststrecke"},
+    {"Batterie", "en charge", "chargée", "Réseau", "Itinéraire", "Destination", "Arrivée", "Temps restant", "Distance restante"},
+    {"Batteria", "in carica", "carica", "Segnale", "Percorso", "Destinazione", "Arrivo", "Tempo rimanente", "Distanza rimanente"},
+    {"Batería", "cargando", "cargada", "Cobertura", "Ruta", "Destino", "Llegada", "Tiempo restante", "Distancia restante"},
+    {"Batterij", "laadt op", "opgeladen", "Bereik", "Route", "Bestemming", "Aankomst", "Resterende tijd", "Resterende afstand"},
+    {"Bateria", "a carregar", "carregada", "Rede", "Rota", "Destino", "Chegada", "Tempo restante", "Distância restante"},
+    {"Bateria", "ładowanie", "naładowana", "Sygnał", "Trasa", "Cel", "Przyjazd", "Pozostały czas", "Pozostały dystans"},
+};
+typedef char phone_texts_for_all[sizeof(kPhoneTexts) / sizeof(kPhoneTexts[0]) == sizeof(kTexts) / sizeof(kTexts[0]) ? 1 : -1];
+
 static const char kStyle[] =
     ":root{--bg:#f2f2f7;--card:#fff;--text:#000;--sub:#6a6a70;--line:#e1e1e6;--bar:#e5e5ea;--fill:#248a3d;--link:#0066cc;--warn:#b25000}\n"
     "@media(prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#fff;--sub:#a0a0a7;--line:#38383a;--bar:#3a3a3c;--fill:#30d158;--link:#409cff;--warn:#ff9f0a}}\n"
@@ -53,14 +68,20 @@ static const char kStyle[] =
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_value[] = {-1, -1, -1, -1, -1, -1,
                         -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, /* CP_CAR_DOOR_DRIVER .. CP_CAR_ENGINE */
+                        -1,                                             /* CP_CAR_RESERVE */
                         0, 0, 0};
 typedef char g_value_has_all[sizeof(g_value) / sizeof(g_value[0]) == CP_CAR_VALUES ? 1 : -1];
 static int g_fuel_most;              /* since the start, litres */
 static int g_lat, g_lon, g_located;
+static struct cpl_phone g_phone;     /* the phone, while g_phone_has */
+static struct cpl_route g_route;     /* its route, while g_route_has; told at g_route_at */
+static int g_phone_has, g_route_has;
+static time_t g_route_at;
 
 /* The most each value can be: more is "not known". */
 static const int kMost[] = {3000, 3000000, 200, CP_CAR_OPEN, CP_CAR_OPEN, 1,
                             255, 255, 127, 255, 127, 255, 255, 255, 1, 255, 255, 255, /* CP_CAR_DOOR_DRIVER .. CP_CAR_ENGINE */
+                            1,                                                        /* CP_CAR_RESERVE */
                             7, 255, 255};
 typedef char most_has_all[sizeof(kMost) / sizeof(kMost[0]) == CP_CAR_VALUES ? 1 : -1];
 
@@ -85,6 +106,26 @@ void cp_carstatus_location(int lat, int lon)
     g_lat = lat;
     g_lon = lon;
     g_located = 1;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void cp_carstatus_phone(const struct cpl_phone *p)
+{
+    pthread_mutex_lock(&g_lock);
+    g_phone_has = p != NULL && cpl_phone_told(p);
+    if (g_phone_has)
+        g_phone = *p;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void cp_carstatus_route(const struct cpl_route *r, time_t at)
+{
+    pthread_mutex_lock(&g_lock);
+    g_route_has = r != NULL && cpl_route_told(r);
+    if (g_route_has) {
+        g_route = *r;
+        g_route_at = at;
+    }
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -266,6 +307,81 @@ size_t cp_carstatus_cds_row(int id, char *buf, size_t cap)
     return o.n;
 }
 
+/* The phone's route and the phone itself, each a card of its own and only what the phone has told. The time left is
+ * as told, less the time since: the arrival is the page's own time plus that, so it is in the car's clock whatever
+ * the phone's is. Texts of the phone's (a destination, a carrier) are escaped. */
+static void phone_cards(struct out *o, const struct phone_texts *t, const struct tm *now, int miles)
+{
+    static const char *const kUnit[] = {"km", "mi", "m", "yd", "ft"};
+    struct cpl_phone ph;
+    struct cpl_route r;
+    int has_phone, has_route;
+    time_t at;
+    char s[24];
+
+    pthread_mutex_lock(&g_lock);
+    ph = g_phone;
+    r = g_route;
+    has_phone = g_phone_has;
+    has_route = g_route_has;
+    at = g_route_at;
+    pthread_mutex_unlock(&g_lock);
+
+    if (has_route) {
+        add(o, "<section class=\"card\"><p class=\"sub\">%s</p>", t->route);
+        if (r.destination[0]) {
+            add(o, "<p class=\"row\"><span>%s</span><b>", t->destination);
+            add_escaped(o, r.destination);
+            add(o, "</b></p>");
+        }
+        if (r.left_s >= 0) {
+            long left = r.left_s, minutes;
+            if (now) {
+                struct tm a = *now;
+                time_t page = mktime(&a);
+                if (page != (time_t)-1) {
+                    long age = (long)(page - at);
+                    if (age > 0)
+                        left = age < left ? left - age : 0;
+                    page += left;
+                    if (localtime_r(&page, &a) && strftime(s, sizeof(s), "%H:%M", &a))
+                        add(o, "<p class=\"row\"><span>%s</span><b>%s</b></p>", t->arrival, s);
+                }
+            }
+            minutes = (left + 59) / 60;
+            if (minutes < 60)
+                add(o, "<p class=\"row\"><span>%s</span><b>%ld min</b></p>", t->time_left, minutes);
+            else
+                add(o, "<p class=\"row\"><span>%s</span><b>%ld h %02ld min</b></p>", t->time_left, minutes / 60, minutes % 60);
+        }
+        if (r.left[0] && r.unit >= 0) {                 /* as the phone writes it, in the unit it chose */
+            add(o, "<p class=\"row\"><span>%s</span><b>", t->distance_left);
+            add_escaped(o, r.left);
+            add(o, " %s</b></p>", kUnit[r.unit]);
+        } else if (r.left_m >= 0) {                     /* from the metres, in the car's unit */
+            long tenths = miles ? (r.left_m * 10 + 804) / 1609 : (r.left_m + 50) / 100;
+            add(o, "<p class=\"row\"><span>%s</span><b>%ld.%ld %s</b></p>", t->distance_left, tenths / 10, tenths % 10,
+                miles ? "mi" : "km");
+        }
+        add(o, "</section>\n");
+    }
+    if (has_phone) {
+        add(o, "<section class=\"card\"><p class=\"sub\">iPhone</p>");
+        if (ph.battery >= 0)
+            add(o, "<p class=\"row\"><span>%s</span><b>%d %%%s%s</b></p>", t->battery, ph.battery,
+                ph.charging == 1 || ph.charging == 2 ? " \xc2\xb7 " : "",
+                ph.charging == 1 ? t->charging : ph.charging == 2 ? t->charged : "");
+        if (ph.signal >= 0 || ph.carrier[0]) {
+            add(o, "<p class=\"row\"><span>%s</span><b>", t->signal);
+            add_escaped(o, ph.carrier);
+            if (ph.signal >= 0)
+                add(o, "%s%d/5", ph.carrier[0] ? " \xc2\xb7 " : "", ph.signal);
+            add(o, "</b></p>");
+        }
+        add(o, "</section>\n");
+    }
+}
+
 size_t cp_carstatus_page(char *buf, size_t cap, const struct tm *now)
 {
     struct out o;
@@ -328,6 +444,7 @@ size_t cp_carstatus_page(char *buf, size_t cap, const struct tm *now)
     } else {
         add(&o, "<p class=\"row\"><span>%s</span><b>\xe2\x80\x93</b></p></section>", t->location);
     }
+    phone_cards(&o, &kPhoneTexts[v[CP_CAR_LANG] < LANGS ? v[CP_CAR_LANG] : 0], now, miles);
     /* HmiMain's CarData signals, where the plugin reads them (cpl_hmi.cpp, car_more): the car's own numbers, and in English
      * only, until they have been read in a car. Nothing of it is shown where nothing has come. */
     {
@@ -346,6 +463,7 @@ size_t cp_carstatus_page(char *buf, size_t cap, const struct tm *now)
             {CP_CAR_BATTERY, "Battery"},
             {CP_CAR_PARKING_BRAKE, "Parking brake"},
             {CP_CAR_ENGINE, "Engine status"},
+            {CP_CAR_RESERVE, "Fuel reserve"},
         };
         size_t i;
         int any = 0;

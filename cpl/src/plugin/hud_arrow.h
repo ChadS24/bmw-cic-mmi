@@ -30,11 +30,18 @@ static HudAreas g_hud_at = {1, 13, 14, 4, 5, 2, 59, 42, 0, 38, 0};
 enum { HUDR_BYTES = 3684, HUDR_VPTR = 0x09ad6238, HUDR_VPTR24 = 0x09ad63ec, HUDR_VPTR76 = 0x09ad6418,
        HUDR_KIND = 2948, HUDR_FRAME = 2988, HUDR_DIST = 2996, HUDR_UNIT = 3000, HUDR_ICON1 = 3004, HUDR_ICON2 = 3008,
        HUDR_FRAME2 = 3032, HUDR_DIST2 = 3036, HUDR_UNIT2 = 3040, HUDR_ICON2_1 = 3044, HUDR_ICON2_2 = 3048,
-       HUDR_TIMING = 3680 /* 2: coded to stay in frame 1 */ };
+       HUDR_TIMING = 3680,        /* fGUIDING_TIMING_KM as BMW keeps it: 0 a distance, 1 dynamic, 2 permanent, 3 not active */
+       HUDR_TIMING_KM = 3076, HUDR_TIMING_MLS = 3078 /* 16 bits each: that distance in metres, for km and for miles */ };
 /* The road after the turn: BMW's "ComingStreet" text area, in frame 1 only (setTurnToStreet, 0x089cb836, sends its text
  * to +2992; TopFrame2 has none). BMW sends it if +2820 is 0 or +2952 is not, else an empty text and "suppressed coming
  * street due to coding fCOMINGSTREET_KOMBI_HUD inactive". */
 enum { HUDR_STREET = 2992, HUDR_STREET_IF_0 = 2820, HUDR_STREET_IF_SET = 2952 };
+/* More of what BMW's navigation creates in the cluster (createHUDInstancesForNavi, 0x089c8c98: "Bargraph",
+ * "1.LaneGuidance", "2.LaneGuidance", "1.DecreasingArrow", "2.DecreasingArrow"), where it keeps their numbers
+ * (0x089cda3a logs them as mBargraphInstanceID ...): 0 where the cluster made none. Only read and logged: nothing is
+ * drawn into them. BMW draws its lanes there as vector graphics (CPLrHUDRenderer, 0x089c5320 actDrawLG: a background
+ * and paths of points with a stroke and a fill, "drawing LR with %d points to instance %d"), which is not read yet. */
+enum { HUDR_BARGRAPH = 3012, HUDR_LANE1 = 3016, HUDR_LANE2 = 3020, HUDR_SHRINK1 = 3024, HUDR_SHRINK2 = 3028 };
 static unsigned hud_word(const unsigned char* p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 static int hud_is_renderer(const unsigned char* o) {
     return hud_word(o) == HUDR_VPTR && hud_word(o + 24) == HUDR_VPTR24 && hud_word(o + 76) == HUDR_VPTR76;
@@ -70,6 +77,27 @@ static int hud_square_from(const unsigned char* size, HudAreas* to) {
     to->cx = (short)(w / 2); to->cy = (short)(h / 2);
     to->half = (unsigned char)((w < h ? w : h) / 4);
     return 1;
+}
+/* Which of the two frames while a guidance runs. BMW's navigation, in a cluster with both (kind 2) that is not coded to
+ * stay in the first, shows the second while the maneuver is far, the small one with the arrow and the distance, and
+ * the first from 450 m before the maneuver, the full one with the next road, the lanes and the bar. Read in
+ * CicHighEceUsaSecond:
+ *  - showVorhinweis (0x089cac58), dynamic coding: "Switch to layout 2!" above 450, "Switch to layout 1!" from there.
+ *  - The cluster's own request for a frame (0x089cf744): the second only above 450 ("No topframe switching in TF1
+ *    situations !"), and never with the permanent coding. So the line holds for every coding but that one.
+ *  - The 450 is metres: the coding fGUIDING_TIMING_KM (0x089d19ec) is permanent (+3680 = 2), not active (3), dynamic
+ *    (1) or a number n (0), kept as n * 500 + 1 at +3076 and fGUIDING_TIMING_MLS * 805 + 1 at +3078, half kilometres
+ *    and half miles in metres, and those are compared with the same distance (+3544) as the 450.
+ * Seen in a 6WA cluster: the small frame 44 and 12 miles before a maneuver, the full one at 150 and 100 ft.
+ * What BMW draws in the small frame is another picture than near the maneuver (hud_spot): the maneuver small, beside
+ * the distance, and a large arrow towards it.
+ * Here the same with the phone's metres; back to the small one only above HUD_FAR_M, so that a distance that goes up
+ * and down around the line does not switch each time. Not told how far: the full one. */
+enum { HUD_NEAR_M = 450, HUD_FAR_M = 500 };
+static int hud_near(int* near, int metres) {
+    if (metres < 0 || metres <= HUD_NEAR_M) *near = 1;
+    else if (metres > HUD_FAR_M) *near = 0;
+    return *near;
 }
 /* Which frame BMW starts a guidance in: 2 or 1. */
 static int hud_frame_of(const unsigned char* o) { return o[HUDR_KIND] == 2 && o[HUDR_TIMING] != 2 ? 2 : 1; }
@@ -367,27 +395,177 @@ static HudFit hud_fit_of(const HudPicture* d) {
     if (f.size < 2 * g_hud_at.half) f.size = 2 * g_hud_at.half;
     return f;
 }
-static int hud_fit(int v, int mid2, int size, int to) {
-    int r = (2 * v - mid2) * g_hud_at.half;
+static int hud_fit(int v, int mid2, int size, int to, int half) {
+    int r = (2 * v - mid2) * half;
     return to + (r >= 0 ? r + size / 2 : r - size / 2) / size;
 }
-static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d) {
+/* Where a picture goes: the square around the middle, or, small, the place of BMW's advance notice.
+ * Far from a maneuver BMW's navigation shows two things in the small frame (photos of a 6WA cluster, 44 and 12 miles
+ * before a maneuver): the maneuver itself as a small picture to the right of the distance, above the square (its
+ * "Vorhinweis": symbols 0x22 .. 0x2c, drawn into the same area as the arrow and moved right by 2 to 7 units,
+ * drawRGS 0x089d2be4, "PreAdvice ID %d moved right by %d units"), and in the square a large hollow arrow that points
+ * to where the maneuver is. That arrow is not drawn here: the phone tells how far the maneuver is and what it is, not
+ * where (0x5201 and 0x5202 have no position and no bearing), and an arrow that always pointed ahead would say
+ * something that is not known. So far from the maneuver the square stays empty and the maneuver is the small picture.
+ * Its place and size are measured in the photos, not read: with the arrow's square taken as 31 .. 94 of 126, the
+ * small picture is about 27 wide around 91, 15: 0.9 of the square's half to the right of the middle, 1.5 above it,
+ * 0.43 of its size. BMW shows its own only as its coding says (showVorhinweis); here it is there all the time the
+ * small frame is. */
+enum { HUD_SMALL_X = 90, HUD_SMALL_Y = -150, HUD_SMALL_SIZE = 43 };       /* hundredths of the square's half */
+struct HudSpot { int cx, cy, half; };
+static HudSpot hud_spot(int small) {
+    HudSpot s = {g_hud_at.cx, g_hud_at.cy, g_hud_at.half};
+    if (small) {
+        s.cx += g_hud_at.half * HUD_SMALL_X / 100; s.cy += g_hud_at.half * HUD_SMALL_Y / 100;
+        s.half = g_hud_at.half * HUD_SMALL_SIZE / 100;
+        if (s.cy < s.half) s.cy = s.half;                  /* an area lower than BMW's: not above its edge */
+    }
+    return s;
+}
+static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, int small) {
     unsigned next = shown == HUD_BUF_A ? HUD_BUF_B : HUD_BUF_A;
     HudFit f = hud_fit_of(d);
+    HudSpot at = hud_spot(small);
     hud_clear(q, next);
     hud_u8(hud_cmd(q, 0x21b, next), g_hud_at.colour);
     for (int i = 0; i < d->n; ++i) {
         HudCmd* c = hud_cmd(q, 0x21d, next);
         hud_u16(c, i + 1); hud_u8(c, 3); hud_u8(c, d->p[i].n);
         for (int k = 0; k < d->p[i].n; ++k) {
-            hud_u16(c, hud_fit(d->p[i].xy[2 * k], f.x, f.size, g_hud_at.cx));
-            hud_u16(c, hud_fit(d->p[i].xy[2 * k + 1], f.y, f.size, g_hud_at.cy));
+            hud_u16(c, hud_fit(d->p[i].xy[2 * k], f.x, f.size, at.cx, at.half));
+            hud_u16(c, hud_fit(d->p[i].xy[2 * k + 1], f.y, f.size, at.cy, at.half));
         }
     }
     hud_switch(q, shown, next);
     hud_clear(q, shown);
     return next;
 }
+/* ---- lanes ---- */
+/* The lanes before a maneuver, into BMW's lane areas ("1.LaneGuidance", "2.LaneGuidance": HUDR_LANE1, HUDR_LANE2). BMW's
+ * navigation fills them through the same drawer as its arrows (CPLrHUDRenderer, 0x089c5320: the colour, then drawPolygon
+ * 0x089db440 for each outline, into the area that is not on show), so with the commands above: 220, 21B, 21D, 204.
+ * BMW's own lane pictures come from its map as vector graphics and are not copied: each lane here is an arrow of our own,
+ * from the lane's foot up and then the way the lane goes, thick for a preferred lane, thinner for a good one, thin for
+ * the others; a lane with no direction told is a short stem. The other directions of a lane are thin arms.
+ * Where: not read from BMW's code, which moves its graphic by 40 or 150 and -43 (0x089c589c ..) and tells its lane drawer
+ * the same display of 226 x 160 as its arrows' (0x089c62e0). A photo of BMW's own guidance in a 6WA cluster (24 Dec 2026)
+ * shows its lanes as a flat strip right under the arrow, as wide as the picture and under a fifth of its height. The
+ * box here is that strip in a display of 226 x 160: HUD_LANE_BOX. It is right only if the area's points count from the
+ * display's corner, as that shared size suggests; if they count from the area's own corner the lanes are out of
+ * sight. CPLSET/lanes.txt sets another box ("x y width height"), and the test (arrowtest.on) draws a ruler beside its
+ * three lanes that tells which it is at one look: a square every 10 from 0,0 to 160,160, the larger ones every 50. */
+#define HUD_LANE_BOX {5, 130, 216, 30}
+struct HudLane { signed char status; unsigned char more; short angle, other[2]; };
+struct HudLaneBox { short x, y, w, h; };
+enum { HUD_LANES_MAX = 6, HUD_LANE_POLYS = 30, HUD_LANE_NONE = 1000, HUD_LANE_CELL = 30 };
+struct HudLanePicture { int n; HudPoly p[HUD_LANE_POLYS]; };
+static HudPoly* hud_lane_add(HudLanePicture* d) {
+    if (d->n >= HUD_LANE_POLYS) return 0;
+    HudPoly* p = &d->p[d->n++]; p->n = 0; return p;
+}
+static void hud_lane_bar(HudLanePicture* d, int cx, int cy, int deg, int from, int to, int half) {
+    HudPoly* p = hud_lane_add(d);
+    if (!p) return;
+    hud_pt(p, cx, cy, deg, from, -half); hud_pt(p, cx, cy, deg, to, -half);
+    hud_pt(p, cx, cy, deg, to, half); hud_pt(p, cx, cy, deg, from, half);
+}
+static void hud_lane_head(HudLanePicture* d, int cx, int cy, int deg, int from, int to, int half) {
+    HudPoly* p = hud_lane_add(d);
+    if (!p) return;
+    hud_pt(p, cx, cy, deg, from, -half); hud_pt(p, cx, cy, deg, to, 0); hud_pt(p, cx, cy, deg, from, half);
+}
+/* A direction as it is drawn: a step of 15 degrees, and not back down the stem. */
+static int hud_lane_deg(int a) {
+    if (a > 150) a = 150;
+    if (a < -150) a = -150;
+    return a >= 0 ? (a + 7) / 15 * 15 : -((-a + 7) / 15 * 15);
+}
+/* The first of the lanes that are drawn, where there are more than fit: the preferred ones in the window if they fit. */
+static int hud_lanes_from(const HudLane* l, int n) {
+    if (n <= HUD_LANES_MAX) return 0;
+    int first = -1, last = -1;
+    for (int i = 0; i < n; ++i) if (l[i].status == 2) { if (first < 0) first = i; last = i; }
+    if (first < 0) return (n - HUD_LANES_MAX) / 2;
+    int from = (first + last + 1 - HUD_LANES_MAX) / 2;
+    if (from > first) from = first;
+    if (from < 0) from = 0;
+    if (from > n - HUD_LANES_MAX) from = n - HUD_LANES_MAX;
+    return from;
+}
+/* The picture of n lanes, from the left, in the box. ruler: the test's squares too, whatever the box: one every 10
+ * along the line from 0,0 to 160,160, 3 wide, every fifth 5 wide. Returns how many lanes are in it. */
+enum { HUD_RULER_STEP = 10, HUD_RULER_N = 17 };
+static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudLaneBox* b, int ruler) {
+    d->n = 0;
+    for (int k = 0; ruler && k < HUD_RULER_N; ++k) {
+        HudPoly* p = hud_lane_add(d);
+        if (!p) break;
+        short at = (short)(k * HUD_RULER_STEP), to = (short)(at + (k % 5 ? 3 : 5));
+        p->xy[0] = at; p->xy[1] = at; p->xy[2] = to; p->xy[3] = at; p->xy[4] = to; p->xy[5] = to; p->xy[6] = at; p->xy[7] = to;
+        p->n = 4;
+    }
+    if (n <= 0 || b->w < 12 || b->h < 16) return 0;
+    int from = hud_lanes_from(l, n), m = n < HUD_LANES_MAX ? n : HUD_LANES_MAX;
+    int cell = b->w / m < HUD_LANE_CELL ? b->w / m : HUD_LANE_CELL;
+    int x0 = b->x + (b->w - cell * m) / 2, foot = b->y + b->h - 2, high = b->h - 4;
+    int stem = high * 45 / 100, arm = high * 30 / 100;
+    for (int i = 0; i < m; ++i) {
+        const HudLane& s = l[from + i];
+        int cx = x0 + cell * i + cell / 2, t = s.status == 2 ? 3 : s.status == 1 ? 2 : 1;
+        hud_lane_bar(d, cx, foot, 0, 0, stem, t);
+        if (s.angle == HUD_LANE_NONE) continue;
+        for (int k = -1; k < (s.more < 2 ? s.more : 2); ++k) {
+            int deg = hud_lane_deg(k < 0 ? s.angle : s.other[k]), w = k < 0 ? t : 1, head = w + 4;
+            int reach = deg > 45 || deg < -45 ? cell / 2 - head - 1 : arm;      /* sideways: inside its own cell */
+            if (reach > arm) reach = arm;
+            if (reach < 2) reach = 2;
+            hud_lane_bar(d, cx, foot - stem, deg, -w, reach, w);
+            hud_lane_head(d, cx, foot - stem, deg, reach, reach + head, w + 3);
+        }
+    }
+    return m;
+}
+/* A number for what decides the picture: another one for another picture, never 0. */
+static unsigned hud_lanes_sig(const HudLane* l, int n, const HudLaneBox* b, int ruler) {
+    unsigned h = 2166136261u;
+#define HUD_SIG(v) h = ((h ^ (unsigned)(v)) * 16777619u) & 0xffffffffu
+    HUD_SIG(n); HUD_SIG(ruler); HUD_SIG(b->x); HUD_SIG(b->y); HUD_SIG(b->w); HUD_SIG(b->h);
+    for (int i = 0; i < n; ++i) {
+        HUD_SIG(l[i].status + 2); HUD_SIG(l[i].angle + 2000); HUD_SIG(l[i].more);
+        for (int k = 0; k < l[i].more && k < 2; ++k) HUD_SIG(l[i].other[k] + 2000);
+    }
+#undef HUD_SIG
+    return h ? h : 1;
+}
+/* Into the lane area that is not on show, then that one on show instead (b 0: there is only one, drawn in place).
+ * Returns the area on show. A point left or above the area is put on its edge. */
+static unsigned hud_lanes_send(HudQueue* q, unsigned shown, unsigned a, unsigned b, int colour, const HudLanePicture* d) {
+    unsigned next = b && shown == a ? b : a;
+    hud_clear(q, next);
+    hud_u8(hud_cmd(q, 0x21b, next), colour);
+    for (int i = 0; i < d->n; ++i) {
+        HudCmd* c = hud_cmd(q, 0x21d, next);
+        hud_u16(c, i + 1); hud_u8(c, 3); hud_u8(c, d->p[i].n);
+        for (int k = 0; k < 2 * d->p[i].n; ++k) hud_u16(c, d->p[i].xy[k] > 0 ? d->p[i].xy[k] : 0);
+    }
+    hud_show(q, next, 1);
+    if (shown && shown != next) { hud_show(q, shown, 0); hud_clear(q, shown); }
+    return next;
+}
+static void hud_lanes_off(HudQueue* q, unsigned shown) { if (shown) { hud_clear(q, shown); hud_show(q, shown, 0); } }
+/* "x y width height" out of a text. 1: a box that can hold lanes. */
+static int hud_lane_box_from(const char* s, HudLaneBox* to) {
+    int v[4];
+    for (int i = 0; i < 4; ++i) {
+        while (*s == ' ' || *s == '\t' || *s == ',' || *s == '\r' || *s == '\n') ++s;
+        if (*s < '0' || *s > '9') return 0;
+        for (v[i] = 0; *s >= '0' && *s <= '9'; ++s) { v[i] = v[i] * 10 + (*s - '0'); if (v[i] > 1000) return 0; }
+    }
+    if (v[2] < 12 || v[3] < 16) return 0;
+    to->x = (short)v[0]; to->y = (short)v[1]; to->w = (short)v[2]; to->h = (short)v[3];
+    return 1;
+}
+
 /* The phone's distance text for the 4 places there are: "1,2" and "1.2" as 1.2. A separator before exactly three digits
  * groups thousands ("1,000" is 1000), and so does any separator in a unit that has no decimals (whole: m, yd, ft). */
 static void hud_distance(char* to, const char* from, int whole) {

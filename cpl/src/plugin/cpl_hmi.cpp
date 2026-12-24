@@ -3480,7 +3480,8 @@ static int btn_action_hid(int act) {
     case CPL_ACT_CALL_ACCEPT: return AP_BUTTON_CALL_ACCEPT;
     case CPL_ACT_CALL_END: return AP_BUTTON_CALL_END;
     case CPL_ACT_MUTE: return AP_BUTTON_MUTE;
-    default: return -1;
+    case CPL_ACT_HOLD: return CICPLAY_BTN_HOLD;       /* no keys of the phone's: libcicplay sends them as iAP2 messages */
+    default: return act >= CPL_ACT_DTMF_0 && act <= CPL_ACT_DTMF_HASH ? CICPLAY_BTN_DTMF + (act - CPL_ACT_DTMF_0) : -1;
     }
 }
 static int btn_action_ui(int act) {
@@ -4081,12 +4082,19 @@ static int hud_bmw() {
 }
 /* Once per Connect with CPLSET/arrowtest.on, when the channel is ready and nobody guides: a left arrow with "2" in frame 2 for
  * 12 s, then a right arrow with "1" in frame 1. Which of them is seen tells which frame this cluster shows. */
-enum { HUD_TEST_MS = 12000 };
+enum { HUD_TEST_MS = 12000, HUD_METRES_WAIT_MS = 1500 };
 static HudAreas g_hud_own, g_hud_frames[2];        /* the frame for the guidance; both as read */
+/* The lanes (hud_arrow.h), with CPLSET/lanes.on: BMW's two lane areas as its navigation has their numbers, used only
+ * while the guidance is in frame 1, whose they are (BMW takes its lanes away in frame 2: actRemoveLG, 0x089c6628); the
+ * one on show, and the number of the picture in it. */
+static int g_hud_lanes = 0;
+static int g_hud_two = 0;                          /* the frame goes by how far the maneuver is (hud_near) */
+static unsigned g_hud_lane_id[2] = {0, 0}, g_hud_lane_on = 0, g_hud_lane_sig = 0;
+static HudLaneBox g_hud_lane_box = HUD_LANE_BOX;
 static int g_hud_test = 0;                         /* 0 none, 1 to do, 2 on */
 static long g_hud_test_at = 0;
 static long g_hud_first_at = 0;                    /* the first command of this Connect; -1 looked at */
-static void hud_forget() { g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
+static void hud_forget() { g_hud_lane_on = 0; g_hud_lane_sig = 0; g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
 static int hud_needs_tick() {
     struct cpl_guidance g;
     return g_hud_ok && (g_hud_shown || g_hud_q.n || g_hud_test || g_hud_dirty || (cicplay_guidance(&g) && g.active));
@@ -4163,11 +4171,26 @@ static void* hud_look_thread(void*) {
         if (hud_areas_from(o, i + 1, &g_hud_frames[i]) && i + 1 == frame) own = 1;
     }
     if (found && !own && frame == 2 && g_hud_frames[0].area) { frame = 1; own = 1; }
-    /* The road after the turn has its area in frame 1 only: with it, frame 1 is ours all along, as BMW's own is when coded
-     * to stay there (fGUIDING_TIMING_KM permanent). */
-    if (found && frame == 2 && g_hud_frames[0].area && g_hud_frames[0].street) { frame = 1; own = 1; }
+    /* Both frames, and not coded to stay in the first: the small one while the maneuver is far, the full one near it, as
+     * BMW's own (hud_near). */
+    g_hud_two = found && own && o[HUDR_KIND] == 2 && o[HUDR_TIMING] != 2 && g_hud_frames[0].area && g_hud_frames[1].area;
     if (own) g_hud_at = g_hud_frames[frame - 1];
     else { g_hud_ok = 0; clog("cluster arrows: off, the cluster's areas were not found in BMW's navigation"); }
+    g_hud_lane_id[0] = g_hud_lane_id[1] = 0;
+    if (g_hud_lanes && found && own) {                     /* BMW's lane areas: its numbers for them, if they are areas of their own */
+        unsigned v[2] = {hud_word(o + HUDR_LANE1), hud_word(o + HUDR_LANE2)};
+        const HudAreas& f = g_hud_frames[0];
+        for (int i = 0; i < 2; ++i)
+            if (!v[i] || v[i] > 255 || v[i] == f.area || v[i] == f.a || v[i] == f.b || v[i] == f.dist || v[i] == f.unit || v[i] == f.street) v[i] = 0;
+        if (v[0] == v[1]) v[1] = 0;
+        if (!v[0]) { v[0] = v[1]; v[1] = 0; }
+        int in_1 = frame == 1 || g_hud_two;                /* the guidance is in frame 1 at some time */
+        if (in_1 && v[0]) { g_hud_lane_id[0] = v[0]; g_hud_lane_id[1] = v[1]; }
+        char t[120]; unsigned n = put_str(t, 0, !v[0] ? "cluster lanes: off, this cluster made no lane areas"
+                                                  : !in_1 ? "cluster lanes: off, the guidance is in frame 2, which has no lanes: areas " : "cluster lanes: areas ");
+        if (v[0]) { n = put_int(t, n, (int)v[0]); n = put_str(t, n, "/"); n = put_int(t, n, (int)v[1]); }
+        t[n] = 0; clog(t);
+    }
     unsigned char mid[8] = {0}, size[8] = {0};
     int middle = fd >= 0 && hud_peek(fd, HUDD_MIDDLE, mid, 8) == 8 && hud_middle_from(mid, &g_hud_at);
     if (fd >= 0 && hud_peek(fd, HUDD_SIZE, size, 8) == 8 && middle && own && o[HUDR_KIND] == 2) hud_square_from(size, &g_hud_at);
@@ -4195,6 +4218,19 @@ static void* hud_look_thread(void*) {
             n = put_str(t, n, " connected="); n = put_int(t, n, (int)hud_word(o + 2848)); n = put_str(t, n, " areas=");
             for (int k = HUDR_FRAME; k <= 3092 && n < 220; k += 4) { n = put_int(t, n, (int)hud_word(o + k)); t[n++] = ' '; }
             t[n] = 0; clog(t);
+            /* How the car is coded to time its guidance (hud_near), and whether the frame goes by the distance here. */
+            n = put_str(t, 0, "cluster arrows: BMW's guiding timing coded="); n = put_int(t, n, o[HUDR_TIMING]);
+            n = put_str(t, n, " (0 a distance, 1 dynamic, 2 permanent, 3 not active) metres km="); n = put_int(t, n, o[HUDR_TIMING_KM] | o[HUDR_TIMING_KM + 1] << 8);
+            n = put_str(t, n, " miles="); n = put_int(t, n, o[HUDR_TIMING_MLS] | o[HUDR_TIMING_MLS + 1] << 8);
+            n = put_str(t, n, "; small frame far, full frame near="); n = put_int(t, n, g_hud_two);
+            t[n] = 0; clog(t);
+            /* Whether this cluster has BMW's lane areas at all (hud_arrow.h): what lanes in the cluster would need. */
+            n = put_str(t, 0, "cluster arrows: BMW's lane areas 1="); n = put_int(t, n, (int)hud_word(o + HUDR_LANE1));
+            n = put_str(t, n, " 2="); n = put_int(t, n, (int)hud_word(o + HUDR_LANE2));
+            n = put_str(t, n, " bargraph="); n = put_int(t, n, (int)hud_word(o + HUDR_BARGRAPH));
+            n = put_str(t, n, " shrinking arrows="); n = put_int(t, n, (int)hud_word(o + HUDR_SHRINK1));
+            n = put_str(t, n, "/"); n = put_int(t, n, (int)hud_word(o + HUDR_SHRINK2));
+            n = put_str(t, n, " (0: this cluster made none)"); t[n] = 0; clog(t);
         }
         n = put_str(t, 0, own ? "cluster arrows: areas from this cluster:" : "cluster arrows: areas not read:");
         n = put_str(t, n, " frame="); n = put_int(t, n, HUD_AREA); n = put_str(t, n, " arrow="); n = put_int(t, n, HUD_BUF_A);
@@ -4220,6 +4256,37 @@ static void* hud_after_thread(void*) {
     return 0;
 }
 /* HMI thread, every tick. */
+/* The lanes before the maneuver, or the test's three with its ruler: drawn when they are others than those on show.
+ * Called with nothing else waiting to be sent: a picture can take most of the queue. */
+static void hud_lanes_tick(const struct cpl_guidance* g, int test) {
+    static HudLanePicture d;
+    HudLane l[8]; int n = 0;
+    if (test) {
+        static const HudLane kTest[3] = {{0, 0, -90, {0, 0}}, {2, 1, 0, {45, 0}}, {1, 0, 90, {0, 0}}};
+        for (; n < 3; ++n) l[n] = kTest[n];
+    } else {
+        for (; n < g->lanes && n < 8; ++n) {
+            l[n].status = g->lane[n].status; l[n].angle = g->lane[n].angle;
+            l[n].more = g->lane[n].more < 2 ? g->lane[n].more : 2;
+            l[n].other[0] = g->lane[n].other[0]; l[n].other[1] = g->lane[n].other[1];
+        }
+    }
+    unsigned sig = n ? hud_lanes_sig(l, n, &g_hud_lane_box, test) : 0;
+    if (sig == g_hud_lane_sig) return;
+    g_hud_lane_sig = sig;
+    if (!sig) { hud_lanes_off(&g_hud_q, g_hud_lane_on); g_hud_lane_on = 0; if (g_logs) clog("cluster lanes: none now"); return; }
+    int m = hud_lanes_draw(&d, l, n, &g_hud_lane_box, test);
+    g_hud_lane_on = hud_lanes_send(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1], g_hud_at.colour, &d);
+    static int told = 0;
+    if (g_logs && told < 60) {
+        ++told;
+        int best = 0;
+        for (int i = 0; i < n; ++i) if (l[i].status == 2) best |= 1 << i;
+        char t[120]; unsigned k = put_str(t, 0, test ? "cluster lanes: test, lanes " : "cluster lanes: lanes "); k = put_int(t, k, n);
+        k = put_str(t, k, " drawn "); k = put_int(t, k, m); k = put_str(t, k, " preferred (bits from the left) "); k = put_int(t, k, best);
+        k = put_str(t, k, " into area "); k = put_int(t, k, (int)g_hud_lane_on); k = put_str(t, k, " shapes "); k = put_int(t, k, d.n); t[k] = 0; clog(t);
+    }
+}
 static void hud_tick(long now) {
     if (!g_hud_ok || g_hud_look != 2) return;
     struct cpl_guidance g;
@@ -4227,7 +4294,20 @@ static void hud_tick(long now) {
     int kind = want ? hud_kind(g.type, g.has_angle, g.angle, g.left_hand, &deg) : HUD_NOTHING;
     if (kind == HUD_NOTHING) want = 0;
     const HudAreas* use = &g_hud_own;
+    static int near = 1; static long first_at = 0;
+    int hold = 0;
+    if (!want) { near = 1; first_at = 0; }                 /* each guidance from the start */
+    if (want && g_hud_two) {                               /* far: the small frame; near: the full one */
+        /* A guidance that begins before the phone has told how far: a moment for that, with nothing on show, so that one
+         * far from its maneuver does not begin in the full frame and change at once. */
+        if (!first_at) first_at = now ? now : 1;
+        hold = g.metres < 0 && !g_hud_shown && !g_hud_dirty && now - first_at < HUD_METRES_WAIT_MS;
+        int was = near;
+        use = &g_hud_frames[hud_near(&near, g.metres) ? 0 : 1];
+        if (g_logs && was != near) clog_val(near ? "cluster arrows: near the maneuver, the full frame; metres" : "cluster arrows: far from the maneuver, the small frame; metres", g.metres);
+    }
     if (want) g_hud_test = 0;                              /* the phone's guidance goes first */
+    if (hold) want = 0;
     if (g_hud_test == 1 && g_cp_busy && g_cp_busy() && !hud_bmw() && hud_proxy(0)) { g_hud_test = 2; g_hud_test_at = now; clog("cluster arrows: test starts"); }
     if (g_hud_test == 1 && now - g_hud_test_at > 60000) { g_hud_test = 0; clog("cluster arrows: no test, the channel was not free for a minute"); }
     if (g_hud_test == 2) {
@@ -4265,8 +4345,12 @@ static void hud_tick(long now) {
             hud_log(0);
             if (!g_hud_shown) { hud_begin(&g_hud_q); g_hud_shown = 1; g_hud_dirty = 1; g_hud_buf = HUD_BUF_B; g_hud_road_n = -1; }
             if (kind != g_hud_kind || deg != g_hud_deg) {
+                /* In the small frame of a cluster that has both: the maneuver small, beside the distance (hud_spot). A
+                 * change of frame takes the picture away first, so it is drawn anew in the other size. */
+                int small = g_hud_two && g_hud_at.area == g_hud_frames[1].area;
                 HudPicture d; hud_draw(&d, kind, deg);
-                g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d); g_hud_kind = kind; g_hud_deg = deg;
+                g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d, small); g_hud_kind = kind; g_hud_deg = deg;
+                if (g_logs && small) clog("cluster arrows: the maneuver as the small picture beside the distance");
                 if (g_logs) { clog_val("cluster arrows: maneuver kind of the phone", g.type); clog_val("  its angle (999: none)", g.has_angle ? g.angle : 999); clog_val("  picture", kind); clog_val("  drawn at degrees", deg); }
             }
             char s[8]; hud_distance(s, g.distance, g.unit >= 2);
@@ -4291,7 +4375,9 @@ static void hud_tick(long now) {
                     if (g_logs && roads < 100) { ++roads; clog_val("cluster arrows: road after the turn, characters", n); }
                 }
             }
+            if (g_hud_lane_id[0] && !g_hud_q.n && g_hud_at.area == g_hud_frames[0].area) hud_lanes_tick(&g, g_hud_test == 2);
         } else {
+            hud_lanes_off(&g_hud_q, g_hud_lane_on); g_hud_lane_on = 0; g_hud_lane_sig = 0;
             hud_end(&g_hud_q); g_hud_ending = 1;
             g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1;
             hud_log(1);
@@ -4367,6 +4453,16 @@ static void hud_install(void* self) {
     clog_val("cluster arrows ready", ok);
     g_hud_test = ok && file_exists(CPL_ARROWTEST_ON);
     g_hud_test_at = mono_ms();
+    g_hud_lanes = ok && file_exists(CPL_LANES_ON);
+    if (g_hud_lanes) {                                     /* where in BMW's lane area: lanes.txt, else as read (hud_arrow.h) */
+        char b[48]; int fd = open(CPL_LANES_TXT, 0 /* O_RDONLY */, 0), got = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
+        if (fd >= 0) close(fd);
+        HudLaneBox box = HUD_LANE_BOX;
+        if (got > 0) { b[got] = 0; if (!hud_lane_box_from(b, &box)) clog("cluster lanes: " CPL_LANES_TXT " ignored: want \"x y width height\""); }
+        g_hud_lane_box = box;
+        char t[100]; unsigned n = put_str(t, 0, "cluster lanes: on, box "); n = put_int(t, n, box.x); t[n++] = ' '; n = put_int(t, n, box.y);
+        t[n++] = ' '; n = put_int(t, n, box.w); t[n++] = ' '; n = put_int(t, n, box.h); t[n] = 0; clog(t);
+    }
     if (g_hud_own.area) g_hud_at = g_hud_own; else g_hud_own = g_hud_at;
     if (ok && g_hud_look != 1) { g_hud_look = 1; if (spawn(&hud_look_thread) != 0) g_hud_look = 2; }
 }
@@ -4446,6 +4542,11 @@ static CarMore g_car_m[] = {
 static int g_car_more = 0;                                 /* this many of them are read */
 static long g_car_read = 0;
 static int g_car_x[2] = {-1, -1}, g_car_x_logged = 0;      /* two bytes beside the fuel level, meaning not known */
+/* The fuel signal's "reserve", as HmiMain's sensors.fuel has it ({"fuel":{"range":%hu,"reserve":%d,"tanklevel":%hu}},
+ * made by 0x08e2135c in B1107-501-1123S): CRangeTankStatus +136, four bytes (0x08be4500), beside the tank level's
+ * byte at +132 (0x08be44b0) and the range's two at +140 (0x08be4550). Read in that build only. 0 and 1 go on as they
+ * are, the phone's range warning (iAP2 vehicle status) among their users; another number is not known. */
+static int g_car_reserve = 0x7fffffff;
 static void car_take(int k, int raw) {
     if (raw == g_car_s[k].raw) return;
     g_car_s[k].raw = raw; clog_val(g_car_s[k].name, raw);
@@ -4479,6 +4580,13 @@ static void car_tick(long now) {
             int x = *(unsigned char*)(sig + 133 + i);
             if (x == g_car_x[i] || g_car_x_logged >= 100) continue;
             g_car_x[i] = x; ++g_car_x_logged; clog_val(i ? "car: fuel, unknown second" : "car: fuel, unknown first", x);
+        }
+        if (!k && g_cc == kCarCode1123S) {
+            int rs = *(int*)(sig + 136);
+            if (rs != g_car_reserve) {
+                g_car_reserve = rs; clog_val("car: fuel reserve", rs);
+                g_cp_car(CP_CAR_RESERVE, rs == 0 || rs == 1 ? rs : -1);
+            }
         }
         car_take(k, s.bytes == 1 ? (int)*(unsigned char*)(sig + s.value_at) : *(int*)(sig + s.value_at));
     }
@@ -4720,6 +4828,7 @@ static int btn_act_ready(int act) {
     if (act == CPL_ACT_CALL_ONLY) return tel_call_state() != CPL_CALL_IDLE;
     if (act == CPL_ACT_CALL_ACCEPT || act == CPL_ACT_CALL_END || act == CPL_ACT_MUTE)
         return tel_call_state() != CPL_CALL_IDLE || (g_live_disp && !g_cam);
+    if (act >= CPL_ACT_HOLD && act <= CPL_ACT_DTMF_HASH) return tel_call_state() != CPL_CALL_IDLE;   /* a call's own */
     if (act == CPL_ACT_PLAY_PAUSE || act == CPL_ACT_PLAY || act == CPL_ACT_PAUSE ||
         act == CPL_ACT_NEXT || act == CPL_ACT_PREV)
         return 1;
