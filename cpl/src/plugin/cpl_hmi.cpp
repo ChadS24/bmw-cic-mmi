@@ -4089,7 +4089,7 @@ static HudAreas g_hud_own, g_hud_frames[2];        /* the frame for the guidance
  * one on show, and the number of the picture in it. */
 static int g_hud_lanes = 0;
 static unsigned g_hud_lane_id[2] = {0, 0}, g_hud_lane_on = 0, g_hud_lane_sig = 0;
-static HudLaneBox g_hud_lane_box = {0, 0, 150, 43};
+static HudLaneBox g_hud_lane_box = HUD_LANE_BOX;
 static int g_hud_test = 0;                         /* 0 none, 1 to do, 2 on */
 static long g_hud_test_at = 0;
 static long g_hud_first_at = 0;                    /* the first command of this Connect; -1 looked at */
@@ -4248,7 +4248,7 @@ static void* hud_after_thread(void*) {
     return 0;
 }
 /* HMI thread, every tick. */
-/* The lanes before the maneuver, or the test's three with the box's edges: drawn when they are others than those on show.
+/* The lanes before the maneuver, or the test's three with its ruler: drawn when they are others than those on show.
  * Called with nothing else waiting to be sent: a picture can take most of the queue. */
 static void hud_lanes_tick(const struct cpl_guidance* g, int test) {
     static HudLanePicture d;
@@ -4432,7 +4432,7 @@ static void hud_install(void* self) {
     if (g_hud_lanes) {                                     /* where in BMW's lane area: lanes.txt, else as read (hud_arrow.h) */
         char b[48]; int fd = open(CPL_LANES_TXT, 0 /* O_RDONLY */, 0), got = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
         if (fd >= 0) close(fd);
-        HudLaneBox box = {0, 0, 150, 43};
+        HudLaneBox box = HUD_LANE_BOX;
         if (got > 0) { b[got] = 0; if (!hud_lane_box_from(b, &box)) clog("cluster lanes: " CPL_LANES_TXT " ignored: want \"x y width height\""); }
         g_hud_lane_box = box;
         char t[100]; unsigned n = put_str(t, 0, "cluster lanes: on, box "); n = put_int(t, n, box.x); t[n++] = ' '; n = put_int(t, n, box.y);

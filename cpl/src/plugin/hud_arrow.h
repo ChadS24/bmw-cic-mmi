@@ -401,10 +401,14 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d) {
  * BMW's own lane pictures come from its map as vector graphics and are not copied: each lane here is an arrow of our own,
  * from the lane's foot up and then the way the lane goes, thick for a preferred lane, thinner for a good one, thin for
  * the others; a lane with no direction told is a short stem. The other directions of a lane are thin arms.
- * Where in the area: not read. BMW moves its graphic by 40 or 150 and -43 (0x089c589c ..) and tells its drawer a display
- * of 226 x 160 (0x089c62e0); the box here, 150 x 43 from the area's corner, is taken from those numbers and may be
- * wrong for a cluster: CPLSET/lanes.txt sets another ("x y width height"), and the test (arrowtest.on) draws its
- * edges. */
+ * Where: not read from BMW's code, which moves its graphic by 40 or 150 and -43 (0x089c589c ..) and tells its lane drawer
+ * the same display of 226 x 160 as its arrows' (0x089c62e0). A photo of BMW's own guidance in a 6WA cluster (24 Dec 2026)
+ * shows its lanes as a flat strip right under the arrow, as wide as the picture and under a fifth of its height. The
+ * box here is that strip in a display of 226 x 160: HUD_LANE_BOX. It is right only if the area's points count from the
+ * display's corner, as that shared size suggests; if they count from the area's own corner the lanes are out of
+ * sight. CPLSET/lanes.txt sets another box ("x y width height"), and the test (arrowtest.on) draws a ruler beside its
+ * three lanes that tells which it is at one look: a square every 10 from 0,0 to 160,160, the larger ones every 50. */
+#define HUD_LANE_BOX {5, 130, 216, 30}
 struct HudLane { signed char status; unsigned char more; short angle, other[2]; };
 struct HudLaneBox { short x, y, w, h; };
 enum { HUD_LANES_MAX = 6, HUD_LANE_POLYS = 30, HUD_LANE_NONE = 1000, HUD_LANE_CELL = 30 };
@@ -442,14 +446,17 @@ static int hud_lanes_from(const HudLane* l, int n) {
     if (from > n - HUD_LANES_MAX) from = n - HUD_LANES_MAX;
     return from;
 }
-/* The picture of n lanes, from the left, in the box. edges: the box's edges too. Returns how many lanes are in it. */
-static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudLaneBox* b, int edges) {
+/* The picture of n lanes, from the left, in the box. ruler: the test's squares too, whatever the box: one every 10
+ * along the line from 0,0 to 160,160, 3 wide, every fifth 5 wide. Returns how many lanes are in it. */
+enum { HUD_RULER_STEP = 10, HUD_RULER_N = 17 };
+static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudLaneBox* b, int ruler) {
     d->n = 0;
-    if (edges) {
-        hud_lane_bar(d, b->x + b->w / 2, b->y + 1, 90, -b->w / 2, b->w - b->w / 2, 1);
-        hud_lane_bar(d, b->x + b->w / 2, b->y + b->h - 1, 90, -b->w / 2, b->w - b->w / 2, 1);
-        hud_lane_bar(d, b->x + 1, b->y + b->h / 2, 0, -(b->h - b->h / 2), b->h / 2, 1);    /* up is along */
-        hud_lane_bar(d, b->x + b->w - 1, b->y + b->h / 2, 0, -(b->h - b->h / 2), b->h / 2, 1);
+    for (int k = 0; ruler && k < HUD_RULER_N; ++k) {
+        HudPoly* p = hud_lane_add(d);
+        if (!p) break;
+        short at = (short)(k * HUD_RULER_STEP), to = (short)(at + (k % 5 ? 3 : 5));
+        p->xy[0] = at; p->xy[1] = at; p->xy[2] = to; p->xy[3] = at; p->xy[4] = to; p->xy[5] = to; p->xy[6] = at; p->xy[7] = to;
+        p->n = 4;
     }
     if (n <= 0 || b->w < 12 || b->h < 16) return 0;
     int from = hud_lanes_from(l, n), m = n < HUD_LANES_MAX ? n : HUD_LANES_MAX;
@@ -473,10 +480,10 @@ static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudL
     return m;
 }
 /* A number for what decides the picture: another one for another picture, never 0. */
-static unsigned hud_lanes_sig(const HudLane* l, int n, const HudLaneBox* b, int edges) {
+static unsigned hud_lanes_sig(const HudLane* l, int n, const HudLaneBox* b, int ruler) {
     unsigned h = 2166136261u;
 #define HUD_SIG(v) h = ((h ^ (unsigned)(v)) * 16777619u) & 0xffffffffu
-    HUD_SIG(n); HUD_SIG(edges); HUD_SIG(b->x); HUD_SIG(b->y); HUD_SIG(b->w); HUD_SIG(b->h);
+    HUD_SIG(n); HUD_SIG(ruler); HUD_SIG(b->x); HUD_SIG(b->y); HUD_SIG(b->w); HUD_SIG(b->h);
     for (int i = 0; i < n; ++i) {
         HUD_SIG(l[i].status + 2); HUD_SIG(l[i].angle + 2000); HUD_SIG(l[i].more);
         for (int k = 0; k < l[i].more && k < 2; ++k) HUD_SIG(l[i].other[k] + 2000);

@@ -303,11 +303,14 @@ the preferred ones.
   the one not on show and then that one on show, as BMW does. They belong to the frame with the next road's name, so
   lanes need a cluster whose guidance is in that frame. `plugin.log`: `cluster lanes: areas 9/10` (or why not), and
   `cluster lanes: lanes 3 drawn 3 ...` for each picture.
-- **Where in the area** is the one thing not read from BMW's code: BMW's own lane pictures come from its map as
-  vector graphics, moved by numbers that suggest an area of about 150 x 43. That is where the lanes go by default. If
-  they sit wrong in a cluster, `CPLSET/lanes.txt` with `x y width height` (for example `0 0 150 43`) puts them
-  elsewhere, and with `arrowtest.on` the test after each Connect shows three lanes with the edges of that box drawn
-  around them, so one look tells.
+- **Where** is the one thing not read from BMW's code: its own lane pictures come from its map as vector graphics.
+  A photo of BMW's guidance in a 6WA cluster shows them as a flat strip right under the arrow, as wide as the picture
+  and under a fifth of its height, and BMW's code tells its lane drawer the same 226 x 160 display as its arrows'. So
+  by default the lanes go into that strip (`5 130 216 30`), counted from the display's corner. If a cluster counts
+  from the lane area's own corner instead, they are out of sight there: `CPLSET/lanes.txt` with `x y width height`
+  puts them elsewhere without a new build. With `arrowtest.on` the test after each Connect shows three lanes and a
+  ruler, a small square every 10 from 0,0 to 160,160 with a larger one every 50: which squares show, and where, tells
+  at one look how the area counts.
 
 What the phone sends is read as iOS names it (`src/cic/lane_guidance.h`), not yet from a capture of our own: that the
 lanes count from the left and a direction is in degrees clockwise from straight on is taken from there. Not tried in a
