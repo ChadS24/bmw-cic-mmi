@@ -4082,7 +4082,7 @@ static int hud_bmw() {
 }
 /* Once per Connect with CPLSET/arrowtest.on, when the channel is ready and nobody guides: a left arrow with "2" in frame 2 for
  * 12 s, then a right arrow with "1" in frame 1. Which of them is seen tells which frame this cluster shows. */
-enum { HUD_TEST_MS = 12000 };
+enum { HUD_TEST_MS = 12000, HUD_METRES_WAIT_MS = 1500 };
 static HudAreas g_hud_own, g_hud_frames[2];        /* the frame for the guidance; both as read */
 /* The lanes (hud_arrow.h), with CPLSET/lanes.on: BMW's two lane areas as its navigation has their numbers, used only
  * while the guidance is in frame 1, whose they are (BMW takes its lanes away in frame 2: actRemoveLG, 0x089c6628); the
@@ -4294,13 +4294,20 @@ static void hud_tick(long now) {
     int kind = want ? hud_kind(g.type, g.has_angle, g.angle, g.left_hand, &deg) : HUD_NOTHING;
     if (kind == HUD_NOTHING) want = 0;
     const HudAreas* use = &g_hud_own;
-    static int near = 1;
+    static int near = 1; static long first_at = 0;
+    int hold = 0;
+    if (!want) { near = 1; first_at = 0; }                 /* each guidance from the start */
     if (want && g_hud_two) {                               /* far: the small frame; near: the full one */
+        /* A guidance that begins before the phone has told how far: a moment for that, with nothing on show, so that one
+         * far from its maneuver does not begin in the full frame and change at once. */
+        if (!first_at) first_at = now ? now : 1;
+        hold = g.metres < 0 && !g_hud_shown && !g_hud_dirty && now - first_at < HUD_METRES_WAIT_MS;
         int was = near;
         use = &g_hud_frames[hud_near(&near, g.metres) ? 0 : 1];
         if (g_logs && was != near) clog_val(near ? "cluster arrows: near the maneuver, the full frame; metres" : "cluster arrows: far from the maneuver, the small frame; metres", g.metres);
     }
     if (want) g_hud_test = 0;                              /* the phone's guidance goes first */
+    if (hold) want = 0;
     if (g_hud_test == 1 && g_cp_busy && g_cp_busy() && !hud_bmw() && hud_proxy(0)) { g_hud_test = 2; g_hud_test_at = now; clog("cluster arrows: test starts"); }
     if (g_hud_test == 1 && now - g_hud_test_at > 60000) { g_hud_test = 0; clog("cluster arrows: no test, the channel was not free for a minute"); }
     if (g_hud_test == 2) {
