@@ -353,6 +353,10 @@
  * from the stick (CPLSET/buttons.txt), read by cpl_hmi at each Connect. */
 #define CPL_BUTTONS_TXT CPL_DIR "/buttons.txt"
 #define CICPLAY_IN_BUTTON 3 /* a = enum airplay_button, b = 1 down / 0 up */
+/* Beyond enum airplay_button: call commands there is no key for. They go as iAP2 messages, with callcontrol.on
+ * and a phone that took it; else nothing happens. */
+#define CICPLAY_BTN_HOLD 100 /* the active call on hold, or the held one back */
+#define CICPLAY_BTN_DTMF 110 /* + 0..9 the digit, 10 the star, 11 the hash */
 #define CICPLAY_IN_BYEBYE 7 /* Disconnect button: end the CarPlay session */
 #define CICPLAY_IN_LOCATION                                                    \
   9 /* a = latitude, b = longitude, CIC units (2^32 = 360 deg) */
@@ -407,6 +411,9 @@ struct cpl_location {
 /* The phone is told the car's range and, where it is read, the fuel's reserve as its range warning (iAP2 vehicle
  * status). Its first word may name the engine: gasoline, diesel, electric or cng. */
 #define CPL_VEHICLESTATUS_ON CPL_DIR "/vehiclestatus.on"
+/* Answer, end and mute go to the phone as iAP2 messages instead of telephony keys, and hold and DTMF tones can be
+ * sent (buttons.txt: hold, dtmf_0 ...). */
+#define CPL_CALLCONTROL_ON CPL_DIR "/callcontrol.on"
 /* HmiMain's CarData properties as libcicplay keeps them for the page (cicplay_car_text): their numbers are below
  * CP_CDS_MAX (HmiMain has 1..94), a name and its JSON text are cut to these sizes. */
 #define CP_CDS_MAX 96

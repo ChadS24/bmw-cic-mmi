@@ -322,6 +322,11 @@ const char *iap2_message_name(uint16_t message_id)
     case 0x5703: return "accessory-wifi-configuration";
     case 0xAA00: return "request-certificate";
     case 0xAA01: return "certificate";
+    case 0x415B: return "accept-call";
+    case 0x415C: return "end-call";
+    case 0x415F: return "hold-status-update";
+    case 0x4160: return "mute-status-update";
+    case 0x4161: return "send-dtmf";
     case 0xA100: return "start-vehicle-status-updates";
     case 0xA101: return "vehicle-status-update";
     case 0xA102: return "stop-vehicle-status-updates";

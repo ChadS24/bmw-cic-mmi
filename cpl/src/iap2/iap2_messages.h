@@ -25,6 +25,11 @@ enum {
     IAP2_MSG_START_COMMUNICATIONS_UPDATES = 0x4157,
     IAP2_MSG_COMMUNICATIONS_UPDATE = 0x4158,
     IAP2_MSG_STOP_COMMUNICATIONS_UPDATES = 0x4159,
+    IAP2_MSG_ACCEPT_CALL = 0x415B,
+    IAP2_MSG_END_CALL = 0x415C,
+    IAP2_MSG_HOLD_STATUS_UPDATE = 0x415F,
+    IAP2_MSG_MUTE_STATUS_UPDATE = 0x4160,
+    IAP2_MSG_SEND_DTMF = 0x4161,
 
     IAP2_MSG_CARPLAY_AVAILABILITY = 0x4300,
     IAP2_MSG_CARPLAY_START_SESSION = 0x4301,
@@ -97,10 +102,17 @@ int iap2_parse_mac(const char *text, uint8_t out[6]);
 /* 0x1D01 IdentificationInformation, wireless variant. vehicle: what of the vehicle's status is declared, NULL
  * none. */
 void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_config *config,
-                               int with_location, const struct iap2_vehicle_caps *vehicle);
-/* 0x1D01 IdentificationInformation, wired variant. */
+                               int with_location, const struct iap2_vehicle_caps *vehicle, int calls);
+/* 0x1D01 IdentificationInformation, wired variant. calls (both variants): non-zero declares the call commands
+ * among the messages sent, with bit 1 the DTMF too. */
 void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired_config *config,
-                                     int with_location, const struct iap2_vehicle_caps *vehicle);
+                                     int with_location, const struct iap2_vehicle_caps *vehicle, int calls);
+/* A call command's body: parameter 0, one byte. 0x415B AcceptCall and 0x415C EndCall: the action, 0 (accept, or hold
+ * and accept; end the call in front). 0x415F HoldStatusUpdate and 0x4160 MuteStatusUpdate: the state, 1 / 0. As
+ * mib2q-carplay-rgi's IAP2_COMMUNICATIONS.md has them from iOS, where no CallUUID means the ringing call and the one
+ * in front. 0x4161 SendDTMF: the tone, 0..9 the digits, 10 the star, 11 the hash: Apple's specification as
+ * remembered, in no source at hand. */
+void iap2_build_call_command(struct iap2_buf *b, int value);
 /* 0xA101 VehicleStatusUpdate: 3 the range in km (u16), 6 the range warning (u8, 0 / 1). A negative one, or a range
  * that is no u16, is left out. */
 void iap2_build_vehicle_status(struct iap2_buf *b, int range_km, int range_warning);
@@ -125,7 +137,7 @@ void iap2_build_power_source_update(struct iap2_buf *b, int available_current_ma
 
 /* The five Start*Updates messages sent after authentication, in order. */
 #define IAP2_SUBSCRIPTION_COUNT 5
-uint16_t iap2_build_subscription(struct iap2_buf *b, int index);
+uint16_t iap2_build_subscription(struct iap2_buf *b, int index, int call_control);
 
 /* 0x4300 CarPlayAvailability: each transport is a group with a u8 "available"
  * (parameter 0). Fields are 1 available, 0 unavailable, -1 not stated. */

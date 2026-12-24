@@ -3480,7 +3480,8 @@ static int btn_action_hid(int act) {
     case CPL_ACT_CALL_ACCEPT: return AP_BUTTON_CALL_ACCEPT;
     case CPL_ACT_CALL_END: return AP_BUTTON_CALL_END;
     case CPL_ACT_MUTE: return AP_BUTTON_MUTE;
-    default: return -1;
+    case CPL_ACT_HOLD: return CICPLAY_BTN_HOLD;       /* no keys of the phone's: libcicplay sends them as iAP2 messages */
+    default: return act >= CPL_ACT_DTMF_0 && act <= CPL_ACT_DTMF_HASH ? CICPLAY_BTN_DTMF + (act - CPL_ACT_DTMF_0) : -1;
     }
 }
 static int btn_action_ui(int act) {
@@ -4732,6 +4733,7 @@ static int btn_act_ready(int act) {
     if (act == CPL_ACT_CALL_ONLY) return tel_call_state() != CPL_CALL_IDLE;
     if (act == CPL_ACT_CALL_ACCEPT || act == CPL_ACT_CALL_END || act == CPL_ACT_MUTE)
         return tel_call_state() != CPL_CALL_IDLE || (g_live_disp && !g_cam);
+    if (act >= CPL_ACT_HOLD && act <= CPL_ACT_DTMF_HASH) return tel_call_state() != CPL_CALL_IDLE;   /* a call's own */
     if (act == CPL_ACT_PLAY_PAUSE || act == CPL_ACT_PLAY || act == CPL_ACT_PAUSE ||
         act == CPL_ACT_NEXT || act == CPL_ACT_PREV)
         return 1;

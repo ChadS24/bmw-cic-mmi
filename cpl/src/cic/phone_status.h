@@ -41,6 +41,27 @@ struct cpl_route {
     char destination[CPL_DEST_BYTES]; /* "" not told */
 };
 
+/* The phone's calls, for the call commands that go as iAP2 messages (hold and mute are told as a state, not as a
+ * press). 0x4155 CallStateUpdate: 4 CallUUID (text), 2 Status (u8: 0 disconnected, 1 sending, 2 ringing,
+ * 3 connecting, 4 active, 5 held, 6 disconnecting); 0x4158 CommunicationsUpdate: 9 MuteStatus (bool). As
+ * mib2q-carplay-rgi's IAP2_COMMUNICATIONS.md has them from iOS. A call's name and number are never taken. */
+#define CPL_CALLS 4
+#define CPL_CALL_UUID_BYTES 40
+enum { CPL_CALL_ST_RINGING = 2, CPL_CALL_ST_ACTIVE = 4, CPL_CALL_ST_HELD = 5 };
+struct cpl_calls {
+    struct {
+        char uuid[CPL_CALL_UUID_BYTES];
+        int status;                   /* 0: the place is free */
+    } call[CPL_CALLS];
+    int muted;                        /* 1 / 0 as the phone tells it, -1 not told */
+};
+
+void cpl_calls_clear(struct cpl_calls *c);
+/* A 0x4155 or 0x4158 body into c (another id: nothing). 1: something of c changed; 0: nothing; -1: malformed. */
+int cpl_calls_merge(struct cpl_calls *c, uint16_t id, const uint8_t *body, size_t len);
+/* How many calls have this status. */
+int cpl_calls_count(const struct cpl_calls *c, int status);
+
 void cpl_phone_clear(struct cpl_phone *p);
 void cpl_route_clear(struct cpl_route *r);
 /* 1 if p has anything to show. */

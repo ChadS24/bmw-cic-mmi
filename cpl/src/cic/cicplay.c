@@ -1479,10 +1479,121 @@ static void phone_update(enum iap2_link link, uint16_t id, const uint8_t *body, 
         LOGI(TAG, "the phone tells its battery or signal for the status page (iap2 0x%04x)", id);
 }
 
+/* ---- call commands as iAP2 messages, with CPLSET/callcontrol.on ---- */
+/* The identification on the tunnel and USB links then declares them (iap2.h, call_control), and where the phone took
+ * it, answer, end and mute go as AcceptCall, EndCall and MuteStatusUpdate in place of the telephony keys; hold and
+ * DTMF tones have no key and only go this way. Hold and mute are sent as a state, so the calls and the mute are
+ * followed (phone_status.h); nothing of a call is logged but what was sent. */
+static struct cpl_calls g_calls;                    /* g_phone_lock */
+static int g_calls_set;
+static unsigned g_call_msg_down;                    /* keys whose press went as a message: g_lock */
+
+static int on_call_control(void *user)
+{
+    FILE *f = fopen(CPL_CALLCONTROL_ON, "r");
+    (void)user;
+    if (!f)
+        return 0;
+    fclose(f);
+    return 3;                                       /* the commands, and the DTMF */
+}
+
+static void calls_update(uint16_t id, const uint8_t *body, size_t len)
+{
+    pthread_mutex_lock(&g_phone_lock);
+    if (!g_calls_set) {
+        cpl_calls_clear(&g_calls);
+        g_calls_set = 1;
+    }
+    cpl_calls_merge(&g_calls, id, body, len);
+    pthread_mutex_unlock(&g_phone_lock);
+}
+
+/* Input thread, g_lock held: a call button as an iAP2 message. 1: it went that way (its release too), or it has no
+ * other way; 0: as a key, as ever. */
+static int call_by_message(int button, int down)
+{
+    static unsigned told;
+    enum iap2_call_cmd cmd;
+    int value = 0, rc, bit;
+    const char *name;
+    if (button >= CICPLAY_BTN_DTMF && button < CICPLAY_BTN_DTMF + 12) {
+        cmd = IAP2_CALL_DTMF;
+        value = button - CICPLAY_BTN_DTMF;
+        name = "DTMF";
+        bit = (int)IAP2_CALL_DTMF;
+    } else if (button == CICPLAY_BTN_HOLD) {
+        cmd = IAP2_CALL_HOLD;
+        name = "hold";
+        bit = (int)IAP2_CALL_HOLD;
+    } else if (button == AIRPLAY_BUTTON_CALL_ACCEPT || button == AIRPLAY_BUTTON_CALL_END ||
+               button == AIRPLAY_BUTTON_MUTE) {
+        cmd = button == AIRPLAY_BUTTON_CALL_ACCEPT ? IAP2_CALL_ACCEPT
+              : button == AIRPLAY_BUTTON_CALL_END ? IAP2_CALL_END : IAP2_CALL_MUTE;
+        name = cmd == IAP2_CALL_ACCEPT ? "accept" : cmd == IAP2_CALL_END ? "end" : "mute";
+        bit = (int)cmd;
+        if (!down) {
+            if (!(g_call_msg_down & 1u << bit))
+                return 0;
+            g_call_msg_down &= ~(1u << bit);
+            return 1;
+        }
+    } else {
+        return button >= CICPLAY_BTN_HOLD;          /* no button of the phone's: nothing to send */
+    }
+    if (!down)
+        return 1;
+    if (cmd == IAP2_CALL_HOLD || cmd == IAP2_CALL_MUTE) {
+        pthread_mutex_lock(&g_phone_lock);
+        if (!g_calls_set) {
+            cpl_calls_clear(&g_calls);
+            g_calls_set = 1;
+        }
+        if (cmd == IAP2_CALL_MUTE)
+            value = g_calls.muted != 1;
+        else if (cpl_calls_count(&g_calls, CPL_CALL_ST_ACTIVE))
+            value = 1;
+        else if (cpl_calls_count(&g_calls, CPL_CALL_ST_HELD))
+            value = 0;
+        else
+            value = -1;
+        pthread_mutex_unlock(&g_phone_lock);
+        if (value < 0) {
+            LOGI(TAG, "call hold: no active and no held call known, nothing sent");
+            return 1;
+        }
+    }
+    rc = g_iap2 ? iap2_send_call(g_iap2, cmd, value) : -1;
+    if (rc != 0) {
+        if (button >= CICPLAY_BTN_HOLD && !(told & 1u << 8)) {
+            told |= 1u << 8;
+            LOGI(TAG, "call %s: not sent, the phone has no call commands by message (callcontrol.on, or it "
+                      "rejected them)", name);
+        }
+        return button >= CICPLAY_BTN_HOLD;          /* accept, end, mute: the key instead */
+    }
+    if (cmd == IAP2_CALL_MUTE) {                    /* until the phone tells its own */
+        pthread_mutex_lock(&g_phone_lock);
+        g_calls.muted = value;
+        pthread_mutex_unlock(&g_phone_lock);
+    }
+    if (button < CICPLAY_BTN_HOLD)
+        g_call_msg_down |= 1u << bit;
+    if (!(told & 1u << bit)) {
+        told |= 1u << bit;
+        LOGI(TAG, "call %s: sent as an iAP2 message (0x%04x), not as a key", name,
+             cmd == IAP2_CALL_ACCEPT ? 0x415B : cmd == IAP2_CALL_END ? 0x415C : cmd == IAP2_CALL_HOLD ? 0x415F
+             : cmd == IAP2_CALL_MUTE ? 0x4160 : 0x4161);
+    }
+    return 1;
+}
+
 static void phone_link_closed(enum iap2_link link)
 {
     pthread_mutex_lock(&g_phone_lock);
     if (g_phone_link < 0 || g_phone_link == (int)link) {
+        cpl_calls_clear(&g_calls);
+        g_calls_set = 1;
         cpl_phone_clear(&g_phone);
         g_phone_link = -1;
         g_phone_told = 0;
@@ -1581,6 +1692,8 @@ static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const 
         rg_update(link, id, body, len);
     else if (id == 0xAE01 || id == 0x4158)
         phone_update(link, id, body, len);
+    if (id == 0x4155 || id == 0x4158)
+        calls_update(id, body, len);
 }
 
 /* ---------------- Wireless transport callbacks ---------------- */
@@ -1877,7 +1990,8 @@ static void input_send(const struct input_event *e)
         else if (e->kind == CICPLAY_IN_TILT)
             rc = airplay_tilt(g_airplay, e->a * 127, e->b * 127);   /* logs every one */
         else if (e->kind == CICPLAY_IN_BUTTON)
-            rc = airplay_button(g_airplay, (enum airplay_button)e->a, e->b != 0);
+            rc = call_by_message(e->a, e->b != 0) ? 0
+                 : airplay_button(g_airplay, (enum airplay_button)e->a, e->b != 0);
         else if (e->kind == CICPLAY_IN_REQUEST_UI) {
             const char *url = request_ui_url(e->a);
             rc = url ? airplay_request_ui(g_airplay, url) : -1;
@@ -2230,6 +2344,7 @@ static void *worker(void *arg)
         .on_message = on_iap2_message,
         .on_location_wanted = on_location_wanted,
         .vehicle_caps = on_vehicle_caps,
+        .call_control = on_call_control,
         .on_vehicle_status_wanted = on_vehicle_status_wanted,
     };
 

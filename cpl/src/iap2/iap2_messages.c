@@ -190,8 +190,23 @@ static void put_components(struct iap2_buf *b, const char *name, int with_locati
     iap2_group_end(b, group);
 }
 
+/* The call commands among the messages sent: with calls, and with its bit 1 the DTMF too. Their group needs the call
+ * state updates, which both lists always have. */
+static size_t put_call_messages(uint16_t *sent, size_t n, int calls)
+{
+    if (calls) {
+        sent[n++] = IAP2_MSG_ACCEPT_CALL;
+        sent[n++] = IAP2_MSG_END_CALL;
+        sent[n++] = IAP2_MSG_HOLD_STATUS_UPDATE;
+        sent[n++] = IAP2_MSG_MUTE_STATUS_UPDATE;
+        if (calls & 2)
+            sent[n++] = IAP2_MSG_SEND_DTMF;
+    }
+    return n;
+}
+
 void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_config *c,
-                               int with_location, const struct iap2_vehicle_caps *vehicle)
+                               int with_location, const struct iap2_vehicle_caps *vehicle, int calls)
 {
     const struct identity id = {c->name,     c->model,         c->manufacturer,
                                 c->serial,   c->firmware_version, c->hardware_version,
@@ -202,7 +217,7 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
 
     /* With location, DiPlay inserts its messages after the base lists and
      * before the wireless-only ones. The vehicle status' go after them. */
-    uint16_t sent[IAP2_WIRELESS_MESSAGES_SENT_COUNT + 2], received[IAP2_WIRELESS_MESSAGES_RECEIVED_COUNT + 4];
+    uint16_t sent[IAP2_WIRELESS_MESSAGES_SENT_COUNT + 7], received[IAP2_WIRELESS_MESSAGES_RECEIVED_COUNT + 4];
     size_t sent_count = 0, received_count = 0;
     for (size_t i = 0; i < IAP2_WIRELESS_MESSAGES_SENT_COUNT; i++) {
         if (IAP2_WIRELESS_MESSAGES_SENT[i] == IAP2_MSG_ACCESSORY_WIFI_CONFIGURATION) {
@@ -210,6 +225,7 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
                 sent[sent_count++] = IAP2_MSG_LOCATION_INFORMATION;
             if (vehicle)
                 sent[sent_count++] = IAP2_MSG_VEHICLE_STATUS_UPDATE;
+            sent_count = put_call_messages(sent, sent_count, calls);
         }
         sent[sent_count++] = IAP2_WIRELESS_MESSAGES_SENT[i];
     }
@@ -250,13 +266,13 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
 }
 
 void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired_config *c,
-                                     int with_location, const struct iap2_vehicle_caps *vehicle)
+                                     int with_location, const struct iap2_vehicle_caps *vehicle, int calls)
 {
     const struct identity id = {c->name,     c->model,         c->manufacturer,
                                 c->serial,   c->firmware_version, c->hardware_version,
                                 c->language, c->ea_protocol};
     /* Here the location messages simply go at the end of each list, and the vehicle status' after them. */
-    uint16_t sent[IAP2_WIRED_MESSAGES_SENT_COUNT + 2], received[IAP2_WIRED_MESSAGES_RECEIVED_COUNT + 4];
+    uint16_t sent[IAP2_WIRED_MESSAGES_SENT_COUNT + 7], received[IAP2_WIRED_MESSAGES_RECEIVED_COUNT + 4];
     size_t sent_count = IAP2_WIRED_MESSAGES_SENT_COUNT;
     size_t received_count = IAP2_WIRED_MESSAGES_RECEIVED_COUNT;
     memcpy(sent, IAP2_WIRED_MESSAGES_SENT, sizeof(IAP2_WIRED_MESSAGES_SENT));
@@ -271,6 +287,7 @@ void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired
         received[received_count++] = IAP2_MSG_START_VEHICLE_STATUS_UPDATES;
         received[received_count++] = IAP2_MSG_STOP_VEHICLE_STATUS_UPDATES;
     }
+    sent_count = put_call_messages(sent, sent_count, calls);
     put_identity(b, &id, sent, sent_count, received, received_count, 2);
 
     size_t group = iap2_group_begin(b, 16); /* USBHostTransport */
@@ -287,6 +304,11 @@ void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired
 void iap2_build_location(struct iap2_buf *b, const char *nmea)
 {
     iap2_put_string(b, 0, nmea);
+}
+
+void iap2_build_call_command(struct iap2_buf *b, int value)
+{
+    iap2_put_u8(b, 0, (uint8_t)value);
 }
 
 void iap2_build_vehicle_status(struct iap2_buf *b, int range_km, int range_warning)
@@ -363,7 +385,7 @@ static void put_voids(struct iap2_buf *b, const uint16_t *ids, size_t count)
         iap2_put_void(b, ids[i]);
 }
 
-uint16_t iap2_build_subscription(struct iap2_buf *b, int index)
+uint16_t iap2_build_subscription(struct iap2_buf *b, int index, int call_control)
 {
     /* Each void parameter asks for one attribute; the numbers are DiPlay's. */
     static const uint16_t media_item[] = {1, 4, 6, 12, 26};
@@ -392,6 +414,8 @@ uint16_t iap2_build_subscription(struct iap2_buf *b, int index)
         return IAP2_MSG_START_POWER_UPDATES;
     case 3:
         put_voids(b, communications, sizeof(communications) / sizeof(communications[0]));
+        if (call_control)
+            iap2_put_void(b, 9); /* MuteStatus: what a mute sent as a message has to turn round */
         return IAP2_MSG_START_COMMUNICATIONS_UPDATES;
     default:
         put_voids(b, call_state, sizeof(call_state) / sizeof(call_state[0]));

@@ -216,6 +216,11 @@ struct iap2_callbacks {
   /* The phone started (non-zero) or stopped wanting the vehicle's status: feed iap2_send_vehicle_status while it
    * does. */
   void (*on_vehicle_status_wanted)(void *user, int wanted);
+  /* Asked at every identification on the tunnel and USB links: non-zero declares the call commands (0x415B
+   * AcceptCall, 0x415C EndCall, 0x415F HoldStatusUpdate, 0x4160 MuteStatusUpdate; with bit 1 also 0x4161 SendDTMF)
+   * and asks for the mute status with the communications updates. A rejected identification is sent again without
+   * them, as with the vehicle's status: first without the DTMF, then without all. */
+  int (*call_control)(void *user);
   /* Asked when the Bluetooth link's control_timeout_ms has expired. Return
    * non-zero to keep the link (DiPlay: an AirPlay session is active and has
    * rendered a frame); it is then asked again every five minutes. Without
@@ -263,6 +268,12 @@ int iap2_send_location(struct iap2_client *client, const char *nmea);
 /* 0xA101 VehicleStatusUpdate on the tunnel or USB link, if the phone asked for it: the range in km and the range
  * warning (0 / 1); a negative one is left out, as what did not change may be. 0 sent, -1 not. */
 int iap2_send_vehicle_status(struct iap2_client *client, int range_km, int range_warning);
+/* A call command as an iAP2 message on the tunnel or USB link. value: for HOLD and MUTE the state to set (1 / 0),
+ * for DTMF the tone (0..9, 10 the star, 11 the hash), else unused. Accept and end name no call: the phone takes the
+ * ringing one and the one in front. 0 sent; -1 not: the link's identification did not declare it (callback
+ * call_control, or the phone rejected it), or there is no such link. */
+enum iap2_call_cmd { IAP2_CALL_ACCEPT, IAP2_CALL_END, IAP2_CALL_HOLD, IAP2_CALL_MUTE, IAP2_CALL_DTMF };
+int iap2_send_call(struct iap2_client *client, enum iap2_call_cmd cmd, int value);
 
 /* Drops the Bluetooth link once the tunnel has taken over. Does not wait;
  * on_closed(IAP2_LINK_BLUETOOTH, IAP2_CLOSE_STOPPED) follows. */

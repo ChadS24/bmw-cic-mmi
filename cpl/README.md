@@ -165,6 +165,31 @@ The scroll wheel as the iDrive knob: `mfl_wheel=knob`, `mfl_wheel_press=select`,
 
 If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_home` binding stay stock CIC so you cannot be stranded without a CIC Main Menu button.
 
+
+### Call commands as iAP2 messages (`CPLSET/callcontrol.on`)
+
+By default the call buttons go to the phone as keys of a telephony keypad (answer, hang up, mute), which is all such
+keys can say. With an empty file `callcontrol.on` in `CPLSET/` (a switch) the plugin declares iAP2's call commands when
+it identifies itself over the CarPlay link, and where the phone takes that:
+
+- `call`, `call_only`, `call_accept`, `call_end` and `mute` go as AcceptCall, EndCall and MuteStatusUpdate instead of
+  keys. Nothing else about them changes. The mute is told as a state, so the plugin follows the phone's own mute
+  status and sends the other one.
+- Two things there is no key for can be put on a button in `buttons.txt`: `hold` (the active call on hold, or the held
+  one back) and the DTMF tones `dtmf_0` ... `dtmf_9`, `dtmf_star`, `dtmf_hash`. They act during a call only; at other
+  times the button is the CIC's.
+
+Without the switch, or if the phone does not take the commands, the three keys work as before and `hold` and the
+tones do nothing (`cicplay.log` says so once). It is off by default because it adds to what is declared to the phone:
+should the phone reject that, the plugin identifies again in the same moment, first without the DTMF, then without the
+call commands, and leaves out what was rejected until the CIC restarts. `cicplay.log` has
+`iap2 tx=0x1d01 identification-information ... +call commands +DTMF` and, at the first use of each,
+`call accept: sent as an iAP2 message (0x415b), not as a key`.
+
+Accept, end, hold and mute are as iOS reads them (luka-dev/mib2q-carplay-rgi's notes, which also report them working
+in a car where the keys did not). The DTMF message's tone numbers are Apple's specification as remembered, found in
+no source at hand. None of it has been tried in a car with this plugin.
+
 ## Dark mode
 
 **Apple CarPlay > Settings > Dark mode** sets when CarPlay is dark. The row shows the choice ("Dark mode: Never") and

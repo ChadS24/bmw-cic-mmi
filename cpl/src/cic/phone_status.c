@@ -124,3 +124,69 @@ int cpl_route_merge(struct cpl_route *r, const uint8_t *body, size_t len)
         changed |= put_int(&r->unit, (int)v);
     return changed;
 }
+
+void cpl_calls_clear(struct cpl_calls *c)
+{
+    memset(c, 0, sizeof(*c));
+    c->muted = -1;
+}
+
+int cpl_calls_count(const struct cpl_calls *c, int status)
+{
+    int i, n = 0;
+    for (i = 0; i < CPL_CALLS; i++)
+        n += c->call[i].status == status && status != 0;
+    return n;
+}
+
+int cpl_calls_merge(struct cpl_calls *c, uint16_t id, const uint8_t *body, size_t len)
+{
+    struct iap2_param q;
+    uint64_t v;
+    char uuid[CPL_CALL_UUID_BYTES];
+    int i, at = -1, free_at = -1, known = 0, changed = 0;
+    if (id != 0x4155 && id != 0x4158)
+        return 0;
+    if (!body || iap2_params_validate(body, len) != 0)
+        return -1;
+    if (id == 0x4158) {
+        if (iap2_param_find(body, len, 9, &q) == 1 && number(&q, &v) == 0 && v <= 1)
+            changed = put_int(&c->muted, (int)v);
+        return changed;
+    }
+    uuid[0] = '\0';
+    if (iap2_param_find(body, len, 4, &q) == 1)
+        text(&q, uuid, sizeof(uuid));
+    for (i = 0; i < CPL_CALLS; i++) {
+        if (!c->call[i].status) {
+            if (free_at < 0)
+                free_at = i;
+            continue;
+        }
+        known++;
+        if (uuid[0] ? strcmp(c->call[i].uuid, uuid) == 0 : at < 0)
+            at = i;
+    }
+    if (!uuid[0] && known != 1)                 /* no name for the call: only if there is just one it can be */
+        at = -1;
+    if (iap2_param_find(body, len, 2, &q) != 1 || number(&q, &v) != 0 || v > 6)
+        return 0;                               /* no status in it: nothing of ours */
+    if (at < 0) {
+        if (v == 0 || !uuid[0] || free_at < 0)
+            return 0;                           /* the end of a call that is not known, or no place left */
+        at = free_at;
+        memcpy(c->call[at].uuid, uuid, sizeof(uuid));
+        c->call[at].status = 0;
+    }
+    if (c->call[at].status == (int)v)
+        return 0;
+    c->call[at].status = (int)v;                /* 0, disconnected: the place is free again */
+    if (v == 0) {
+        c->call[at].uuid[0] = '\0';
+        if (!cpl_calls_count(c, CPL_CALL_ST_ACTIVE) && !cpl_calls_count(c, CPL_CALL_ST_HELD) &&
+            !cpl_calls_count(c, CPL_CALL_ST_RINGING) && !cpl_calls_count(c, 1) && !cpl_calls_count(c, 3) &&
+            !cpl_calls_count(c, 6))
+            c->muted = -1;                      /* no call left: the next one starts unmuted, until told */
+    }
+    return 1;
+}
