@@ -4084,10 +4084,16 @@ static int hud_bmw() {
  * 12 s, then a right arrow with "1" in frame 1. Which of them is seen tells which frame this cluster shows. */
 enum { HUD_TEST_MS = 12000 };
 static HudAreas g_hud_own, g_hud_frames[2];        /* the frame for the guidance; both as read */
+/* The lanes (hud_arrow.h), with CPLSET/lanes.on: BMW's two lane areas as its navigation has their numbers, used only
+ * while the guidance is in frame 1, whose they are (BMW takes its lanes away in frame 2: actRemoveLG, 0x089c6628); the
+ * one on show, and the number of the picture in it. */
+static int g_hud_lanes = 0;
+static unsigned g_hud_lane_id[2] = {0, 0}, g_hud_lane_on = 0, g_hud_lane_sig = 0;
+static HudLaneBox g_hud_lane_box = {0, 0, 150, 43};
 static int g_hud_test = 0;                         /* 0 none, 1 to do, 2 on */
 static long g_hud_test_at = 0;
 static long g_hud_first_at = 0;                    /* the first command of this Connect; -1 looked at */
-static void hud_forget() { g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
+static void hud_forget() { g_hud_lane_on = 0; g_hud_lane_sig = 0; g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
 static int hud_needs_tick() {
     struct cpl_guidance g;
     return g_hud_ok && (g_hud_shown || g_hud_q.n || g_hud_test || g_hud_dirty || (cicplay_guidance(&g) && g.active));
@@ -4169,6 +4175,20 @@ static void* hud_look_thread(void*) {
     if (found && frame == 2 && g_hud_frames[0].area && g_hud_frames[0].street) { frame = 1; own = 1; }
     if (own) g_hud_at = g_hud_frames[frame - 1];
     else { g_hud_ok = 0; clog("cluster arrows: off, the cluster's areas were not found in BMW's navigation"); }
+    g_hud_lane_id[0] = g_hud_lane_id[1] = 0;
+    if (g_hud_lanes && found && own) {                     /* BMW's lane areas: its numbers for them, if they are areas of their own */
+        unsigned v[2] = {hud_word(o + HUDR_LANE1), hud_word(o + HUDR_LANE2)};
+        const HudAreas& f = g_hud_frames[0];
+        for (int i = 0; i < 2; ++i)
+            if (!v[i] || v[i] > 255 || v[i] == f.area || v[i] == f.a || v[i] == f.b || v[i] == f.dist || v[i] == f.unit || v[i] == f.street) v[i] = 0;
+        if (v[0] == v[1]) v[1] = 0;
+        if (!v[0]) { v[0] = v[1]; v[1] = 0; }
+        if (frame == 1 && v[0]) { g_hud_lane_id[0] = v[0]; g_hud_lane_id[1] = v[1]; }
+        char t[120]; unsigned n = put_str(t, 0, !v[0] ? "cluster lanes: off, this cluster made no lane areas"
+                                                  : frame != 1 ? "cluster lanes: off, the guidance is in frame 2, which has no lanes: areas " : "cluster lanes: areas ");
+        if (v[0]) { n = put_int(t, n, (int)v[0]); n = put_str(t, n, "/"); n = put_int(t, n, (int)v[1]); }
+        t[n] = 0; clog(t);
+    }
     unsigned char mid[8] = {0}, size[8] = {0};
     int middle = fd >= 0 && hud_peek(fd, HUDD_MIDDLE, mid, 8) == 8 && hud_middle_from(mid, &g_hud_at);
     if (fd >= 0 && hud_peek(fd, HUDD_SIZE, size, 8) == 8 && middle && own && o[HUDR_KIND] == 2) hud_square_from(size, &g_hud_at);
@@ -4228,6 +4248,37 @@ static void* hud_after_thread(void*) {
     return 0;
 }
 /* HMI thread, every tick. */
+/* The lanes before the maneuver, or the test's three with the box's edges: drawn when they are others than those on show.
+ * Called with nothing else waiting to be sent: a picture can take most of the queue. */
+static void hud_lanes_tick(const struct cpl_guidance* g, int test) {
+    static HudLanePicture d;
+    HudLane l[8]; int n = 0;
+    if (test) {
+        static const HudLane kTest[3] = {{0, 0, -90, {0, 0}}, {2, 1, 0, {45, 0}}, {1, 0, 90, {0, 0}}};
+        for (; n < 3; ++n) l[n] = kTest[n];
+    } else {
+        for (; n < g->lanes && n < 8; ++n) {
+            l[n].status = g->lane[n].status; l[n].angle = g->lane[n].angle;
+            l[n].more = g->lane[n].more < 2 ? g->lane[n].more : 2;
+            l[n].other[0] = g->lane[n].other[0]; l[n].other[1] = g->lane[n].other[1];
+        }
+    }
+    unsigned sig = n ? hud_lanes_sig(l, n, &g_hud_lane_box, test) : 0;
+    if (sig == g_hud_lane_sig) return;
+    g_hud_lane_sig = sig;
+    if (!sig) { hud_lanes_off(&g_hud_q, g_hud_lane_on); g_hud_lane_on = 0; if (g_logs) clog("cluster lanes: none now"); return; }
+    int m = hud_lanes_draw(&d, l, n, &g_hud_lane_box, test);
+    g_hud_lane_on = hud_lanes_send(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1], g_hud_at.colour, &d);
+    static int told = 0;
+    if (g_logs && told < 60) {
+        ++told;
+        int best = 0;
+        for (int i = 0; i < n; ++i) if (l[i].status == 2) best |= 1 << i;
+        char t[120]; unsigned k = put_str(t, 0, test ? "cluster lanes: test, lanes " : "cluster lanes: lanes "); k = put_int(t, k, n);
+        k = put_str(t, k, " drawn "); k = put_int(t, k, m); k = put_str(t, k, " preferred (bits from the left) "); k = put_int(t, k, best);
+        k = put_str(t, k, " into area "); k = put_int(t, k, (int)g_hud_lane_on); k = put_str(t, k, " shapes "); k = put_int(t, k, d.n); t[k] = 0; clog(t);
+    }
+}
 static void hud_tick(long now) {
     if (!g_hud_ok || g_hud_look != 2) return;
     struct cpl_guidance g;
@@ -4299,7 +4350,9 @@ static void hud_tick(long now) {
                     if (g_logs && roads < 100) { ++roads; clog_val("cluster arrows: road after the turn, characters", n); }
                 }
             }
+            if (g_hud_lane_id[0] && !g_hud_q.n && g_hud_at.area == g_hud_frames[0].area) hud_lanes_tick(&g, g_hud_test == 2);
         } else {
+            hud_lanes_off(&g_hud_q, g_hud_lane_on); g_hud_lane_on = 0; g_hud_lane_sig = 0;
             hud_end(&g_hud_q); g_hud_ending = 1;
             g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1;
             hud_log(1);
@@ -4375,6 +4428,16 @@ static void hud_install(void* self) {
     clog_val("cluster arrows ready", ok);
     g_hud_test = ok && file_exists(CPL_ARROWTEST_ON);
     g_hud_test_at = mono_ms();
+    g_hud_lanes = ok && file_exists(CPL_LANES_ON);
+    if (g_hud_lanes) {                                     /* where in BMW's lane area: lanes.txt, else as read (hud_arrow.h) */
+        char b[48]; int fd = open(CPL_LANES_TXT, 0 /* O_RDONLY */, 0), got = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
+        if (fd >= 0) close(fd);
+        HudLaneBox box = {0, 0, 150, 43};
+        if (got > 0) { b[got] = 0; if (!hud_lane_box_from(b, &box)) clog("cluster lanes: " CPL_LANES_TXT " ignored: want \"x y width height\""); }
+        g_hud_lane_box = box;
+        char t[100]; unsigned n = put_str(t, 0, "cluster lanes: on, box "); n = put_int(t, n, box.x); t[n++] = ' '; n = put_int(t, n, box.y);
+        t[n++] = ' '; n = put_int(t, n, box.w); t[n++] = ' '; n = put_int(t, n, box.h); t[n] = 0; clog(t);
+    }
     if (g_hud_own.area) g_hud_at = g_hud_own; else g_hud_own = g_hud_at;
     if (ok && g_hud_look != 1) { g_hud_look = 1; if (spawn(&hud_look_thread) != 0) g_hud_look = 2; }
 }

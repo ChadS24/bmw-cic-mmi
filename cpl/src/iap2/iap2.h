@@ -221,6 +221,9 @@ struct iap2_callbacks {
    * and asks for the mute status with the communications updates. A rejected identification is sent again without
    * them, as with the vehicle's status: first without the DTMF, then without all. */
   int (*call_control)(void *user);
+  /* Asked the same way: non-zero has the route guidance component declare what the phone wants before it sends its
+   * lane guidance (0x5204, among the messages received), and is given up the same way if the phone rejects it. */
+  int (*lane_guidance)(void *user);
   /* Asked when the Bluetooth link's control_timeout_ms has expired. Return
    * non-zero to keep the link (DiPlay: an AirPlay session is active and has
    * rendered a frame); it is then asked again every five minutes. Without

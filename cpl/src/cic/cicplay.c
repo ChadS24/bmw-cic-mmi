@@ -71,6 +71,7 @@
 #include "iap2/iap2_wire.h"
 #include "net/cp_carstatus.h"
 #include "phone_status.h"
+#include "lane_guidance.h"
 #include "net/cp_net.h"
 #include "audio.h"
 #include "audio_dra300.h"
@@ -1312,6 +1313,22 @@ static int g_rg_link = -1;                          /* the iAP2 link the guidanc
  * guidance. */
 static struct cpl_route g_rg_route = {-1, -1, -1, "", ""};
 static int g_rg_route_told;                         /* the log said once per session that it comes */
+/* The lane pictures the phone has sent (0x5204, lane_guidance.h; only with CPLSET/lanes.on), each in the place of
+ * its number; which one is current, and whether it is to be shown, the route guidance update says (0x5201: 16, 18). */
+#define RG_LANE_PICTURES 8
+static struct cpl_lane_picture g_rg_lanes[RG_LANE_PICTURES];
+static int g_rg_lane_now = -1, g_rg_lane_show, g_rg_lanes_set, g_rg_lanes_told;
+
+static void rg_lanes_clear_locked(void)
+{
+    int i;
+    for (i = 0; i < RG_LANE_PICTURES; i++)
+        cpl_lanes_clear(&g_rg_lanes[i]);
+    g_rg_lane_now = -1;
+    g_rg_lane_show = 0;
+    g_rg_lanes_set = 1;
+    g_rg_lanes_told = 0;
+}
 
 static void rg_clear_locked(void)
 {
@@ -1324,6 +1341,7 @@ static void rg_clear_locked(void)
     cpl_route_clear(&g_rg_route);
     g_rg_route_told = 0;
     cp_carstatus_route(NULL, 0);
+    rg_lanes_clear_locked();
 }
 
 static void rg_clear(void)
@@ -1376,6 +1394,23 @@ static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, siz
         return;
     }
     g_rg_link = (int)link;
+    if (!g_rg_lanes_set)
+        rg_lanes_clear_locked();
+    if (id == 0x5204) {                             /* a lane picture, kept until its number is the current one */
+        struct cpl_lane_picture pic;
+        int lanes_told = -1;
+        if (cpl_lanes_parse(&pic, body, len) == 1 && pic.index >= 0) {
+            g_rg_lanes[pic.index % RG_LANE_PICTURES] = pic;
+            if (!g_rg_lanes_told) {
+                g_rg_lanes_told = 1;
+                lanes_told = pic.n;
+            }
+        }
+        pthread_mutex_unlock(&g_rg_lock);
+        if (lanes_told >= 0)
+            LOGI(TAG, "route guidance: the phone sends lanes (the first picture has %d)", lanes_told);
+        return;
+    }
     if (id == 0x5202) {
         if (iap2_param_find(body, len, 1, &p) == 1 && iap2_param_u16(&p, &v) == 0) {
             struct rg_maneuver *m = &g_rg[v % RG_MANEUVERS];
@@ -1408,6 +1443,10 @@ static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, siz
             g_rg_unit = b;
         if (iap2_param_find(body, len, 13, &p) == 1)
             g_rg_next = p.len >= 2 ? (p.data[0] << 8 | p.data[1]) : -1;
+        if (iap2_param_find(body, len, 16, &p) == 1 && (p.len == 1 || p.len == 2))
+            g_rg_lane_now = p.len == 2 ? p.data[0] << 8 | p.data[1] : p.data[0];
+        if (iap2_param_find(body, len, 18, &p) == 1 && p.len >= 1)
+            g_rg_lane_show = p.data[p.len - 1] != 0;
         if (g_rg_state == 0) {
             g_rg_next = -1;
             g_rg_distance[0] = '\0';
@@ -1415,6 +1454,11 @@ static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, siz
         /* The same update's destination and what is left to it. No guidance (0) or arrived (2): no route. */
         cpl_route_merge(&g_rg_route, body, len);
         if (g_rg_state == 0 || g_rg_state == 2) {
+            int i;
+            for (i = 0; i < RG_LANE_PICTURES; i++)  /* the next route numbers its lane pictures anew */
+                cpl_lanes_clear(&g_rg_lanes[i]);
+            g_rg_lane_now = -1;
+            g_rg_lane_show = 0;
             cpl_route_clear(&g_rg_route);
             route_page = 2;
         } else if (cpl_route_told(&g_rg_route)) {
@@ -1449,6 +1493,19 @@ int cicplay_guidance(struct cpl_guidance *g)
         g->unit = g_rg_unit;
         snprintf(g->distance, sizeof(g->distance), "%s", g_rg_distance);
         snprintf(g->road, sizeof(g->road), "%s", m->road);
+        if (g_rg_lanes_set && g_rg_lane_show && g_rg_lane_now >= 0) {
+            const struct cpl_lane_picture *pic = &g_rg_lanes[g_rg_lane_now % RG_LANE_PICTURES];
+            int i, k;
+            if (pic->index == g_rg_lane_now)
+                for (i = 0; i < pic->n && i < 8; i++) {
+                    g->lane[i].status = pic->lane[i].status;
+                    g->lane[i].angle = pic->lane[i].angle;
+                    g->lane[i].more = pic->lane[i].more < 2 ? pic->lane[i].more : 2;
+                    for (k = 0; k < g->lane[i].more; k++)
+                        g->lane[i].other[k] = pic->lane[i].other[k];
+                    g->lanes = i + 1;
+                }
+        }
     }
     pthread_mutex_unlock(&g_rg_lock);
     return 1;
@@ -1487,6 +1544,17 @@ static void phone_update(enum iap2_link link, uint16_t id, const uint8_t *body, 
 static struct cpl_calls g_calls;                    /* g_phone_lock */
 static int g_calls_set;
 static unsigned g_call_msg_down;                    /* keys whose press went as a message: g_lock */
+
+/* With CPLSET/lanes.on the phone is asked for its lane guidance (iap2.h, lane_guidance). iAP2 thread. */
+static int on_lane_guidance(void *user)
+{
+    FILE *f = fopen(CPL_LANES_ON, "r");
+    (void)user;
+    if (!f)
+        return 0;
+    fclose(f);
+    return 1;
+}
 
 static int on_call_control(void *user)
 {
@@ -1688,7 +1756,7 @@ static void vs_flush(void)
 static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const uint8_t *body, size_t len)
 {
     cpl_meta_on_iap2_message(user, link, id, body, len);
-    if (id == 0x5201 || id == 0x5202)
+    if (id == 0x5201 || id == 0x5202 || id == 0x5204)
         rg_update(link, id, body, len);
     else if (id == 0xAE01 || id == 0x4158)
         phone_update(link, id, body, len);
@@ -2345,6 +2413,7 @@ static void *worker(void *arg)
         .on_location_wanted = on_location_wanted,
         .vehicle_caps = on_vehicle_caps,
         .call_control = on_call_control,
+        .lane_guidance = on_lane_guidance,
         .on_vehicle_status_wanted = on_vehicle_status_wanted,
     };
 

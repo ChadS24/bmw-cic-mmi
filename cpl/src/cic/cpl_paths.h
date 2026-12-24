@@ -414,6 +414,10 @@ struct cpl_location {
 /* Answer, end and mute go to the phone as iAP2 messages instead of telephony keys, and hold and DTMF tones can be
  * sent (buttons.txt: hold, dtmf_0 ...). */
 #define CPL_CALLCONTROL_ON CPL_DIR "/callcontrol.on"
+/* The phone is asked for its lane guidance, and the cluster shows the lanes in BMW's lane areas (with arrows.on). */
+#define CPL_LANES_ON CPL_DIR "/lanes.on"
+/* Where the lanes are drawn in the cluster's lane area, if not where they are by default: "x y width height". */
+#define CPL_LANES_TXT CPL_DIR "/lanes.txt"
 /* HmiMain's CarData properties as libcicplay keeps them for the page (cicplay_car_text): their numbers are below
  * CP_CDS_MAX (HmiMain has 1..94), a name and its JSON text are cut to these sizes. */
 #define CP_CDS_MAX 96
@@ -429,6 +433,16 @@ struct cpl_guidance {
     int active, type, has_angle, angle, left_hand, unit;
     char distance[12];
     char road[CPL_ROAD_BYTES];
+  /* The lanes before the maneuver, from the left, where the phone tells them (iAP2 0x5204, lane_guidance.h) and
+   * CPLSET/lanes.on asked for them: lanes of them (0: none to show), each with its status (0 not good, 1 good,
+   * 2 preferred, -1 not told), its main direction in degrees clockwise from straight on (1000: none) and up to
+   * two more. */
+  int lanes;
+  struct {
+    signed char status;
+    unsigned char more;
+    short angle, other[2];
+  } lane[8];
 };
 
 

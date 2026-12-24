@@ -318,6 +318,7 @@ const char *iap2_message_name(uint16_t message_id)
     case 0x5200: return "start-route-guidance-updates";
     case 0x5201: return "route-guidance-update";
     case 0x5202: return "route-guidance-maneuver-update";
+    case 0x5204: return "route-guidance-lane-information";
     case 0x5702: return "request-wifi-configuration";
     case 0x5703: return "accessory-wifi-configuration";
     case 0xAA00: return "request-certificate";

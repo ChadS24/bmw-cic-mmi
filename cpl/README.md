@@ -287,9 +287,31 @@ reports and logs from other builds and other instrument clusters are welcome. Wi
 with "2" and then a right arrow with "1" show for 12 seconds each after a Connect, without a route: a test of the
 channel that needs no drive.
 
-Lanes are not drawn. BMW's navigation shows its lane recommendation in two more areas of the same display
-("1.LaneGuidance", "2.LaneGuidance"), which it fills with vector graphics, and whether a cluster has them differs.
-`plugin.log` says it for this one: `cluster arrows: BMW's lane areas 1=... 2=... (0: this cluster made none)`.
+### Lanes (`CPLSET/lanes.on`)
+
+With the switch `lanes.on` (an empty file) beside `arrows.on`, the cluster also shows the lanes before a maneuver, as
+the phone tells them: an arrow for each lane, thick for a lane the phone prefers, thinner for one that will do, thin
+for the others, with a lane's other directions as thin arms. At most six lanes are drawn; with more, the six around
+the preferred ones.
+
+- **The phone** is asked for its lane guidance when the plugin identifies itself over the CarPlay link (two more
+  numbers in the route guidance component, one more message). Should a phone reject that, the plugin identifies again
+  without it in the same moment and leaves it out until the CIC restarts. `cicplay.log`:
+  `identification-information ... +lane guidance`, then `route guidance: the phone sends lanes`.
+- **The cluster**: BMW's navigation shows its own lane recommendation in two areas of the display ("1.LaneGuidance",
+  "2.LaneGuidance"), filled through the same drawing commands as its arrows. The plugin draws its lanes there, into
+  the one not on show and then that one on show, as BMW does. They belong to the frame with the next road's name, so
+  lanes need a cluster whose guidance is in that frame. `plugin.log`: `cluster lanes: areas 9/10` (or why not), and
+  `cluster lanes: lanes 3 drawn 3 ...` for each picture.
+- **Where in the area** is the one thing not read from BMW's code: BMW's own lane pictures come from its map as
+  vector graphics, moved by numbers that suggest an area of about 150 x 43. That is where the lanes go by default. If
+  they sit wrong in a cluster, `CPLSET/lanes.txt` with `x y width height` (for example `0 0 150 43`) puts them
+  elsewhere, and with `arrowtest.on` the test after each Connect shows three lanes with the edges of that box drawn
+  around them, so one look tells.
+
+What the phone sends is read as iOS names it (`src/cic/lane_guidance.h`), not yet from a capture of our own: that the
+lanes count from the left and a direction is in degrees clockwise from straight on is taken from there. Not tried in a
+car.
 
 ## Languages
 

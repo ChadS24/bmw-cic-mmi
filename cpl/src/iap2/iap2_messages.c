@@ -152,7 +152,7 @@ static void put_identity(struct iap2_buf *b, const struct identity *id, const ui
 
 /* The components after the transport ones: the vehicle's, location, then route guidance. */
 static void put_components(struct iap2_buf *b, const char *name, int with_location,
-                           const struct iap2_vehicle_caps *vehicle)
+                           const struct iap2_vehicle_caps *vehicle, int lanes)
 {
     size_t group;
     if (vehicle) {
@@ -187,6 +187,10 @@ static void put_components(struct iap2_buf *b, const char *name, int with_locati
     iap2_put_u16(b, 2, 64); /* MaxCurrentRoadNameLength */
     iap2_put_u16(b, 4, 64); /* MaxAfterManeuverRoadNameLength */
     iap2_put_u16(b, 6, 8);  /* MaxGuidanceManeuverStorageCapacity */
+    if (lanes) {
+        iap2_put_u16(b, 7, 64); /* MaxLaneGuidanceDescriptionLength */
+        iap2_put_u16(b, 8, 6);  /* MaxLaneGuidanceStorageCapacity: lane pictures ahead */
+    }
     iap2_group_end(b, group);
 }
 
@@ -194,12 +198,12 @@ static void put_components(struct iap2_buf *b, const char *name, int with_locati
  * state updates, which both lists always have. */
 static size_t put_call_messages(uint16_t *sent, size_t n, int calls)
 {
-    if (calls) {
+    if (calls & IAP2_ID_CALLS) {
         sent[n++] = IAP2_MSG_ACCEPT_CALL;
         sent[n++] = IAP2_MSG_END_CALL;
         sent[n++] = IAP2_MSG_HOLD_STATUS_UPDATE;
         sent[n++] = IAP2_MSG_MUTE_STATUS_UPDATE;
-        if (calls & 2)
+        if (calls & IAP2_ID_DTMF)
             sent[n++] = IAP2_MSG_SEND_DTMF;
     }
     return n;
@@ -217,7 +221,7 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
 
     /* With location, DiPlay inserts its messages after the base lists and
      * before the wireless-only ones. The vehicle status' go after them. */
-    uint16_t sent[IAP2_WIRELESS_MESSAGES_SENT_COUNT + 7], received[IAP2_WIRELESS_MESSAGES_RECEIVED_COUNT + 4];
+    uint16_t sent[IAP2_WIRELESS_MESSAGES_SENT_COUNT + 7], received[IAP2_WIRELESS_MESSAGES_RECEIVED_COUNT + 5];
     size_t sent_count = 0, received_count = 0;
     for (size_t i = 0; i < IAP2_WIRELESS_MESSAGES_SENT_COUNT; i++) {
         if (IAP2_WIRELESS_MESSAGES_SENT[i] == IAP2_MSG_ACCESSORY_WIFI_CONFIGURATION) {
@@ -239,6 +243,8 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
                 received[received_count++] = IAP2_MSG_START_VEHICLE_STATUS_UPDATES;
                 received[received_count++] = IAP2_MSG_STOP_VEHICLE_STATUS_UPDATES;
             }
+            if (calls & IAP2_ID_LANES)
+                received[received_count++] = IAP2_MSG_ROUTE_GUIDANCE_LANE_INFORMATION;
         }
         received[received_count++] = IAP2_WIRELESS_MESSAGES_RECEIVED[i];
     }
@@ -262,7 +268,7 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
     iap2_put_void(b, 4);             /* TransportSupportsCarPlay (omit 5 = TransportSupportsThemeAssets / Ultra) */
     iap2_group_end(b, group);
 
-    put_components(b, c->name, with_location, vehicle);
+    put_components(b, c->name, with_location, vehicle, calls & IAP2_ID_LANES);
 }
 
 void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired_config *c,
@@ -272,7 +278,7 @@ void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired
                                 c->serial,   c->firmware_version, c->hardware_version,
                                 c->language, c->ea_protocol};
     /* Here the location messages simply go at the end of each list, and the vehicle status' after them. */
-    uint16_t sent[IAP2_WIRED_MESSAGES_SENT_COUNT + 7], received[IAP2_WIRED_MESSAGES_RECEIVED_COUNT + 4];
+    uint16_t sent[IAP2_WIRED_MESSAGES_SENT_COUNT + 7], received[IAP2_WIRED_MESSAGES_RECEIVED_COUNT + 5];
     size_t sent_count = IAP2_WIRED_MESSAGES_SENT_COUNT;
     size_t received_count = IAP2_WIRED_MESSAGES_RECEIVED_COUNT;
     memcpy(sent, IAP2_WIRED_MESSAGES_SENT, sizeof(IAP2_WIRED_MESSAGES_SENT));
@@ -288,6 +294,8 @@ void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired
         received[received_count++] = IAP2_MSG_STOP_VEHICLE_STATUS_UPDATES;
     }
     sent_count = put_call_messages(sent, sent_count, calls);
+    if (calls & IAP2_ID_LANES)
+        received[received_count++] = IAP2_MSG_ROUTE_GUIDANCE_LANE_INFORMATION;
     put_identity(b, &id, sent, sent_count, received, received_count, 2);
 
     size_t group = iap2_group_begin(b, 16); /* USBHostTransport */
@@ -298,7 +306,7 @@ void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired
     iap2_put_void(b, 4);                    /* isAvailable */
     iap2_group_end(b, group);
 
-    put_components(b, c->name, with_location, vehicle);
+    put_components(b, c->name, with_location, vehicle, calls & IAP2_ID_LANES);
 }
 
 void iap2_build_location(struct iap2_buf *b, const char *nmea)

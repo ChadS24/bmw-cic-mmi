@@ -193,7 +193,7 @@ static void log_rejection(struct link_run *run, const struct iap2_message *msg)
 /* What this build can add to the identification the phone always accepted (callbacks vehicle_caps, call_control).
  * The phone rejected an identification with one of them: that one is not declared again while this process lives
  * (until the CIC restarts), so that the next sessions identify as they always did. */
-enum { EXTRA_VEHICLE = 1, EXTRA_CALLS = 2, EXTRA_DTMF = 4 };
+enum { EXTRA_VEHICLE = 1, EXTRA_CALLS = 2, EXTRA_DTMF = 4, EXTRA_LANES = 8 };
 static int g_rejected;
 
 /* 0x1D01, with the extras that are to be declared: *extras says which were. */
@@ -214,7 +214,10 @@ static struct outcome send_identification(struct link_run *run, int64_t deadline
         if ((calls & 2) && !(g_rejected & EXTRA_DTMF))
             *extras |= EXTRA_DTMF;
     }
-    calls = *extras & EXTRA_CALLS ? (*extras & EXTRA_DTMF ? 3 : 1) : 0;
+    if (here && !(g_rejected & EXTRA_LANES) && c->callbacks.lane_guidance && c->callbacks.lane_guidance(c->user))
+        *extras |= EXTRA_LANES;
+    calls = (*extras & EXTRA_CALLS ? IAP2_ID_CALLS : 0) | (*extras & EXTRA_DTMF ? IAP2_ID_DTMF : 0) |
+            (*extras & EXTRA_LANES ? IAP2_ID_LANES : 0);
     iap2_buf_init(&body);
     if (c->wired)
         iap2_build_identification_wired(&body, &c->wired_config, c->wired_config.location,
@@ -232,15 +235,15 @@ static struct outcome send_identification(struct link_run *run, int64_t deadline
     struct outcome sent = send_message(run, IAP2_MSG_IDENTIFICATION_INFORMATION, &body, left);
     if (sent.done)
         return sent;
-    LOGI(run->tag, "iap2 tx=0x1d01 identification-information bytes=%zu%s%s%s", bytes,
+    LOGI(run->tag, "iap2 tx=0x1d01 identification-information bytes=%zu%s%s%s%s", bytes,
          *extras & EXTRA_VEHICLE ? " +vehicle status" : "", *extras & EXTRA_CALLS ? " +call commands" : "",
-         *extras & EXTRA_DTMF ? " +DTMF" : "");
+         *extras & EXTRA_DTMF ? " +DTMF" : "", *extras & EXTRA_LANES ? " +lane guidance" : "");
     return CONTINUE;
 }
 
 static struct outcome identify(struct link_run *run)
 {
-    int extras = 0, names_vehicle = 0;
+    int extras = 0, names_vehicle = 0, names_guidance = 0;
     int64_t budget = remaining_ms(run, 0);
     if (budget == 0)
         return ended(IAP2_CLOSE_TIMED_OUT, "Timed out during wireless iAP2 control bring-up");
@@ -269,6 +272,7 @@ static struct outcome identify(struct link_run *run)
             log_rejection(run, &msg);
             names_vehicle = iap2_param_find(msg.body, msg.len, 20, &p) == 1 ||
                             iap2_param_find(msg.body, msg.len, 21, &p) == 1;
+            names_guidance = iap2_param_find(msg.body, msg.len, 30, &p) == 1;
         }
         iap2_message_free(&msg);
 
@@ -289,15 +293,17 @@ static struct outcome identify(struct link_run *run)
         case IAP2_MSG_IDENTIFICATION_REJECTED:
             if (extras) {
                 /* What this build added to an identification the phone otherwise accepts: once more without one
-                 * of them. The vehicle's status if the phone names its components; else the least sure first. */
+                 * of them. The one whose component the phone names; else the least sure first. */
                 int drop = names_vehicle && (extras & EXTRA_VEHICLE) ? EXTRA_VEHICLE
+                           : names_guidance && (extras & EXTRA_LANES) ? EXTRA_LANES
                            : extras & EXTRA_DTMF ? EXTRA_DTMF
+                           : extras & EXTRA_LANES ? EXTRA_LANES
                            : extras & EXTRA_CALLS ? EXTRA_CALLS : EXTRA_VEHICLE;
                 g_rejected |= drop;
                 LOGW(run->tag, "identification rejected with %s declared: sent again without it, and not declared "
                                "again until the CIC restarts",
                      drop == EXTRA_VEHICLE ? "the vehicle's status" : drop == EXTRA_DTMF ? "the DTMF"
-                                                                                           : "the call commands");
+                     : drop == EXTRA_LANES ? "the lane guidance" : "the call commands");
                 struct outcome sent = send_identification(run, deadline, &extras);
                 if (sent.done)
                     return sent;

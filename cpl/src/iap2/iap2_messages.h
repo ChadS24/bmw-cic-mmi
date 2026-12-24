@@ -44,6 +44,7 @@ enum {
     IAP2_MSG_ROUTE_GUIDANCE_UPDATE = 0x5201,
     IAP2_MSG_ROUTE_GUIDANCE_MANEUVER_UPDATE = 0x5202,
     IAP2_MSG_STOP_ROUTE_GUIDANCE_UPDATES = 0x5203,
+    IAP2_MSG_ROUTE_GUIDANCE_LANE_INFORMATION = 0x5204,
 
     IAP2_MSG_REQUEST_ACCESSORY_WIFI_CONFIGURATION = 0x5702,
     IAP2_MSG_ACCESSORY_WIFI_CONFIGURATION = 0x5703,
@@ -103,8 +104,13 @@ int iap2_parse_mac(const char *text, uint8_t out[6]);
  * none. */
 void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_config *config,
                                int with_location, const struct iap2_vehicle_caps *vehicle, int calls);
-/* 0x1D01 IdentificationInformation, wired variant. calls (both variants): non-zero declares the call commands
- * among the messages sent, with bit 1 the DTMF too. */
+/* 0x1D01 IdentificationInformation, wired variant. calls (both variants): bit 0 declares the call commands among
+ * the messages sent, with bit 1 the DTMF too; bit 2 the lane guidance: 0x5204 among the messages received and, in
+ * the route guidance component, 7 MaxLaneGuidanceDescriptionLength and 8 MaxLaneGuidanceStorageCapacity, without
+ * which the phone sends none. */
+#define IAP2_ID_CALLS 1
+#define IAP2_ID_DTMF 2
+#define IAP2_ID_LANES 4
 void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired_config *config,
                                      int with_location, const struct iap2_vehicle_caps *vehicle, int calls);
 /* A call command's body: parameter 0, one byte. 0x415B AcceptCall and 0x415C EndCall: the action, 0 (accept, or hold
