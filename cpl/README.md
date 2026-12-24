@@ -287,6 +287,10 @@ reports and logs from other builds and other instrument clusters are welcome. Wi
 with "2" and then a right arrow with "1" show for 12 seconds each after a Connect, without a route: a test of the
 channel that needs no drive.
 
+Lanes are not drawn. BMW's navigation shows its lane recommendation in two more areas of the same display
+("1.LaneGuidance", "2.LaneGuidance"), which it fills with vector graphics, and whether a cluster has them differs.
+`plugin.log` says it for this one: `cluster arrows: BMW's lane areas 1=... 2=... (0: this cluster made none)`.
+
 ## Languages
 
 The CarPlay page follows the language set on the CIC: the button labels, the settings page with its title and the

@@ -35,6 +35,12 @@ enum { HUDR_BYTES = 3684, HUDR_VPTR = 0x09ad6238, HUDR_VPTR24 = 0x09ad63ec, HUDR
  * to +2992; TopFrame2 has none). BMW sends it if +2820 is 0 or +2952 is not, else an empty text and "suppressed coming
  * street due to coding fCOMINGSTREET_KOMBI_HUD inactive". */
 enum { HUDR_STREET = 2992, HUDR_STREET_IF_0 = 2820, HUDR_STREET_IF_SET = 2952 };
+/* More of what BMW's navigation creates in the cluster (createHUDInstancesForNavi, 0x089c8c98: "Bargraph",
+ * "1.LaneGuidance", "2.LaneGuidance", "1.DecreasingArrow", "2.DecreasingArrow"), where it keeps their numbers
+ * (0x089cda3a logs them as mBargraphInstanceID ...): 0 where the cluster made none. Only read and logged: nothing is
+ * drawn into them. BMW draws its lanes there as vector graphics (CPLrHUDRenderer, 0x089c5320 actDrawLG: a background
+ * and paths of points with a stroke and a fill, "drawing LR with %d points to instance %d"), which is not read yet. */
+enum { HUDR_BARGRAPH = 3012, HUDR_LANE1 = 3016, HUDR_LANE2 = 3020, HUDR_SHRINK1 = 3024, HUDR_SHRINK2 = 3028 };
 static unsigned hud_word(const unsigned char* p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 static int hud_is_renderer(const unsigned char* o) {
     return hud_word(o) == HUDR_VPTR && hud_word(o + 24) == HUDR_VPTR24 && hud_word(o + 76) == HUDR_VPTR76;

@@ -4196,6 +4196,13 @@ static void* hud_look_thread(void*) {
             n = put_str(t, n, " connected="); n = put_int(t, n, (int)hud_word(o + 2848)); n = put_str(t, n, " areas=");
             for (int k = HUDR_FRAME; k <= 3092 && n < 220; k += 4) { n = put_int(t, n, (int)hud_word(o + k)); t[n++] = ' '; }
             t[n] = 0; clog(t);
+            /* Whether this cluster has BMW's lane areas at all (hud_arrow.h): what lanes in the cluster would need. */
+            n = put_str(t, 0, "cluster arrows: BMW's lane areas 1="); n = put_int(t, n, (int)hud_word(o + HUDR_LANE1));
+            n = put_str(t, n, " 2="); n = put_int(t, n, (int)hud_word(o + HUDR_LANE2));
+            n = put_str(t, n, " bargraph="); n = put_int(t, n, (int)hud_word(o + HUDR_BARGRAPH));
+            n = put_str(t, n, " shrinking arrows="); n = put_int(t, n, (int)hud_word(o + HUDR_SHRINK1));
+            n = put_str(t, n, "/"); n = put_int(t, n, (int)hud_word(o + HUDR_SHRINK2));
+            n = put_str(t, n, " (0: this cluster made none)"); t[n] = 0; clog(t);
         }
         n = put_str(t, 0, own ? "cluster arrows: areas from this cluster:" : "cluster arrows: areas not read:");
         n = put_str(t, n, " frame="); n = put_int(t, n, HUD_AREA); n = put_str(t, n, " arrow="); n = put_int(t, n, HUD_BUF_A);
