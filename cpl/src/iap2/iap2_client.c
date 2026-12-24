@@ -42,6 +42,7 @@ struct link_run {
     struct deadline deadline;
     enum iap2_stage stage; /* guarded by client->lock */
     int location_wanted;   /* phone sent 0xFFFA; guarded by client->lock */
+    int vehicle_wanted;    /* phone sent 0xA100; guarded by client->lock */
     unsigned periodic_logged; /* bitmask for first-seen periodic rx INFO log */
 };
 
@@ -187,9 +188,43 @@ static void log_rejection(struct link_run *run, const struct iap2_message *msg)
     LOGE(run->tag, "iap2 rx=0x1d03 identification-rejected parameters:%s", ids[0] ? ids : " none");
 }
 
-static struct outcome identify(struct link_run *run)
+/* The phone rejected an identification that declared the vehicle's status: not declared again while this process
+ * lives (until the CIC restarts), so that the next sessions identify as they always did. */
+static int g_vehicle_rejected;
+
+/* 0x1D01, with the vehicle's status where it is to be declared: *with_vehicle says whether it was. */
+static struct outcome send_identification(struct link_run *run, int64_t deadline, int *with_vehicle)
 {
     struct iap2_client *c = run->client;
+    struct iap2_vehicle_caps caps = {0, 0, -1};
+    struct iap2_buf body;
+    *with_vehicle = !g_vehicle_rejected && (c->wired || run->link == IAP2_LINK_TUNNEL) &&
+                    c->callbacks.vehicle_caps && c->callbacks.vehicle_caps(c->user, &caps) == 1;
+    iap2_buf_init(&body);
+    if (c->wired)
+        iap2_build_identification_wired(&body, &c->wired_config, c->wired_config.location,
+                                        *with_vehicle ? &caps : NULL);
+    else
+        iap2_build_identification(&body, &c->config,
+                                  c->config.location && run->link == IAP2_LINK_TUNNEL,
+                                  *with_vehicle ? &caps : NULL);
+    size_t bytes = body.len;
+    int64_t left = deadline - iap2_now_ms();
+    if (left <= 0) {
+        iap2_buf_free(&body);
+        return ended(IAP2_CLOSE_TIMED_OUT, "iAP2 identification timed out");
+    }
+    struct outcome sent = send_message(run, IAP2_MSG_IDENTIFICATION_INFORMATION, &body, left);
+    if (sent.done)
+        return sent;
+    LOGI(run->tag, "iap2 tx=0x1d01 identification-information bytes=%zu%s", bytes,
+         *with_vehicle ? " (with the vehicle's status)" : "");
+    return CONTINUE;
+}
+
+static struct outcome identify(struct link_run *run)
+{
+    int with_vehicle = 0;
     int64_t budget = remaining_ms(run, 0);
     if (budget == 0)
         return ended(IAP2_CLOSE_TIMED_OUT, "Timed out during wireless iAP2 control bring-up");
@@ -220,30 +255,25 @@ static struct outcome identify(struct link_run *run)
         switch (id) {
         case IAP2_MSG_START_IDENTIFICATION: {
             LOGI(run->tag, "iap2 rx=0x1d00 start-identification");
-            struct iap2_buf body;
-            iap2_buf_init(&body);
-            if (c->wired)
-                iap2_build_identification_wired(&body, &c->wired_config, c->wired_config.location);
-            else
-                iap2_build_identification(&body, &c->config,
-                                          c->config.location && run->link == IAP2_LINK_TUNNEL);
-            size_t bytes = body.len;
-            left = deadline - iap2_now_ms();
-            if (left <= 0) {
-                iap2_buf_free(&body);
-                return ended(IAP2_CLOSE_TIMED_OUT, "iAP2 identification timed out");
-            }
-            struct outcome sent =
-                send_message(run, IAP2_MSG_IDENTIFICATION_INFORMATION, &body, left);
+            struct outcome sent = send_identification(run, deadline, &with_vehicle);
             if (sent.done)
                 return sent;
-            LOGI(run->tag, "iap2 tx=0x1d01 identification-information bytes=%zu", bytes);
             break;
         }
         case IAP2_MSG_IDENTIFICATION_ACCEPTED:
             LOGI(run->tag, "iap2 rx=0x1d02 identification-accepted");
             return CONTINUE;
         case IAP2_MSG_IDENTIFICATION_REJECTED:
+            if (with_vehicle) {
+                /* What this build added to an identification the phone otherwise accepts: once more without it. */
+                g_vehicle_rejected = 1;
+                LOGW(run->tag, "identification rejected with the vehicle's status declared: sent again without "
+                               "it, and not declared again until the CIC restarts");
+                struct outcome sent = send_identification(run, deadline, &with_vehicle);
+                if (sent.done)
+                    return sent;
+                break;
+            }
             return ended(IAP2_CLOSE_IDENTIFICATION_REJECTED, "iPhone sent IdentificationRejected");
         default:
             /* As DiPlay: anything else at this point is fatal. */
@@ -551,6 +581,17 @@ static struct outcome control_loop(struct link_run *run)
             pthread_mutex_unlock(&c->lock);
             if (c->callbacks.on_location_wanted)
                 c->callbacks.on_location_wanted(c->user, wanted);
+            break;
+        }
+        case IAP2_MSG_START_VEHICLE_STATUS_UPDATES:
+        case IAP2_MSG_STOP_VEHICLE_STATUS_UPDATES: {
+            int wanted = msg.id == IAP2_MSG_START_VEHICLE_STATUS_UPDATES;
+            LOGI(run->tag, "iap2 rx=0x%04x %s-vehicle-status-updates", msg.id, wanted ? "start" : "stop");
+            pthread_mutex_lock(&c->lock);
+            run->vehicle_wanted = wanted;
+            pthread_mutex_unlock(&c->lock);
+            if (c->callbacks.on_vehicle_status_wanted)
+                c->callbacks.on_vehicle_status_wanted(c->user, wanted);
             break;
         }
         default: {
@@ -967,6 +1008,26 @@ int iap2_send_location(struct iap2_client *c, const char *nmea)
         if (!body.failed)
             rc = iap2_channel_send(run->channel, IAP2_MSG_LOCATION_INFORMATION, body.data,
                                    body.len, 1000);
+        iap2_buf_free(&body);
+    }
+    pthread_mutex_unlock(&c->lock);
+    return rc;
+}
+
+int iap2_send_vehicle_status(struct iap2_client *c, int range_km, int range_warning)
+{
+    if (!c || (range_km < 0 && range_warning < 0))
+        return -1;
+    int rc = -1;
+    /* The lock keeps the run alive for the duration of the send. */
+    pthread_mutex_lock(&c->lock);
+    struct link_run *run = c->wired ? c->usb : c->tunnel;
+    if (run && run->vehicle_wanted) {
+        struct iap2_buf body;
+        iap2_buf_init(&body);
+        iap2_build_vehicle_status(&body, range_km, range_warning);
+        if (!body.failed && body.len)
+            rc = iap2_channel_send(run->channel, IAP2_MSG_VEHICLE_STATUS_UPDATE, body.data, body.len, 1000);
         iap2_buf_free(&body);
     }
     pthread_mutex_unlock(&c->lock);

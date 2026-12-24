@@ -404,6 +404,9 @@ struct cpl_location {
 #define CPL_ARROWS_ON CPL_DIR "/arrows.on" /* exists = the phone's turn arrows in the instrument cluster */
 /* exists = every value of HmiMain's CarData service on the status page's /cardata (cpl_hmi.cpp, cds_tick) */
 #define CPL_CARDATA_ON CPL_DIR "/cardata.on"
+/* The phone is told the car's range and, where it is read, the fuel's reserve as its range warning (iAP2 vehicle
+ * status). Its first word may name the engine: gasoline, diesel, electric or cng. */
+#define CPL_VEHICLESTATUS_ON CPL_DIR "/vehiclestatus.on"
 /* HmiMain's CarData properties as libcicplay keeps them for the page (cicplay_car_text): their numbers are below
  * CP_CDS_MAX (HmiMain has 1..94), a name and its JSON text are cut to these sizes. */
 #define CP_CDS_MAX 96
@@ -445,6 +448,7 @@ enum cp_car_value {
   CP_CAR_BATTERY,
   CP_CAR_PARKING_BRAKE,
   CP_CAR_ENGINE,
+  CP_CAR_RESERVE, /* the fuel's reserve as HmiMain's sensors.fuel tells it: 0, or 1 in the reserve */
   CP_CAR_LANG,    /* CPL_LANG_* (cpl_i18n.h) */
   CP_CAR_UNIT_FUEL,     /* as set in the car: 2 UK gallons, 3 US gallons, else litres */
   CP_CAR_UNIT_DISTANCE, /* 2 miles, else km */

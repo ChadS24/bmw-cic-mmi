@@ -199,6 +199,8 @@ static int is_loggable_body(uint16_t id)
     case IAP2_MSG_POWER_SOURCE_UPDATE:
     case IAP2_MSG_START_LOCATION_INFORMATION:
     case IAP2_MSG_STOP_LOCATION_INFORMATION:
+    case IAP2_MSG_START_VEHICLE_STATUS_UPDATES:
+    case IAP2_MSG_STOP_VEHICLE_STATUS_UPDATES:
         return 1;
     default:
         return 0;

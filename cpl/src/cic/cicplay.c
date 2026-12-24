@@ -94,6 +94,11 @@ static volatile int g_stop = 0;
 static volatile int g_closed = 0;          /* the wired iAP2 link ended */
 static volatile int g_video_ready = 0;     /* codec configuration seen this session */
 static volatile int g_location_wanted = 0;
+/* The vehicle's status for the phone (iAP2 0xA100..0xA102, with CPLSET/vehiclestatus.on): the range in km and the
+ * fuel's reserve as the plugin tells them (cicplay_car, HMI thread), -1 not known; the worker sends them. */
+static volatile int g_vs_range = -1, g_vs_reserve = -1;
+static volatile int g_vs_wanted = 0;       /* the phone asked for them */
+static volatile int g_vs_dirty = 0;        /* 1 something changed, 2 the phone asked: all that is known */
 static volatile int g_request_ui = 0;      /* phone -> car requestUI (OEM exit icon tapped) */
 static volatile int g_call_mode = 0;       /* modesChanged appStateID==2 (phoneCall) */
 static volatile int g_telephony_open = 0;  /* stream 100 audio_type=="telephony" open */
@@ -1486,6 +1491,86 @@ static void phone_link_closed(enum iap2_link link)
     pthread_mutex_unlock(&g_phone_lock);
 }
 
+/* ---- the vehicle's status for the phone ---- */
+/* With CPLSET/vehiclestatus.on the identification on the tunnel and USB links declares it (iap2.h, vehicle_caps): the
+ * range, which comes in every HmiMain build, and the range warning once the plugin has told the fuel's reserve (the
+ * builds where it is read). The file's first word may name the engine, which the car does not tell here: with it
+ * the phone also gets a VehicleInformationComponent. iAP2 thread. */
+static int on_vehicle_caps(void *user, struct iap2_vehicle_caps *caps)
+{
+    static const char *const kEngine[] = {"gasoline", "diesel", "electric", "cng"};
+    FILE *f = fopen(CPL_VEHICLESTATUS_ON, "r");
+    char word[16] = "";
+    int i;
+    (void)user;
+    if (!f)
+        return 0;
+    if (fscanf(f, "%15s", word) != 1)
+        word[0] = '\0';
+    fclose(f);
+    caps->range = 1;
+    caps->range_warning = g_vs_reserve >= 0;
+    caps->engine = -1;
+    for (i = 0; i < 4; i++)
+        if (strcmp(word, kEngine[i]) == 0)
+            caps->engine = i;
+    if (word[0] && caps->engine < 0)
+        LOGW(TAG, CPL_VEHICLESTATUS_ON ": its first word is none of gasoline, diesel, electric, cng: no engine told");
+    LOGI(TAG, "vehicle status: declared to the phone (range%s, engine %s)",
+         caps->range_warning ? ", range warning" : "; no range warning: the fuel's reserve is not known",
+         caps->engine >= 0 ? kEngine[caps->engine] : "not told");
+    return 1;
+}
+
+static void on_vehicle_status_wanted(void *user, int wanted)
+{
+    (void)user;
+    LOGI(TAG, "vehicle status %s by iPhone", wanted ? "requested" : "stopped");
+    g_vs_wanted = wanted;
+    if (wanted) {
+        g_vs_dirty = 2;
+        wake_worker();
+    }
+}
+
+/* Worker: what changed, at most once a second; all that is known when the phone has just asked. */
+static void vs_flush(void)
+{
+    static int sent_range = -1, sent_reserve = -1, told;
+    static long sent_ms;
+    int range, reserve, all, rc = -1;
+    long now;
+    if (!g_vs_wanted || !g_vs_dirty)
+        return;
+    now = mono_ms();
+    if (sent_ms && now - sent_ms < 1000)
+        return;                                     /* it stays to be sent */
+    all = g_vs_dirty == 2;
+    g_vs_dirty = 0;
+    range = g_vs_range;
+    reserve = g_vs_reserve;
+    if (all)
+        sent_range = sent_reserve = -1;
+    if (range == sent_range && reserve == sent_reserve)
+        return;
+    pthread_mutex_lock(&g_lock);
+    if (g_iap2)
+        rc = iap2_send_vehicle_status(g_iap2, range != sent_range ? range : -1, reserve != sent_reserve ? reserve : -1);
+    pthread_mutex_unlock(&g_lock);
+    sent_ms = now ? now : 1;
+    if (rc != 0) {
+        if (g_vs_wanted && !g_vs_dirty)
+            g_vs_dirty = 1;                         /* once more, a second on */
+        return;
+    }
+    sent_range = range;
+    sent_reserve = reserve;
+    if (!told) {
+        told = 1;
+        LOGI(TAG, "vehicle status: sent to the phone (range %d km, range warning %d; -1: not known)", range, reserve);
+    }
+}
+
 /* Every iAP2 message of the phone comes here (iAP2 thread): the now playing data to cpl_meta, which takes 0x5001 and
  * ignores the rest, the route guidance to rg_update, the phone's battery and signal to phone_update. Nothing of the
  * route is logged: it has street names and the destination. */
@@ -1958,6 +2043,7 @@ static void *worker(void *arg)
     hidden_screen_reset();
     pthread_mutex_lock(&g_lock);
     g_location_wanted = 0;
+    g_vs_wanted = 0;
     g_loc_logged_flags = ~0u;
     pthread_mutex_unlock(&g_lock);
     pthread_once(&g_wake_once, wake_init);
@@ -2143,6 +2229,8 @@ static void *worker(void *arg)
         .on_closed = on_iap2_closed,
         .on_message = on_iap2_message,
         .on_location_wanted = on_location_wanted,
+        .vehicle_caps = on_vehicle_caps,
+        .on_vehicle_status_wanted = on_vehicle_status_wanted,
     };
 
     if (wireless) {
@@ -2257,6 +2345,7 @@ static void *worker(void *arg)
         int steady = g_state == AIRPLAY_STATE_ACTIVE && !g_start_sent_ms && !g_screen_back_was &&
                      !g_hidden_since_ms && !g_want_key_frame && !g_want_catch_up;
         worker_wait(steady ? 500 : 200);
+        vs_flush();
         /* The dongle's RX has ended: nothing comes from the phone any more, and with screen mirroring no timeout would
            end the session. It ends now, also while waiting for the phone. */
         if (wireless && wireless_ctx && cp_wireless_dongle_gone(wireless_ctx)) {
@@ -2421,6 +2510,7 @@ stop:
         pending_bt = g_pending_bt_stream;
         g_pending_bt_stream = NULL;
         g_location_wanted = 0;
+        g_vs_wanted = 0;
         g_loc_logged_flags = ~0u;
         pthread_mutex_unlock(&g_lock);
         if (iap2)
@@ -2443,6 +2533,7 @@ stop:
         g_iap2 = NULL;
         g_airplay = NULL;
         g_location_wanted = 0;
+        g_vs_wanted = 0;
         g_loc_logged_flags = ~0u;
         pthread_mutex_unlock(&g_lock);
         if (iap2)
@@ -2694,7 +2785,22 @@ int cicplay_location(const struct cpl_location *loc)
 }
 
 /* Plugin thread (HMI): a value for the status page (enum cp_car_value). */
-void cicplay_car(int what, int v) { cp_carstatus_set((enum cp_car_value)what, v); }
+void cicplay_car(int what, int v)
+{
+    cp_carstatus_set((enum cp_car_value)what, v);
+    if (what == CP_CAR_RANGE || what == CP_CAR_RESERVE) {     /* also the phone's, if it asked (vs_flush) */
+        volatile int *to = what == CP_CAR_RANGE ? &g_vs_range : &g_vs_reserve;
+        int known = v >= 0 && v <= (what == CP_CAR_RANGE ? 3000 : 1) ? v : -1;
+        if (*to != known) {
+            *to = known;
+            if (g_vs_wanted) {
+                if (!g_vs_dirty)
+                    g_vs_dirty = 1;
+                wake_worker();
+            }
+        }
+    }
+}
 /* HmiMain's CarData property number id: its name and JSON text for the status page's /cardata (optional export). */
 void cicplay_car_text(int id, const char *name, const char *text) { cp_carstatus_cds(id, name, text); }
 

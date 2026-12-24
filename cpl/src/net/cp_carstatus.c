@@ -68,6 +68,7 @@ static const char kStyle[] =
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_value[] = {-1, -1, -1, -1, -1, -1,
                         -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, /* CP_CAR_DOOR_DRIVER .. CP_CAR_ENGINE */
+                        -1,                                             /* CP_CAR_RESERVE */
                         0, 0, 0};
 typedef char g_value_has_all[sizeof(g_value) / sizeof(g_value[0]) == CP_CAR_VALUES ? 1 : -1];
 static int g_fuel_most;              /* since the start, litres */
@@ -80,6 +81,7 @@ static time_t g_route_at;
 /* The most each value can be: more is "not known". */
 static const int kMost[] = {3000, 3000000, 200, CP_CAR_OPEN, CP_CAR_OPEN, 1,
                             255, 255, 127, 255, 127, 255, 255, 255, 1, 255, 255, 255, /* CP_CAR_DOOR_DRIVER .. CP_CAR_ENGINE */
+                            1,                                                        /* CP_CAR_RESERVE */
                             7, 255, 255};
 typedef char most_has_all[sizeof(kMost) / sizeof(kMost[0]) == CP_CAR_VALUES ? 1 : -1];
 
@@ -461,6 +463,7 @@ size_t cp_carstatus_page(char *buf, size_t cap, const struct tm *now)
             {CP_CAR_BATTERY, "Battery"},
             {CP_CAR_PARKING_BRAKE, "Parking brake"},
             {CP_CAR_ENGINE, "Engine status"},
+            {CP_CAR_RESERVE, "Fuel reserve"},
         };
         size_t i;
         int any = 0;

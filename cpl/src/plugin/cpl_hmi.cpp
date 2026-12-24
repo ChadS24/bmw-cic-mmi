@@ -4446,6 +4446,11 @@ static CarMore g_car_m[] = {
 static int g_car_more = 0;                                 /* this many of them are read */
 static long g_car_read = 0;
 static int g_car_x[2] = {-1, -1}, g_car_x_logged = 0;      /* two bytes beside the fuel level, meaning not known */
+/* The fuel signal's "reserve", as HmiMain's sensors.fuel has it ({"fuel":{"range":%hu,"reserve":%d,"tanklevel":%hu}},
+ * made by 0x08e2135c in B1107-501-1123S): CRangeTankStatus +136, four bytes (0x08be4500), beside the tank level's
+ * byte at +132 (0x08be44b0) and the range's two at +140 (0x08be4550). Read in that build only. 0 and 1 go on as they
+ * are, the phone's range warning (iAP2 vehicle status) among their users; another number is not known. */
+static int g_car_reserve = 0x7fffffff;
 static void car_take(int k, int raw) {
     if (raw == g_car_s[k].raw) return;
     g_car_s[k].raw = raw; clog_val(g_car_s[k].name, raw);
@@ -4479,6 +4484,13 @@ static void car_tick(long now) {
             int x = *(unsigned char*)(sig + 133 + i);
             if (x == g_car_x[i] || g_car_x_logged >= 100) continue;
             g_car_x[i] = x; ++g_car_x_logged; clog_val(i ? "car: fuel, unknown second" : "car: fuel, unknown first", x);
+        }
+        if (!k && g_cc == kCarCode1123S) {
+            int rs = *(int*)(sig + 136);
+            if (rs != g_car_reserve) {
+                g_car_reserve = rs; clog_val("car: fuel reserve", rs);
+                g_cp_car(CP_CAR_RESERVE, rs == 0 || rs == 1 ? rs : -1);
+            }
         }
         car_take(k, s.bytes == 1 ? (int)*(unsigned char*)(sig + s.value_at) : *(int*)(sig + s.value_at));
     }

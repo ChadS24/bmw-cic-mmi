@@ -168,6 +168,16 @@ struct iap2_wired_config {
   int location;
 };
 
+/* What of the vehicle's status the accessory can tell the phone: 0x1D01 gets a VehicleStatusComponent (21) with
+ * these, and with an engine a VehicleInformationComponent (20), and the three messages 0xA100..0xA102. The numbers
+ * and kinds are Apple's (MFi R29, 97.18, as luka-dev/mib2q-carplay-rgi's docs/connect-and-usb/VEHICLE_DATA_TO_PHONE.md
+ * and its vendored iap2-csm have them; that project saw an iPhone accept the component and start the updates). */
+struct iap2_vehicle_caps {
+  int range;         /* non-zero: the range, 0xA101 parameter 3 (u16, km) */
+  int range_warning; /* non-zero: the range warning, parameter 6 (bool) */
+  int engine;        /* 0 gasoline, 1 diesel, 2 electric, 3 CNG; negative: not told, no component 20 */
+};
+
 /* All optional. Called on iap2 threads, possibly before iap2_wireless_start
  * has returned: return promptly, and do not call iap2_client_stop from inside
  * one. iap2_attach_tunnel and iap2_close_bluetooth are safe to call from any
@@ -199,6 +209,13 @@ struct iap2_callbacks {
   /* The phone started (non-zero) or stopped wanting location: feed
    * iap2_send_location while it does. Tunnel and USB links only. */
   void (*on_location_wanted)(void *user, int wanted);
+  /* Asked at every identification on the tunnel and USB links: 1 fills *caps and has the vehicle's status
+   * declared, 0 declares nothing (as without this callback). If the phone rejects an identification that has it,
+   * the identification is sent again without, and it is not declared again while this process lives. */
+  int (*vehicle_caps)(void *user, struct iap2_vehicle_caps *caps);
+  /* The phone started (non-zero) or stopped wanting the vehicle's status: feed iap2_send_vehicle_status while it
+   * does. */
+  void (*on_vehicle_status_wanted)(void *user, int wanted);
   /* Asked when the Bluetooth link's control_timeout_ms has expired. Return
    * non-zero to keep the link (DiPlay: an AirPlay session is active and has
    * rendered a frame); it is then asked again every five minutes. Without
@@ -243,6 +260,9 @@ int iap2_attach_tunnel(struct iap2_client *client, struct cp_stream *tunnel);
  * 0, or -1 if the phone has not asked for location or the link is down. Any
  * thread except an iap2 callback. */
 int iap2_send_location(struct iap2_client *client, const char *nmea);
+/* 0xA101 VehicleStatusUpdate on the tunnel or USB link, if the phone asked for it: the range in km and the range
+ * warning (0 / 1); a negative one is left out, as what did not change may be. 0 sent, -1 not. */
+int iap2_send_vehicle_status(struct iap2_client *client, int range_km, int range_warning);
 
 /* Drops the Bluetooth link once the tunnel has taken over. Does not wait;
  * on_closed(IAP2_LINK_BLUETOOTH, IAP2_CLOSE_STOPPED) follows. */

@@ -126,6 +126,30 @@ The car does not tell the size of its tank. Put it in litres, e.g. `55`, in `CPL
 fuel bar goes by that number. Without the file, or with `0`, full is the most that has been in the tank, and the bar
 appears after the first refuelling (at least 10 litres more than the last time the page was opened).
 
+## The car's range for the phone (`CPLSET/vehiclestatus.on`)
+
+With a file `vehiclestatus.on` in `CPLSET/` on the stick (a switch: the installer copies it, and removes it again when
+the stick no longer has it), the phone is told the car's range in km and, in HmiMain `B1107-501-1123S`, whether the
+fuel is in its reserve, as iAP2's vehicle status: the plugin declares it when it identifies itself over the CarPlay
+link (wired, and wireless once the session runs), the phone asks for it, and from then on it gets what changes, at
+most once a second. What the phone does with it is Apple's: a range warning is what lets Maps offer a fuel stop. It
+has not been seen in a car with this plugin yet.
+
+- An empty file tells the range and the warning. With `gasoline`, `diesel`, `electric` or `cng` as its first word the
+  phone is also told the engine's kind, which the car does not tell the plugin.
+- The range comes in every HmiMain build (it is the status page's). The reserve is read in `B1107-501-1123S` only, the
+  same value BMW's own apps get as `sensors.fuel.reserve`, and only 0 and 1 are passed on; `plugin.log` has
+  `car: fuel reserve` with the car's own number. The warning is declared once the reserve is known, so a first
+  session right after the CIC started may be without it. The outside temperature is not told: its signal is not read
+  yet.
+- It is off by default because it adds to what the plugin declares to the phone. Should a phone reject that
+  (`identification rejected with the vehicle's status declared` in `cicplay.log`), the plugin identifies again without
+  it in the same moment and leaves it out until the CIC restarts.
+- `cicplay.log`: `vehicle status: declared to the phone`, `iap2 rx=0xa100 start-vehicle-status-updates` when the phone
+  asks, `vehicle status: sent to the phone` with the first values.
+- Apple's rule for cars that tell a range warning is that the car does not offer its own fuel stop search while
+  CarPlay guides. BMW's own low-fuel message is not changed by this.
+
 ## Button remapping (`CPLSET/buttons.txt`)
 
 See [`CPLSET/buttons.txt`](stick/CPLSET/buttons.txt) on the USB stick. Defaults:

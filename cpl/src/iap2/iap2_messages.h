@@ -43,6 +43,10 @@ enum {
     IAP2_MSG_REQUEST_ACCESSORY_WIFI_CONFIGURATION = 0x5702,
     IAP2_MSG_ACCESSORY_WIFI_CONFIGURATION = 0x5703,
 
+    IAP2_MSG_START_VEHICLE_STATUS_UPDATES = 0xA100,
+    IAP2_MSG_VEHICLE_STATUS_UPDATE = 0xA101,
+    IAP2_MSG_STOP_VEHICLE_STATUS_UPDATES = 0xA102,
+
     IAP2_MSG_REQUEST_AUTHENTICATION_CERTIFICATE = 0xAA00,
     IAP2_MSG_AUTHENTICATION_CERTIFICATE = 0xAA01,
     IAP2_MSG_REQUEST_AUTHENTICATION_CHALLENGE_RESPONSE = 0xAA02,
@@ -86,12 +90,20 @@ int iap2_parse_mac(const char *text, uint8_t out[6]);
 /* Each builder appends the message body (parameter list) to `b`. Check
  * b->failed afterwards. The config must already be validated. */
 
-/* 0x1D01 IdentificationInformation, wireless variant. */
+/* The components of the vehicle's own data in 0x1D01 (mib2q-carplay-rgi's numbers). */
+#define IAP2_VEHICLE_INFORMATION_COMPONENT_ID 0x0F20
+#define IAP2_VEHICLE_STATUS_COMPONENT_ID 0x0F21
+
+/* 0x1D01 IdentificationInformation, wireless variant. vehicle: what of the vehicle's status is declared, NULL
+ * none. */
 void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_config *config,
-                               int with_location);
+                               int with_location, const struct iap2_vehicle_caps *vehicle);
 /* 0x1D01 IdentificationInformation, wired variant. */
 void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired_config *config,
-                                     int with_location);
+                                     int with_location, const struct iap2_vehicle_caps *vehicle);
+/* 0xA101 VehicleStatusUpdate: 3 the range in km (u16), 6 the range warning (u8, 0 / 1). A negative one, or a range
+ * that is no u16, is left out. */
+void iap2_build_vehicle_status(struct iap2_buf *b, int range_km, int range_warning);
 /* 0xFFFB LocationInformation: parameter 0 is the NMEA text. */
 void iap2_build_location(struct iap2_buf *b, const char *nmea);
 /* 0xAA01 AuthenticationCertificate: parameter 0 is the certificate file. */
