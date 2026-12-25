@@ -504,18 +504,24 @@ static unsigned hud_roads_sig(const short* road, int n) {
  *    the renderer (0x089e7270) sets the value and then 2. The same pair, number and signed byte, is three times in
  *    0x229, where BMW sets 0 / 0, 255 / 2 and 0 / 0: the bar goes from 0 to 255, with that 2.
  *    That the number is four bytes is taken from its place among the setters (bool, signed byte, byte, word, .., this
- *    one) and from its constructor comparing whole ints (0x080adfa0): not seen on the wire.
+ *    one) and from its constructor comparing whole ints (0x080adfa0). A capture of BMW's navigation in an NBT car,
+ *    whose cluster takes the same command, has it so: area, 00 00 00 xx, 02 (valinet/nbt-aacp,
+ *    docs/CLUSTER-HUDTERMINAL.md).
  *  - The value is a byte from the navigation's core (IS_DistanceToNextManeuver, "BarGraph=%d", 0x09419b70); how the
  *    core counts it was not read. It is shown and hidden as any area (setVisibilityBargraph 0x089c7078: 204).
- * Two photos of BMW's own guidance in a 6WA cluster, both 100 ft before the turn, show the bar full: so it fills as
- * the turn comes nearer. Here: empty where the full frame begins (HUD_NEAR_M), full from 30 m, in steps of 8. With
- * CPLSET/bar.on. */
-enum { HUD_BAR_FULL = 255, HUD_BAR_FULL_M = 30, HUD_BAR_STEP = 8 };
+ * The bar runs down: full far from the turn, empty at it.
+ *  - A photo of BMW's own guidance in a 6WA cluster 100 ft before a turn, measured: of the bar's height the top 7 to
+ *    10 % are white, the rest is the grey of an empty bar. (It was first read as a full bar, and the value counted the
+ *    other way round.)
+ *  - In that capture the value falls as the car drives (fc, ec, e5, de ..), and the NBT's code is read there as
+ *    255 x distance / range, the range 320 m.
+ * Over which distance the CIC's navigation runs it down was not read; the photo fits 300 to 450 m. Here it is the
+ * distance at which the full frame begins (HUD_NEAR_M): full as it comes on show, in steps of 8. With CPLSET/bar.on. */
+enum { HUD_BAR_FULL = 255, HUD_BAR_STEP = 8 };
 static int hud_bar_value(int metres) {
     if (metres < 0) return -1;                             /* not told how far: no bar */
-    if (metres <= HUD_BAR_FULL_M) return HUD_BAR_FULL;
-    if (metres >= HUD_NEAR_M) return 0;
-    return (HUD_NEAR_M - metres) * HUD_BAR_FULL / (HUD_NEAR_M - HUD_BAR_FULL_M) / HUD_BAR_STEP * HUD_BAR_STEP;
+    if (metres >= HUD_NEAR_M) return HUD_BAR_FULL;
+    return metres * HUD_BAR_FULL / HUD_NEAR_M / HUD_BAR_STEP * HUD_BAR_STEP;
 }
 static void hud_bargraph(HudQueue* q, unsigned area, int value) {
     HudCmd* c = hud_cmd(q, 0x227, area);
