@@ -1,30 +1,47 @@
-/* The instrument cluster's lists: the playing track, a call, the phone's call list.
+/* The instrument cluster's lists: the playing track, the songs of what plays, a call, the phone's call list.
  *
  * The cluster draws the lists the head unit sends it. HmiMain serves them as MOST function block 0xCA
  * ("KombiMiscFkts", its stub CStbKombiMiscFkts) and sends a list as three Status messages. Read in HmiMain
  * B1107-501-1123S: the stub's constructor (0x089ee748) makes KIListInfo (function 0xC01) at +920, KIListContent
  * (0xC02) at +1016 and KIListPosition (0xC03) at +1092, and CPeerICWindow::updateKombiMiscFkts (0x089ed4ac) sends
- * content, position, info, in that order, with one new list number in all three.
- *  - content (0x089efd00, a row: 0x089ef4a4): 0 (two bytes), 0; then for each row its number from 1 (two bytes), the
- *    list number, the content type, text format 1, text format 2, the text (25 characters at most), the symbol; then
- *    an end row: 0xffff, the list number, 255, 255, 255, an empty text, 255.
- *  - position (0x089f00b0): the list number, the rows, the marked row, the row in focus (two bytes each; rows count
- *    from 1, 0 is none).
- *  - info (0x089eed28): the list number, the format, the telephone gauge, its value (two bytes), two texts, and
- *    three choices (the last one 5 at most).
+ * content, position, info, in that order, each beginning with the same byte: a counter HmiMain steps with every
+ * change (0x091e4ed4; ours are 0x80..0xfe).
+ *  - content (0x089efd00, a row: 0x089ef4a4): 0 (two bytes), 0; then for each row its number in the whole list from
+ *    1 (two bytes), the counter, the content type, text format 1, text format 2, the text (25 characters at most),
+ *    the symbol; then an end row: 0xffff, the counter, 255, 255, 255, an empty text, 255.
+ *  - position (0x089f00b0): the counter, how many rows the whole list has, the marked row, the row in focus (two
+ *    bytes each; rows count from 1, 0 is none). HmiMain sends 30 rows of a longer list at most, numbered by their
+ *    place in it, and the position speaks of the whole list (0x089ebe50).
+ *  - info (0x089eed28): the counter; which list it is; whether the telephone's gauge shows and its level (two
+ *    bytes); a headline and a second text; what is shown; the layout; the colour.
  * A text goes in the coding the stub is set to; coding 0 is a 0, the characters as two bytes each, and two 0 bytes.
- * Without a list HmiMain sends no row, the format 0 and the three choices 0: kl_closed().
+ * Without a list HmiMain sends no row and an info of zeros: kl_closed().
  *
- * What the numbers mean is NOT in HmiMain's code: its screens take them from their layout data, which was not read.
- * Its code only shows that text format 1 is 1 for a line that cannot be chosen (0x089eb210) and that the first choice
- * is 4 for lines without a list. The rest is as the notes of the NBT Android Auto project have it from traces of an
- * NBT's own lists on the same function block (docs/CLUSTER-LISTS.md there; the numbers only):
- *    content type 1 a row of a station or track list, 2 a text row, 3 a symbol alone; text format 2 is 1 (2 on the
- *    skip list's top row); format 1 the list of stations or tracks (the playing one is the marked row), 3 the skip
- *    list, 8 the telephone's list, 9 a call; first choice 3 a list to choose from, 4 a few lines;
- *    second choice 1, on the skip list 4, on a call 3 dialling / 2 incoming / 1 ended; third choice 2 telephone,
- *    3 entertainment (the symbol at the top).
- * Not seen in a car with a CIC. The telephone gauge is left off (0): its scale was not read. */
+ * WHAT THE NUMBERS ARE is not in HmiMain's code: its cluster screens are widgets of its GUI model, which it reads
+ * from /usr/Hmi/data/ro/ResDB.model, and each widget brings its numbers from there (CPeerICContainer 0x089ea5e0:
+ * ListIdentifier, ListFormat, ListColour; CPeerICLabel and the buttons 0x089eb538: ListContentType, TextFormat1,
+ * TextFormat2, ListSymbol; CPeerICList 0x089ec474: ListContentType, TextFormat2). That file was unpacked (UCL NRV2D,
+ * as CHmiUnZip::uncompressBuffer 0x08d54398 does it) and its resource 2014, the cluster's screens, read: 65
+ * containers. What they hold, with a screen's place in that resource:
+ *  - which list ("ListIdentifier", info +0x3c): 1 the radio's, 2 the radio's manual tuning, 3 CD / DVD, external
+ *    devices, Bluetooth audio, an "Audio app" and a "PlugIn", 4 and 5 CD / DVD and TV, 6 music collection, USB and
+ *    AUX, 7 Top 50, 8 the telephone's list, 9 a call, 10 the speech dialog.
+ *  - what is shown (info +0x50, set by the code, 0x089ed4ac): 3 a list, 1 a list that is still loading, 4 lines
+ *    without a list, 2 a headline alone, 0 nothing.
+ *  - the layout ("ListFormat", info +0x54): 1 for every list and for lines of text; 4 for the skip screen (an
+ *    arrow, a text, an arrow); on a call's screen by its lines: text alone 1 ("name / Call ended", 0x048c), a text
+ *    and buttons 2 ("name / Accept / Reject", 0x0380), two texts and a button 3 ("name / Dialing number... / End
+ *    call", 0x01a9), text, button, text 4 (0x0663).
+ *  - the colour ("ListColour", info +0x58): 3 on every entertainment screen, 2 on the telephone's, 4 speech.
+ *  - a list's rows: content type 1, the telephone's list 2; text format 1 is 0 for a row that can be chosen, else
+ *    1 (code, 0x089ebe50); text format 2 is 1; no symbol.
+ *  - a line: content type 2, text format 1 = 1 (a button, which can be chosen: 0), text format 2 = 1, no symbol.
+ *    The skip screen's arrows are buttons of content type 3 with symbol 1 (first line) and 2 (third line), and its
+ *    text is a line with text format 1 = 0. So BMW's own "PlugIn" screen (0x378c): list 3, layout 4, colour 3, and
+ *    the rows 3/0/1 symbol 1, 2/0/1, 3/0/1 symbol 2. That is kl_track().
+ *  - the gauge (info +0x40, +0x44): 1 while the telephone's signal gauge shows, and its level 0..5 (0x089eca98).
+ *    Not used here.
+ * What a number makes the cluster draw is the cluster's own; none of this has been seen in a car from this plugin. */
 #ifndef CPL_KOMBI_LIST_H
 #define CPL_KOMBI_LIST_H
 
@@ -33,16 +50,22 @@ enum { KL_ROWS_MOST = 12, KL_TEXT_MOST = 25,
        KL_FBLOCK = 0xCA, KL_FKT_INFO = 0xC01, KL_FKT_CONTENT = 0xC02, KL_FKT_POSITION = 0xC03, KL_OP_STATUS = 0x0C,
        KL_AT_INFO = 920, KL_AT_CONTENT = 1016, KL_AT_POSITION = 1092 };
 enum { KL_TYPE_STATION = 1, KL_TYPE_TEXT = 2, KL_TYPE_SYMBOL = 3 };
-enum { KL_FORMAT_CLOSED = 0, KL_FORMAT_STATIONS = 1, KL_FORMAT_SKIP = 3, KL_FORMAT_PHONE_LIST = 8, KL_FORMAT_CALL = 9 };
-enum { KL_CALL_ENDED = 1, KL_CALL_INCOMING = 2, KL_CALL_DIALLING = 3 };
+enum { KL_LIST_AUDIO = 3, KL_LIST_PHONE = 8, KL_LIST_CALL = 9 };           /* which list (ListIdentifier) */
+enum { KL_KIND_LIST = 3, KL_KIND_LINES = 4 };                              /* what is shown */
+enum { KL_LAYOUT_PLAIN = 1, KL_LAYOUT_SKIP = 4 };                          /* the layout (ListFormat) */
+enum { KL_COLOUR_PHONE = 2, KL_COLOUR_ENT = 3 };                           /* the colour (ListColour) */
+enum { KL_CALL_ENDED = 1, KL_CALL_INCOMING = 2, KL_CALL_DIALLING = 3 };    /* our call screens (which words) */
 enum { KL_ID_FIRST = 0x80, KL_ID_LAST = 0xfe };        /* our list numbers; HmiMain counts its own up from where it is */
 
 struct KlRow { unsigned char type, fmt1, fmt2, symbol; unsigned short text[KL_TEXT_MOST + 1]; };
 struct KlList {
-    unsigned char format, gauge;
-    unsigned short gauge_value;
-    unsigned char e3, e4, e5;
-    unsigned char rows, marked, focus;                 /* marked, focus: a row from 1, 0 none */
+    unsigned char list, gauge;                         /* which list; the telephone's gauge shows */
+    unsigned short level;                              /* the gauge's level */
+    unsigned char kind, layout, colour;                /* what is shown, the layout, the colour */
+    unsigned char rows;                                /* rows sent */
+    unsigned short first;                              /* the place in the whole list before the first row sent */
+    unsigned short total;                              /* rows of the whole list; 0: the rows sent are all */
+    unsigned short marked, focus;                      /* a row of the whole list from 1, 0 none */
     KlRow row[KL_ROWS_MOST];
 };
 /* What goes into a message, in order: a byte, two bytes, or a text (0-ended, for HmiMain's own writer). */
@@ -93,17 +116,17 @@ static KlRow* kl_row(KlList* l, int type, int cannot_choose, int fmt2, int symbo
     r->fmt2 = (unsigned char)fmt2; r->symbol = (unsigned char)symbol;
     return r;
 }
-static void kl_head(KlList* l, int format, int e3, int e4, int e5) {
+static void kl_head(KlList* l, int list, int kind, int layout, int colour) {
     kl_closed(l);
-    l->format = (unsigned char)format; l->e3 = (unsigned char)e3; l->e4 = (unsigned char)e4; l->e5 = (unsigned char)e5;
+    l->list = (unsigned char)list; l->kind = (unsigned char)kind; l->layout = (unsigned char)layout; l->colour = (unsigned char)colour;
 }
-/* The playing track as BMW's skip list: the title (without one, the artist) between the two arrows, in focus;
- * "|| " before it while paused. 0: nothing to show. */
+/* The playing track as BMW's skip screen of an audio app (ResDB.model 0x378c): the title (without one, the artist)
+ * between the two arrows, in focus; "|| " before it while paused. 0: nothing to show. */
 static int kl_track(KlList* l, const char* title, const char* artist, int paused) {
     const char* t = title && *title ? title : artist && *artist ? artist : 0;
-    kl_head(l, KL_FORMAT_SKIP, 4, 4, 3);
+    kl_head(l, KL_LIST_AUDIO, KL_KIND_LINES, KL_LAYOUT_SKIP, KL_COLOUR_ENT);
     if (!t) { kl_closed(l); return 0; }
-    kl_row(l, KL_TYPE_SYMBOL, 0, 2, 1);
+    kl_row(l, KL_TYPE_SYMBOL, 0, 1, 1);
     KlRow* r = kl_row(l, KL_TYPE_TEXT, 0, 1, 0);
     if (paused) {
         static const unsigned short mark[3] = {'|', '|', ' '};
@@ -117,9 +140,12 @@ static int kl_track(KlList* l, const char* title, const char* artist, int paused
     l->focus = 2;
     return 1;
 }
-/* A call: who, and what is happening, as lines that cannot be chosen. kind: KL_CALL_*. 0: nothing to show. */
+/* A call: who, and what is happening, as lines that cannot be chosen: BMW's "name / Call ended" screen
+ * (ResDB.model 0x048c), whose layout is the one for text alone whatever the call does (BMW's ringing and dialling
+ * screens have buttons, and other layouts for them). kind: KL_CALL_*, for the caller. 0: nothing to show. */
 static int kl_call(KlList* l, int kind, const char* who, const char* what) {
-    kl_head(l, KL_FORMAT_CALL, 4, kind, 2);
+    (void)kind;
+    kl_head(l, KL_LIST_CALL, KL_KIND_LINES, KL_LAYOUT_PLAIN, KL_COLOUR_PHONE);
     if (who && *who) kl_text(kl_row(l, KL_TYPE_TEXT, 1, 1, 0)->text, who);
     if (what && *what) kl_text(kl_row(l, KL_TYPE_TEXT, 1, 1, 0)->text, what);
     if (!l->rows) { kl_closed(l); return 0; }
@@ -128,23 +154,33 @@ static int kl_call(KlList* l, int kind, const char* who, const char* what) {
 /* The phone's call list: a row for each entry, one of them in focus (from 0; kept inside the list). An entry
  * without a text keeps its row, as "-", so that a row's number stays the entry's. 0: no entry. */
 static int kl_phone_list(KlList* l, const char* const* who, int n, int focus) {
-    kl_head(l, KL_FORMAT_PHONE_LIST, 3, 1, 2);
+    kl_head(l, KL_LIST_PHONE, KL_KIND_LIST, KL_LAYOUT_PLAIN, KL_COLOUR_PHONE);      /* BMW's own: ResDB.model 0x00ea */
     if (n <= 0) { kl_closed(l); return 0; }
     if (n > KL_ROWS_MOST) n = KL_ROWS_MOST;
     for (int i = 0; i < n; ++i) kl_text(kl_row(l, KL_TYPE_TEXT, 0, 1, 0)->text, who[i] && *who[i] ? who[i] : "-");
-    l->focus = (unsigned char)((focus < 0 ? 0 : focus >= n ? n - 1 : focus) + 1);
+    l->focus = (unsigned short)((focus < 0 ? 0 : focus >= n ? n - 1 : focus) + 1);
     return 1;
 }
 
-/* The songs of the playing album or playlist, as BMW's list of stations or tracks: a row each, one in focus (from 0,
- * kept inside), the playing one marked (from 0; outside the list: none). 0: no entry. */
-static int kl_song_list(KlList* l, const char* const* title, int n, int focus, int playing) {
-    kl_head(l, KL_FORMAT_STATIONS, 3, 1, 3);
-    if (n <= 0) { kl_closed(l); return 0; }
+/* The songs of the playing album or playlist, as BMW's list of an external source's tracks (ResDB.model: "CD/DVD",
+ * "External devices", "Bluetooth phone", list 3): n entries from place start of a queue of count entries (less
+ * than start + n, or -1: as far as the rows go), each numbered by its place in the queue as HmiMain numbers the
+ * rows of a list it sends a part of; the focus on the entry at place focus (kept on a row that is sent), the entry
+ * at place playing marked (outside the queue: none). Places two bytes cannot say: the rows alone. 0: no entry. */
+static int kl_song_list(KlList* l, const char* const* title, int n, long start, long focus, long playing, long count) {
+    kl_head(l, KL_LIST_AUDIO, KL_KIND_LIST, KL_LAYOUT_PLAIN, KL_COLOUR_ENT);
+    if (n <= 0 || start < 0) { kl_closed(l); return 0; }
     if (n > KL_ROWS_MOST) n = KL_ROWS_MOST;
     for (int i = 0; i < n; ++i) kl_text(kl_row(l, KL_TYPE_STATION, 0, 1, 0)->text, title[i] && *title[i] ? title[i] : "-");
-    l->focus = (unsigned char)((focus < 0 ? 0 : focus >= n ? n - 1 : focus) + 1);
-    l->marked = (unsigned char)(playing >= 0 && playing < n ? playing + 1 : 0);
+    if (count < start + n) count = start + n;
+    if (focus < start) focus = start;
+    if (focus > start + n - 1) focus = start + n - 1;
+    if (count > 0xffff) {                              /* no such queue: what is sent is the list */
+        focus -= start; playing -= start; count = n; start = 0;
+    }
+    l->first = (unsigned short)start; l->total = (unsigned short)count;
+    l->focus = (unsigned short)(focus + 1);
+    l->marked = (unsigned short)(playing >= 0 && playing < count ? playing + 1 : 0);
     return 1;
 }
 
@@ -159,7 +195,7 @@ static unsigned kl_content(const KlList* l, unsigned id, KlItem* out) {
     it = kl_put(it, KL_WORD, 0, 0); it = kl_put(it, KL_BYTE, 0, 0);
     for (unsigned i = 0; i < l->rows && i < KL_ROWS_MOST; ++i) {
         const KlRow* r = &l->row[i];
-        it = kl_put(it, KL_WORD, i + 1, 0); it = kl_put(it, KL_BYTE, id, 0);
+        it = kl_put(it, KL_WORD, l->first + i + 1, 0); it = kl_put(it, KL_BYTE, id, 0);
         it = kl_put(it, KL_BYTE, r->type, 0); it = kl_put(it, KL_BYTE, r->fmt1, 0); it = kl_put(it, KL_BYTE, r->fmt2, 0);
         it = kl_put(it, KL_TEXT, 0, r->text); it = kl_put(it, KL_BYTE, r->symbol, 0);
     }
@@ -170,17 +206,17 @@ static unsigned kl_content(const KlList* l, unsigned id, KlItem* out) {
 }
 static unsigned kl_position(const KlList* l, unsigned id, KlItem* out) {
     KlItem* it = out;
-    it = kl_put(it, KL_BYTE, id, 0); it = kl_put(it, KL_WORD, l->rows, 0);
+    it = kl_put(it, KL_BYTE, id, 0); it = kl_put(it, KL_WORD, l->total ? l->total : l->rows, 0);
     it = kl_put(it, KL_WORD, l->marked, 0); it = kl_put(it, KL_WORD, l->focus, 0);
     return (unsigned)(it - out);
 }
 static unsigned kl_info(const KlList* l, unsigned id, KlItem* out) {
     static const unsigned short none[1] = {0};
     KlItem* it = out;
-    it = kl_put(it, KL_BYTE, id, 0); it = kl_put(it, KL_BYTE, l->format, 0);
-    it = kl_put(it, KL_BYTE, l->gauge, 0); it = kl_put(it, KL_WORD, l->gauge_value, 0);
+    it = kl_put(it, KL_BYTE, id, 0); it = kl_put(it, KL_BYTE, l->list, 0);
+    it = kl_put(it, KL_BYTE, l->gauge, 0); it = kl_put(it, KL_WORD, l->level, 0);
     it = kl_put(it, KL_TEXT, 0, none); it = kl_put(it, KL_TEXT, 0, none);
-    it = kl_put(it, KL_BYTE, l->e3, 0); it = kl_put(it, KL_BYTE, l->e4, 0); it = kl_put(it, KL_BYTE, l->e5, 0);
+    it = kl_put(it, KL_BYTE, l->kind, 0); it = kl_put(it, KL_BYTE, l->layout, 0); it = kl_put(it, KL_BYTE, l->colour, 0);
     return (unsigned)(it - out);
 }
 /* The items as the bytes they make with text coding 0 (for the tests and for comparing with a trace). 0: no room. */
@@ -385,9 +421,7 @@ static int kl_decide_songs(KlState* st, long now, int lang, const KlPhone* ph, c
     if (st->songs) {
         if (!kl_songs_ready(q)) st->songs = 0;
         else {
-            long row = st->song_focus - (long)q->start, playing = q->index - (long)q->start;
-            if (kl_song_list(out, q->title, q->n, row < 0 ? 0 : row >= q->n ? q->n - 1 : (int)row,
-                             playing >= 0 && playing < q->n ? (int)playing : -1)) return KL_SHOW_SONGS;
+            if (kl_song_list(out, q->title, q->n, (long)q->start, st->song_focus, q->index, q->count)) return KL_SHOW_SONGS;
         }
     }
     if (st->track && kl_track(out, title, artist, paused)) return KL_SHOW_TRACK;
