@@ -143,6 +143,7 @@ int cicplay_call_state(void);
 void cicplay_night(int);
 int cicplay_guidance(struct cpl_guidance*);
 int cicplay_phone_view(struct cpl_phone_view*);
+int cicplay_queue_view(struct cpl_queue_view*);
 void cicplay_car(int, int);
 void cicplay_car_text(int, const char*, const char*);
 int cp_proc_pids(int*, int);                     /* src/cic/proc_pids.c */
@@ -784,6 +785,8 @@ static void klist_poke();
 static int klist_tel();
 static int klist_wheel_open();
 static void klist_wheel(int step, int push);
+static int klist_songs_take(int push, int src);
+static void klist_songs_wheel(int step, int push);
 static void cds_tick(long);
 static int auto_is_shutdown();
 static void auto_fail_control(const char*);
@@ -3786,8 +3789,9 @@ static int roller_hook(int push, void* self, void* msg) {
     int op = *((const unsigned char*)msg + 8);             /* before the handler: 12 is a status message */
     int src = roller_source_ok();
     int list = klist_wheel_open();                         /* the cluster's call list is open: the wheel is its */
-    int ok = list || (push ? act_ready(roller_push_act(0), src) && act_ready(roller_push_act(1), src)
-                           : dir_ready(CPL_BTN_MFL_WHEEL, src));
+    int songs = !list && klist_songs_take(push, src);      /* the song list: a turn opens it, a push is its while open */
+    int ok = list || songs || (push ? act_ready(roller_push_act(0), src) && act_ready(roller_push_act(1), src)
+                                    : dir_ready(CPL_BTN_MFL_WHEEL, src));
     QuietInst* in = op == 12 ? key_quiet_inst(&g_rol_q[push], self) : 0;
     int ours = key_quiet_take(&g_rol_q[push], in, ok);
     int rc = ours ? key_quiet_decode(&g_rol_q[push], self, msg) : ((MsgHandler)g_rol_orig[push])(self, msg);
@@ -3800,6 +3804,10 @@ static int roller_hook(int push, void* self, void* msg) {
     int act = push ? roller_push(&g_rol, self, raw, now) : roller_turn(&g_rol, self, (unsigned)raw, now);
     if (list) {
         if (ok && (push ? act == ROLLER_SHORT_PUSH : g_rol.step != 0)) klist_wheel(push ? 0 : g_rol.step, push);
+        return rc;
+    }
+    if (songs) {
+        if (ok && (push ? act == ROLLER_SHORT_PUSH : g_rol.step != 0)) klist_songs_wheel(push ? 0 : g_rol.step, push);
         return rc;
     }
     int send = CPL_ACT_STOCK;
@@ -5055,7 +5063,8 @@ static void obc_tick(long now) {
     }
 }
 
-/* ---- the cluster's lists: the playing track (tracklist.on), calls and the phone's call list (calllist.on) ---- */
+/* ---- the cluster's lists: the playing track (tracklist.on), calls and the phone's call list (calllist.on), the
+ * songs of the playing album or playlist (songlist.on) ---- */
 /* kombi_list.h has the three messages of a list and where they were read. They are sent here as HmiMain's own code
  * sends them: its stub of the cluster's lists (CStbKombiMiscFkts, kept by CPeerICWindow and made at the first use,
  * 0x089ed408) has a function object for each of the three; a message is made with the code the arrows use (make, add,
@@ -5076,6 +5085,12 @@ static void obc_tick(long now) {
  * while it is open the scroll wheel is the list's (down: the next entry), and a push or the telephone key again has
  * the phone call the entry in focus (CICPLAY_IN_DIAL). Which of them shows when is kl_decide's (kombi_list.h, with
  * its host test). Names and numbers go to the cluster only and are never logged.
+ * Songs: with CPLSET/songlist.on libcicplay asks the phone for its play queue's list and follows it
+ * (cicplay_queue_view). While the phone has one and CarPlay's sound is the source, a turn of the scroll wheel does
+ * not skip: it opens the list in the cluster on the playing entry and moves the focus, as with a CD; a push plays
+ * the entry in focus (CICPLAY_IN_QUEUE_JUMP). The phone sends a window of the queue; at its edge another is asked
+ * for (CICPLAY_IN_QUEUE_WINDOW), and when the list closes the window is the phone's again. Without a list from the
+ * phone (an app that gives none) the wheel is as it was. Titles are not logged.
  * Read in B1107-501-1123S only. */
 static const HudCode kKlCode1123S[] = {
     {0x089ed408UL, 0x78, 0x81e45002u},    /* CPeerICWindow's stub of the cluster's lists, made at the first call */
@@ -5088,7 +5103,10 @@ enum { KL_CODE_STUB, KL_CODE_ADDRESS, KL_CODE_SEND, KL_CODE_ASKED, KL_CODE_TEXT 
 enum { KL_TICK_MS = 150, KL_INFO_ID = 0x38 };
 typedef char kl_words_in_i18n_order[CPL_LANG_EN == 0 && CPL_LANG_DE == 1 && CPL_LANG_FR == 2 && CPL_LANG_IT == 3 && CPL_LANG_ES == 4 &&
                                     CPL_LANG_NL == 5 && CPL_LANG_PT == 6 ? 1 : -1];
-static int g_kl_ok = 0, g_kl_track = 0, g_kl_calls = 0;
+static int g_kl_ok = 0, g_kl_track = 0, g_kl_calls = 0, g_kl_songs = 0;
+static struct cpl_queue_view g_kl_qv;                  /* .bss */
+static const char* g_kl_song[CPL_VIEW_SONGS];
+static unsigned g_kl_songs_gen = 0;                    /* the phone's song list as the cluster has it (cpl_queue_view.gen) */
 static KlState g_kl_st;                                /* .bss */
 static KlOut g_kl_out;                                 /* .bss; kept over a Connect: a list still on the cluster is still to go */
 static struct cpl_phone_view g_kl_pv;
@@ -5102,8 +5120,8 @@ static struct cpl_now_playing g_kl_np;                 /* .bss: zeroed, as cpl_m
 static void klist_install(void* self) {
     g_kl_ok = 0; g_kl_why = 0; g_kl_at = 0; g_kl_no_list_told = 0;
     kl_state_clear(&g_kl_st);
-    g_kl_track = file_exists(CPL_TRACKLIST_ON); g_kl_calls = file_exists(CPL_CALLLIST_ON);
-    if (!g_kl_track && !g_kl_calls) { clog("cluster lists: off (no tracklist.on, no calllist.on)"); return; }
+    g_kl_track = file_exists(CPL_TRACKLIST_ON); g_kl_calls = file_exists(CPL_CALLLIST_ON); g_kl_songs = file_exists(CPL_SONGLIST_ON);
+    if (!g_kl_track && !g_kl_calls && !g_kl_songs) { clog("cluster lists: off (no tracklist.on, no calllist.on, no songlist.on)"); return; }
     unsigned long lo = self ? (unsigned long)dlsym(self, "_btext") : 0, hi = self ? (unsigned long)dlsym(self, "_fini") : 0;
     static const char* const name[3] = {"_ZTVN17CStbKombiMiscFkts11CKIListInfoE", "_ZTVN17CStbKombiMiscFkts14CKIListContentE",
                                         "_ZTVN17CStbKombiMiscFkts15CKIListPositionE"};
@@ -5127,6 +5145,7 @@ static void klist_install(void* self) {
         clog("cluster lists: ready");
         if (g_kl_track) clog("  the playing track with the media keys (tracklist.on)");
         if (g_kl_calls) clog("  calls and the phone's call list (calllist.on)");
+        if (g_kl_songs) clog("  the songs of the playing album or playlist with the scroll wheel (songlist.on)");
     }
 }
 /* Why a list does not go: said when it changes, so once for as long as it lasts. */
@@ -5213,33 +5232,47 @@ static const KlPhone* klist_phone(KlPhone* ph) {
     ph->recents = g_kl_pv.recents; ph->recent = g_kl_rec; ph->gen = g_kl_pv.recents_gen;
     return ph;
 }
-/* The cluster as it is meant to be now: what shows is decided (kl_decide), what to do about it too (kl_out_plan),
- * and what came of it is kept and said (kl_out_done). */
+/* The phone's play queue as libcicplay has it now; 0 without songlist.on or a session. */
+static const KlSongs* klist_queue(KlSongs* q) {
+    if (!g_kl_songs || !g_cp_busy || !g_cp_busy()) return 0;
+    cicplay_queue_view(&g_kl_qv);
+    for (int i = 0; i < CPL_VIEW_SONGS; ++i) g_kl_song[i] = g_kl_qv.title[i];
+    q->available = g_kl_qv.available; q->index = g_kl_qv.index; q->count = g_kl_qv.count;
+    q->start = g_kl_qv.start; q->n = g_kl_qv.n; q->title = g_kl_song; q->gen = g_kl_qv.gen;
+    return q;
+}
+/* The cluster as it is meant to be now: what shows is decided (kl_decide_songs), what to do about it too
+ * (kl_out_plan), and what came of it is kept and said (kl_out_done). */
 static void klist_run(long now) {
     KlList want;
     KlPhone ph;
+    KlSongs q;
     int show = KL_SHOW_NONE;
     kl_closed(&want);
     if (g_cp_busy && g_cp_busy()) {
         if (g_kl_track) cpl_meta_get_now_playing(&g_kl_np);    /* -1: the writer holds it; what was read last stays */
         int np = g_kl_track && g_kl_np.valid;
-        show = kl_decide(&g_kl_st, now, g_lang, klist_phone(&ph), np ? g_kl_np.title : "", np ? g_kl_np.artist : "",
-                         np && g_kl_np.state == CPL_PLAY_PAUSED, &want);
+        show = kl_decide_songs(&g_kl_st, now, g_lang, klist_phone(&ph), klist_queue(&q), np ? g_kl_np.title : "",
+                               np ? g_kl_np.artist : "", np && g_kl_np.state == CPL_PLAY_PAUSED, &want);
+        /* The song list is closed and its window was moved for it: the phone places the window again. */
+        if (kl_songs_release(&g_kl_st, now) && g_cp_input) g_cp_input(CICPLAY_IN_QUEUE_WINDOW, -1, 0);
     } else kl_state_clear(&g_kl_st);
     int plan = kl_out_plan(&g_kl_out, show, &want, g_kl_out.up && klist_replaced());
     int ok = plan == KL_DO_SEND || plan == KL_DO_CLOSE ? klist_send(&want) : 1;     /* without a list to show, want is the closed one */
     if (plan == KL_DO_SEND && ok && show == KL_SHOW_LIST) g_kl_list_gen = g_kl_pv.recents_gen;
+    if (plan == KL_DO_SEND && ok && show == KL_SHOW_SONGS) g_kl_songs_gen = g_kl_qv.gen;
     switch (kl_out_done(&g_kl_out, plan, ok, show, &want, &g_kl_st)) {
     case KL_SAY_SHOWN:
         clog(show == KL_SHOW_TRACK ? "cluster lists: the playing track shown" : show == KL_SHOW_CALL ? "cluster lists: a call shown"
-             : show == KL_SHOW_ENDED ? "cluster lists: a call's end shown" : "cluster lists: the phone's call list shown");
+             : show == KL_SHOW_ENDED ? "cluster lists: a call's end shown"
+             : show == KL_SHOW_SONGS ? "cluster lists: the songs of what plays shown" : "cluster lists: the phone's call list shown");
         break;
     case KL_SAY_AGAIN: clog("cluster lists: sent again after a list of HmiMain's"); break;
     case KL_SAY_TAKEN_AWAY: clog("cluster lists: list taken away"); break;
     case KL_SAY_FORGOT: clog("cluster lists: over; HmiMain's own list is there"); break;
     case KL_SAY_LOST: clog("cluster lists: given up for this time: HmiMain keeps sending a list of its own"); break;
     case KL_SAY_CLOSE_GAVE_UP: clog("cluster lists: the list could not be taken away; given up"); break;
-    case KL_SAY_LIST_NOT_SHOWN: clog("cluster lists: the phone's call list could not be shown; closed"); break;
+    case KL_SAY_LIST_NOT_SHOWN: clog(show == KL_SHOW_SONGS ? "cluster lists: the song list could not be shown; closed" : "cluster lists: the phone's call list could not be shown; closed"); break;
     default: break;
     }
 }
@@ -5278,6 +5311,31 @@ static void klist_wheel(int step, int push) {
     KlPhone ph;
     if (kl_ev_wheel(&g_kl_st, now, step, push, klist_phone(&ph)) == KL_EV_DIAL) klist_dial();
     klist_run(now);
+}
+/* The song list and the scroll wheel. A turn is the list's while the list is open and on the cluster, and also to
+ * open it: when the phone has a list and CarPlay's sound is the source (src: roller_source_ok). A push is the list's
+ * only while it is open and on the cluster. */
+static int klist_songs_take(int push, int src) {
+    if (!g_kl_ok || !g_kl_songs || !g_cp_busy || !g_cp_busy()) return 0;
+    long now = mono_ms();
+    if (kl_songs_open(&g_kl_st, now) && kl_out_songs_seen(&g_kl_out)) return 1;
+    if (push || !src) return 0;
+    KlSongs q;
+    return kl_songs_ready(klist_queue(&q));
+}
+static void klist_songs_wheel(int step, int push) {
+    long now = mono_ms();
+    klist_run(now);                                        /* the cluster as it is meant to be, before the wheel counts */
+    if (kl_songs_open(&g_kl_st, now) && !kl_out_songs_seen(&g_kl_out)) kl_songs_close(&g_kl_st);   /* not on the cluster: not open */
+    KlSongs q;
+    int ev = kl_ev_songs(&g_kl_st, now, step, push, klist_queue(&q));
+    if (ev == KL_EV_DIAL) {
+        int rc = g_cp_input ? g_cp_input(CICPLAY_IN_QUEUE_JUMP, kl_dial_place(&g_kl_st), (int)g_kl_songs_gen) : -1;
+        clog_val("cluster lists: the phone asked to play the entry in focus, rc", rc);
+    }
+    long window = kl_take_window(&g_kl_st);
+    if (window >= 0 && g_cp_input) g_cp_input(CICPLAY_IN_QUEUE_WINDOW, (int)window, 0);
+    klist_run(now);                                        /* a list that does not go is closed there, and said */
 }
 static void klist_tick(long now) {
     if (!g_kl_ok) return;

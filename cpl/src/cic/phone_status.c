@@ -331,3 +331,93 @@ int cpl_recents_merge(struct cpl_recents *r, const uint8_t *body, size_t len)
         r->gen = ++g_recents_gen;
     return changed;
 }
+
+/* Every list has another number (the callers hold one lock for all of it). */
+static unsigned g_queue_gen;
+
+void cpl_queue_clear(struct cpl_queue *q)
+{
+    memset(q, 0, sizeof(*q));
+    q->available = -1;
+    q->index = -1;
+    q->count = -1;
+    q->gen = ++g_queue_gen;
+}
+
+/* No list any more. 1: there was one. */
+static int queue_no_list(struct cpl_queue *q)
+{
+    int had = q->n != 0;
+    memset(q->title, 0, sizeof(q->title));
+    q->n = 0;
+    q->start = 0;
+    if (had)
+        q->gen = ++g_queue_gen;
+    return had;
+}
+
+int cpl_queue_merge_playing(struct cpl_queue *q, const uint8_t *body, size_t len)
+{
+    struct iap2_param g, p;
+    uint64_t v;
+    int changed = 0;
+    if (!body || iap2_params_validate(body, len) != 0)
+        return -1;
+    if (iap2_param_find(body, len, 1, &g) != 1)
+        return 0;                               /* no playback attributes in it */
+    if (iap2_params_validate(g.data, g.len) != 0)
+        return -1;
+    if (iap2_param_find(g.data, g.len, 2, &p) == 1 && number(&p, &v) == 0 && v <= 0x7fffffff)
+        changed |= put_long(&q->index, (long)v);
+    if (iap2_param_find(g.data, g.len, 3, &p) == 1 && number(&p, &v) == 0 && v <= 0x7fffffff)
+        changed |= put_long(&q->count, (long)v);
+    if (iap2_param_find(g.data, g.len, 14, &p) == 1 && number(&p, &v) == 0 && v <= 1) {
+        changed |= put_int(&q->available, (int)v);
+        if (v == 0)
+            changed |= queue_no_list(q);        /* what there was is not the queue's any more */
+    }
+    return changed;
+}
+
+int cpl_queue_merge_list(struct cpl_queue *q, const uint8_t *data, size_t len)
+{
+    struct iap2_param p, t;
+    char title[CPL_QUEUE_ROWS][CPL_QUEUE_TEXT];
+    uint64_t v;
+    size_t at = 0;
+    unsigned start = 0;
+    int n = 0;
+    if (!data || len == 0)
+        return queue_no_list(q);
+    if (iap2_params_validate(data, len) != 0 || iap2_param_find(data, len, 1, &p) != 1 || number(&p, &v) != 0 ||
+        v > 0x7fffffff) {
+        queue_no_list(q);
+        q->gen = ++g_queue_gen;                 /* said as a change even if there was none: nothing of it is to be used */
+        return -1;
+    }
+    start = (unsigned)v;
+    memset(title, 0, sizeof(title));
+    while (iap2_param_next(data, len, &at, &p) == 1) {
+        if (p.id != 2)
+            continue;
+        if (iap2_params_validate(p.data, p.len) != 0) {
+            queue_no_list(q);
+            q->gen = ++g_queue_gen;
+            return -1;
+        }
+        if (n >= CPL_QUEUE_ROWS)
+            continue;                           /* more than the rows asked for: the first of them */
+        if (iap2_param_find(p.data, p.len, 1, &t) == 1)
+            text(&t, title[n], sizeof(title[n]));
+        if (!title[n][0] && iap2_param_find(p.data, p.len, 12, &t) == 1)
+            text(&t, title[n], sizeof(title[n]));
+        n++;
+    }
+    if (n == q->n && start == q->start && memcmp(title, q->title, sizeof(title)) == 0)
+        return 0;
+    memcpy(q->title, title, sizeof(title));
+    q->n = n;
+    q->start = start;
+    q->gen = ++g_queue_gen;
+    return 1;
+}

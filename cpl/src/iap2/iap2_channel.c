@@ -294,7 +294,7 @@ static void handle_file_transfer(struct iap2_channel *ch, struct iap2_link_engin
     if (outcome.completed) {
         LOGD(ch->tag, "file transfer id=%d complete bytes=%zu", outcome.id, outcome.len);
         if (ch->on_artwork)
-            ch->on_artwork(ch->user, outcome.id, outcome.data, outcome.len);
+            ch->on_artwork(ch->user, outcome.id, outcome.type, outcome.data, outcome.len);
         free(outcome.data);
     }
 }
@@ -421,6 +421,7 @@ struct iap2_channel *iap2_channel_open(struct cp_stream *stream,
     snprintf(ch->tag, sizeof(ch->tag), "iap2-%s", name);
     iap2_deframer_init(&ch->deframer);
     iap2_ft_init(&ch->transfers);
+    ch->transfers.accept_lists = 1;     /* the phone sends one only where it was asked for (iap2_client, queue_list) */
 
     pthread_condattr_t attr;
     pthread_condattr_init(&attr);

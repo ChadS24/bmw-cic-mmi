@@ -104,6 +104,31 @@ int cpl_calls_merge(struct cpl_calls *c, uint16_t id, const uint8_t *body, size_
 /* How many calls have this status. */
 int cpl_calls_count(const struct cpl_calls *c, int status);
 
+/* The phone's play queue, for the cluster's song list (CPLSET/songlist.on): the album or playlist that is playing.
+ * As Apple's accessoryd sends it (macOS 27.3; iap2_messages.h has the request): 0x5001 NowPlayingUpdate, playback
+ * attributes (group 1): 2 QueueIndex (u32, the playing entry's place), 3 QueueCount (u32), 14 (u8: is there a list).
+ * The list itself comes as a file (iap2_filetransfer.h, type 6) of iAP2 parameters: 0 the count of its entries (u32),
+ * 1 the place in the queue of its first (u32), then a group 2 for each entry with what was asked for: 1 its title,
+ * 12 its artist. It is a window of the queue round the playing entry (or where 0x5003 put it), sent anew when the
+ * queue changes or the window moves. An entry is shown by its title, without one by its artist. gen is another
+ * number for every list, so that an entry asked for can be told from the same place of a list that has changed. */
+#define CPL_QUEUE_ROWS 12
+#define CPL_QUEUE_TEXT 64
+struct cpl_queue {
+    int available;                    /* 1 / 0 as told, -1 not told */
+    long index, count;                /* -1 not told */
+    unsigned start;                   /* the place in the queue of the list's first entry */
+    int n;                            /* entries in the list, CPL_QUEUE_ROWS at most; 0: no list */
+    unsigned gen;
+    char title[CPL_QUEUE_ROWS][CPL_QUEUE_TEXT];
+};
+void cpl_queue_clear(struct cpl_queue *q);
+/* A 0x5001 body. 1: something of q changed; 0: nothing; -1: malformed (q as it was). */
+int cpl_queue_merge_playing(struct cpl_queue *q, const uint8_t *body, size_t len);
+/* The file of a list (len 0: the phone sends none). 1: the list changed; 0: it is the one there was; -1: it cannot
+ * be read, and there is no list now. */
+int cpl_queue_merge_list(struct cpl_queue *q, const uint8_t *data, size_t len);
+
 void cpl_phone_clear(struct cpl_phone *p);
 void cpl_route_clear(struct cpl_route *r);
 /* 1 if p has anything to show. */

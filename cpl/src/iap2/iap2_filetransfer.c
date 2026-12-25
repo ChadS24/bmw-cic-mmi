@@ -45,16 +45,17 @@ static void reply(struct iap2_ft_outcome *out, int id, int opcode)
     out->reply_count++;
 }
 
-static void complete_empty(struct iap2_ft_outcome *out, int id)
+static void complete_empty(struct iap2_ft_outcome *out, int id, int type)
 {
     out->completed = 1;
     out->id = id;
+    out->type = type;
 }
 
-static void rejected(struct iap2_ft_outcome *out, int id)
+static void rejected(struct iap2_ft_outcome *out, int id, int type)
 {
     reply(out, id, OPCODE_CANCEL);
-    complete_empty(out, id);
+    complete_empty(out, id, type);
 }
 
 static void setup(struct iap2_ft_receiver *r, int id, const uint8_t *d, size_t len,
@@ -70,18 +71,19 @@ static void setup(struct iap2_ft_receiver *r, int id, const uint8_t *d, size_t l
     uint64_t size = 0;
     for (int i = 0; i < 8; i++)
         size = (size << 8) | d[2 + i];
-    if (((d[10] << 8) | d[11]) != FILE_TYPE_NOW_PLAYING_ARTWORK) {
+    int type = (d[10] << 8) | d[11];
+    if (type != FILE_TYPE_NOW_PLAYING_ARTWORK && !(type == IAP2_FT_TYPE_QUEUE_LIST && r->accept_lists)) {
         reply(out, id, OPCODE_CANCEL);
         return;
     }
-    if (size > IAP2_FT_MAX_ARTWORK_BYTES) {
-        rejected(out, id);
+    if (size > (type == IAP2_FT_TYPE_QUEUE_LIST ? IAP2_FT_MAX_LIST_BYTES : IAP2_FT_MAX_ARTWORK_BYTES)) {
+        rejected(out, id, type);
         return;
     }
     if (size == 0) {
         reply(out, id, OPCODE_START);
         reply(out, id, OPCODE_SUCCESS);
-        complete_empty(out, id);
+        complete_empty(out, id, type);
         return;
     }
     struct iap2_ft_pending *slot = NULL, *oldest = NULL;
@@ -100,11 +102,12 @@ static void setup(struct iap2_ft_receiver *r, int id, const uint8_t *d, size_t l
     uint8_t *data = malloc((size_t)size);
     if (!slot || !data) {
         free(data);
-        rejected(out, id);
+        rejected(out, id, type);
         return;
     }
     slot->used = 1;
     slot->id = id;
+    slot->type = type;
     slot->order = r->next_order++;
     slot->expected = (size_t)size;
     slot->received = 0;
@@ -123,8 +126,9 @@ static void data(struct iap2_ft_receiver *r, int id, int flags, const uint8_t *d
         return;
     size_t chunk = len - 2;
     if (chunk > p->expected - p->received) {
+        int type = p->type;
         pending_drop(p);
-        rejected(out, id);
+        rejected(out, id, type);
         return;
     }
     memcpy(p->data + p->received, d + 2, chunk);
@@ -132,13 +136,15 @@ static void data(struct iap2_ft_receiver *r, int id, int flags, const uint8_t *d
     if (!(flags & FLAG_LAST) && p->received < p->expected)
         return;
     if (p->received != p->expected) {
+        int type = p->type;
         pending_drop(p);
-        rejected(out, id);
+        rejected(out, id, type);
         return;
     }
     reply(out, id, OPCODE_SUCCESS);
     out->completed = 1;
     out->id = id;
+    out->type = p->type;
     out->data = p->data;
     out->len = p->received;
     p->data = NULL;
@@ -160,8 +166,9 @@ void iap2_ft_accept(struct iap2_ft_receiver *r, const uint8_t *d, size_t len,
     case OPCODE_CANCEL: {
         struct iap2_ft_pending *p = pending_find(r, id);
         if (p) {
+            int type = p->type;
             pending_drop(p);
-            complete_empty(out, id);
+            complete_empty(out, id, type);
         }
         break;
     }

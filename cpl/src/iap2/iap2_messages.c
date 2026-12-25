@@ -210,6 +210,8 @@ static size_t put_call_messages(uint16_t *sent, size_t n, int calls)
         sent[n++] = IAP2_MSG_INITIATE_CALL;
         sent[n++] = IAP2_MSG_START_LIST_UPDATES;
     }
+    if (calls & IAP2_ID_QUEUE)
+        sent[n++] = IAP2_MSG_SET_NOW_PLAYING_INFORMATION;
     return n;
 }
 
@@ -225,7 +227,7 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
 
     /* With location, DiPlay inserts its messages after the base lists and
      * before the wireless-only ones. The vehicle status' go after them. */
-    uint16_t sent[IAP2_WIRELESS_MESSAGES_SENT_COUNT + 9], received[IAP2_WIRELESS_MESSAGES_RECEIVED_COUNT + 6];
+    uint16_t sent[IAP2_WIRELESS_MESSAGES_SENT_COUNT + 10], received[IAP2_WIRELESS_MESSAGES_RECEIVED_COUNT + 6];
     size_t sent_count = 0, received_count = 0;
     for (size_t i = 0; i < IAP2_WIRELESS_MESSAGES_SENT_COUNT; i++) {
         if (IAP2_WIRELESS_MESSAGES_SENT[i] == IAP2_MSG_ACCESSORY_WIFI_CONFIGURATION) {
@@ -284,7 +286,7 @@ void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired
                                 c->serial,   c->firmware_version, c->hardware_version,
                                 c->language, c->ea_protocol};
     /* Here the location messages simply go at the end of each list, and the vehicle status' after them. */
-    uint16_t sent[IAP2_WIRED_MESSAGES_SENT_COUNT + 9], received[IAP2_WIRED_MESSAGES_RECEIVED_COUNT + 6];
+    uint16_t sent[IAP2_WIRED_MESSAGES_SENT_COUNT + 10], received[IAP2_WIRED_MESSAGES_RECEIVED_COUNT + 6];
     size_t sent_count = IAP2_WIRED_MESSAGES_SENT_COUNT;
     size_t received_count = IAP2_WIRED_MESSAGES_RECEIVED_COUNT;
     memcpy(sent, IAP2_WIRED_MESSAGES_SENT, sizeof(IAP2_WIRED_MESSAGES_SENT));
@@ -424,7 +426,12 @@ static void put_voids(struct iap2_buf *b, const uint16_t *ids, size_t count)
         iap2_put_void(b, ids[i]);
 }
 
-uint16_t iap2_build_subscription(struct iap2_buf *b, int index, int call_control)
+void iap2_build_set_now_playing(struct iap2_buf *b, int which, uint32_t value)
+{
+    iap2_put_u32(b, (uint16_t)which, value);
+}
+
+uint16_t iap2_build_subscription(struct iap2_buf *b, int index, int call_control, int queue_rows)
 {
     /* Each void parameter asks for one attribute; the numbers are DiPlay's. */
     static const uint16_t media_item[] = {1, 4, 6, 12, 26};
@@ -441,7 +448,19 @@ uint16_t iap2_build_subscription(struct iap2_buf *b, int index, int call_control
         iap2_group_end(b, group);
         group = iap2_group_begin(b, 1); /* PlaybackAttributes */
         put_voids(b, playback, sizeof(playback) / sizeof(playback[0]));
+        if (queue_rows > 0) {           /* the play queue: where the playing entry is, and the list (iap2_messages.h) */
+            iap2_put_void(b, 2);
+            iap2_put_void(b, 3);
+            iap2_put_void(b, 14);
+            iap2_put_u32(b, 17, (uint32_t)queue_rows);
+        }
         iap2_group_end(b, group);
+        if (queue_rows > 0) {
+            group = iap2_group_begin(b, 2); /* what to tell of each entry of the list */
+            iap2_put_void(b, 1);
+            iap2_put_void(b, 12);
+            iap2_group_end(b, group);
+        }
         return IAP2_MSG_START_NOW_PLAYING_UPDATES;
     case 1:
         iap2_put_u16(b, 0, IAP2_ROUTE_GUIDANCE_COMPONENT_ID);

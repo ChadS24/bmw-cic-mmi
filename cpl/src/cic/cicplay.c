@@ -1636,6 +1636,132 @@ static int on_call_lists(void *user)
     return calllist_on();
 }
 
+/* With CPLSET/songlist.on the cluster lists the songs of the playing album or playlist (the plugin, kombi_list.h):
+ * the phone is asked for its play queue's list (iap2.h, queue_list), which is followed here (phone_status.h), and an
+ * entry is played or the list's window moved with 0x5003. Titles go to the cluster only; only counts are logged. */
+static struct cpl_queue g_queue;                    /* g_phone_lock */
+static int g_queue_set;
+static int g_queue_link = -1;                       /* the link it came on: it goes with that link */
+typedef char cpl_view_songs_are_all[CPL_VIEW_SONGS == CPL_QUEUE_ROWS ? 1 : -1];
+typedef char cpl_view_song_is_title[CPL_VIEW_SONG_BYTES == CPL_QUEUE_TEXT ? 1 : -1];
+static int songlist_on(void)
+{
+    static int on = -1;                             /* asked once: the switch is read when the CIC starts */
+    if (on < 0) {
+        FILE *f = fopen(CPL_SONGLIST_ON, "r");
+        on = f != NULL;
+        if (f)
+            fclose(f);
+    }
+    return on;
+}
+
+static int on_queue_list_wanted(void *user)
+{
+    (void)user;
+    return songlist_on() ? CPL_QUEUE_ROWS : 0;
+}
+
+/* g_phone_lock held. */
+static void queue_ready(void)
+{
+    if (!g_queue_set) {
+        cpl_queue_clear(&g_queue);
+        g_queue_set = 1;
+    }
+}
+
+/* iAP2 pump thread: the play queue's list, as its file came. */
+static void on_queue_list(void *user, enum iap2_link link, const uint8_t *data, size_t len)
+{
+    int rc, n;
+    unsigned start;
+    (void)user;
+    pthread_mutex_lock(&g_phone_lock);
+    queue_ready();
+    rc = cpl_queue_merge_list(&g_queue, data, len);
+    g_queue_link = (int)link;
+    n = g_queue.n;
+    start = g_queue.start;
+    pthread_mutex_unlock(&g_phone_lock);
+    if (rc < 0)
+        LOGW(TAG, "song list: a list that cannot be read (%zu bytes), not taken", len);
+    else if (rc > 0)
+        LOGI(TAG, "song list: %d entries from place %u", n, start);
+}
+
+/* iAP2 thread: where the playing entry is in the queue, and whether the phone has a list of it (0x5001). */
+static void queue_playing_update(enum iap2_link link, const uint8_t *body, size_t len)
+{
+    int rc, available, was;
+    if (!songlist_on())
+        return;
+    pthread_mutex_lock(&g_phone_lock);
+    queue_ready();
+    was = g_queue.available;
+    rc = cpl_queue_merge_playing(&g_queue, body, len);
+    if (rc > 0)
+        g_queue_link = (int)link;
+    available = g_queue.available;
+    pthread_mutex_unlock(&g_phone_lock);
+    if (rc > 0 && available != was)
+        LOGI(TAG, "song list: the phone %s", available == 1 ? "has a list of what plays" : "has no list of what plays");
+}
+
+/* CPPlugin (HMI thread, and its poll thread): the play queue for the cluster. 1. */
+int cicplay_queue_view(struct cpl_queue_view *v)
+{
+    memset(v, 0, sizeof(*v));
+    v->available = -1;
+    v->index = v->count = -1;
+    if (!songlist_on())
+        return 1;
+    pthread_mutex_lock(&g_phone_lock);
+    if (g_queue_set) {
+        v->available = g_queue.available;
+        v->index = g_queue.index;
+        v->count = g_queue.count;
+        v->start = g_queue.start;
+        v->n = g_queue.n;
+        v->gen = g_queue.gen;
+        memcpy(v->title, g_queue.title, sizeof(v->title));
+    }
+    pthread_mutex_unlock(&g_phone_lock);
+    return 1;
+}
+
+/* Input thread, g_lock held (CICPLAY_IN_QUEUE_JUMP): play the entry at that place of the queue, if it is in the list
+ * and the list is still the one the plugin showed. */
+static int queue_jump(int place, unsigned gen)
+{
+    int rc = -1, stale = 1, in = 0;
+    pthread_mutex_lock(&g_phone_lock);
+    if (g_queue_set) {
+        stale = g_queue.gen != gen;
+        in = place >= 0 && (unsigned)place >= g_queue.start && (unsigned)place - g_queue.start < (unsigned)g_queue.n;
+    }
+    pthread_mutex_unlock(&g_phone_lock);
+    if (stale || !in) {
+        LOGW(TAG, "song list: %s, nothing sent (place %d)", stale ? "the list has changed since it was shown" : "no such entry in the list", place);
+        return -1;
+    }
+    if (g_iap2)
+        rc = iap2_send_now_playing(g_iap2, 1, (uint32_t)place);
+    LOGI(TAG, "song list: play the entry at place %d %s", place, rc == 0 ? "sent" : "NOT sent");
+    return rc;
+}
+
+/* Input thread, g_lock held (CICPLAY_IN_QUEUE_WINDOW). */
+static int queue_window(int start)
+{
+    int rc = g_iap2 ? iap2_send_now_playing(g_iap2, 2, start < 0 ? 0xFFFFFFFFu : (uint32_t)start) : -1;
+    if (start < 0)
+        LOGI(TAG, "song list: the window is the phone's again %s", rc == 0 ? "sent" : "NOT sent");
+    else
+        LOGI(TAG, "song list: the window to place %d %s", start, rc == 0 ? "sent" : "NOT sent");
+    return rc;
+}
+
 static int on_call_control(void *user)
 {
     FILE *f = fopen(CPL_CALLCONTROL_ON, "r");
@@ -1812,6 +1938,11 @@ static int call_by_message(int button, int down)
 static void phone_link_closed(enum iap2_link link)
 {
     pthread_mutex_lock(&g_phone_lock);
+    if (g_queue_link == (int)link) {                /* the play queue too */
+        cpl_queue_clear(&g_queue);
+        g_queue_set = 1;
+        g_queue_link = -1;
+    }
     if (g_recents_link == (int)link) {              /* the list goes with the link it came on, and with no other */
         cpl_recents_clear(&g_recents);
         g_recents_set = 1;
@@ -1921,6 +2052,8 @@ static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const 
         calls_update(id, body, len);
     else if (id == 0x4171)
         recents_update(link, body, len);
+    else if (id == 0x5001)
+        queue_playing_update(link, body, len);
 }
 
 /* ---------------- Wireless transport callbacks ---------------- */
@@ -2287,6 +2420,10 @@ static void input_send(const struct input_event *e)
             send_location(&e->loc);
     } else if (e->kind == CICPLAY_IN_DIAL) {
         dial_recent(e->a, (unsigned)e->b);
+    } else if (e->kind == CICPLAY_IN_QUEUE_JUMP) {
+        queue_jump(e->a, (unsigned)e->b);
+    } else if (e->kind == CICPLAY_IN_QUEUE_WINDOW) {
+        queue_window(e->a);
     } else if (g_airplay) {
         static unsigned logged;   /* log the first several inputs and any error for diagnosis */
         int rc = 0;
@@ -2832,6 +2969,8 @@ static void *worker(void *arg)
         .vehicle_caps = on_vehicle_caps,
         .call_control = on_call_control,
         .call_lists = on_call_lists,
+        .queue_list = on_queue_list_wanted,
+        .on_queue_list = on_queue_list,
         .lane_guidance = on_lane_guidance,
         .on_vehicle_status_wanted = on_vehicle_status_wanted,
     };
@@ -3379,7 +3518,8 @@ int cicplay_input(int kind, int a, int b)
         return location_queue(&loc, 1);
     }
     if (kind != CICPLAY_IN_KNOB && kind != CICPLAY_IN_TILT && kind != CICPLAY_IN_BUTTON &&
-        kind != CICPLAY_IN_REQUEST_UI && kind != CICPLAY_IN_DIAL)
+        kind != CICPLAY_IN_REQUEST_UI && kind != CICPLAY_IN_DIAL && kind != CICPLAY_IN_QUEUE_JUMP &&
+        kind != CICPLAY_IN_QUEUE_WINDOW)
         return -1;
     if (kind == CICPLAY_IN_REQUEST_UI && !request_ui_url(a))
         return -1;

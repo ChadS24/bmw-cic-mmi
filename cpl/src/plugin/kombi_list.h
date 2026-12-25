@@ -19,8 +19,9 @@
  * Its code only shows that text format 1 is 1 for a line that cannot be chosen (0x089eb210) and that the first choice
  * is 4 for lines without a list. The rest is as the notes of the NBT Android Auto project have it from traces of an
  * NBT's own lists on the same function block (docs/CLUSTER-LISTS.md there; the numbers only):
- *    content type 2 a text row, 3 a symbol alone; text format 2 is 1 (2 on the skip list's top row);
- *    format 3 the skip list, 8 the telephone's list, 9 a call; first choice 3 a list to choose from, 4 a few lines;
+ *    content type 1 a row of a station or track list, 2 a text row, 3 a symbol alone; text format 2 is 1 (2 on the
+ *    skip list's top row); format 1 the list of stations or tracks (the playing one is the marked row), 3 the skip
+ *    list, 8 the telephone's list, 9 a call; first choice 3 a list to choose from, 4 a few lines;
  *    second choice 1, on the skip list 4, on a call 3 dialling / 2 incoming / 1 ended; third choice 2 telephone,
  *    3 entertainment (the symbol at the top).
  * Not seen in a car with a CIC. The telephone gauge is left off (0): its scale was not read. */
@@ -31,8 +32,8 @@
 enum { KL_ROWS_MOST = 12, KL_TEXT_MOST = 25,
        KL_FBLOCK = 0xCA, KL_FKT_INFO = 0xC01, KL_FKT_CONTENT = 0xC02, KL_FKT_POSITION = 0xC03, KL_OP_STATUS = 0x0C,
        KL_AT_INFO = 920, KL_AT_CONTENT = 1016, KL_AT_POSITION = 1092 };
-enum { KL_TYPE_TEXT = 2, KL_TYPE_SYMBOL = 3 };
-enum { KL_FORMAT_CLOSED = 0, KL_FORMAT_SKIP = 3, KL_FORMAT_PHONE_LIST = 8, KL_FORMAT_CALL = 9 };
+enum { KL_TYPE_STATION = 1, KL_TYPE_TEXT = 2, KL_TYPE_SYMBOL = 3 };
+enum { KL_FORMAT_CLOSED = 0, KL_FORMAT_STATIONS = 1, KL_FORMAT_SKIP = 3, KL_FORMAT_PHONE_LIST = 8, KL_FORMAT_CALL = 9 };
 enum { KL_CALL_ENDED = 1, KL_CALL_INCOMING = 2, KL_CALL_DIALLING = 3 };
 enum { KL_ID_FIRST = 0x80, KL_ID_LAST = 0xfe };        /* our list numbers; HmiMain counts its own up from where it is */
 
@@ -135,6 +136,18 @@ static int kl_phone_list(KlList* l, const char* const* who, int n, int focus) {
     return 1;
 }
 
+/* The songs of the playing album or playlist, as BMW's list of stations or tracks: a row each, one in focus (from 0,
+ * kept inside), the playing one marked (from 0; outside the list: none). 0: no entry. */
+static int kl_song_list(KlList* l, const char* const* title, int n, int focus, int playing) {
+    kl_head(l, KL_FORMAT_STATIONS, 3, 1, 3);
+    if (n <= 0) { kl_closed(l); return 0; }
+    if (n > KL_ROWS_MOST) n = KL_ROWS_MOST;
+    for (int i = 0; i < n; ++i) kl_text(kl_row(l, KL_TYPE_STATION, 0, 1, 0)->text, title[i] && *title[i] ? title[i] : "-");
+    l->focus = (unsigned char)((focus < 0 ? 0 : focus >= n ? n - 1 : focus) + 1);
+    l->marked = (unsigned char)(playing >= 0 && playing < n ? playing + 1 : 0);
+    return 1;
+}
+
 static KlItem* kl_put(KlItem* it, int kind, unsigned v, const unsigned short* text) {
     it->kind = (unsigned char)kind; it->v = (unsigned short)v; it->text = text;
     return it + 1;
@@ -194,7 +207,7 @@ static unsigned kl_bytes(const KlItem* it, unsigned n, unsigned char* out, unsig
  * it, the wheel moves the focus (down is the next row), a push or the telephone key again calls the row in focus,
  * and KL_LIST_MS after its last use it closes. Then the track, for KL_TRACK_MS after a media key. */
 enum { KL_TRACK_MS = 8000, KL_ENDED_MS = 3000, KL_LIST_MS = 8000 };
-enum { KL_SHOW_NONE = 0, KL_SHOW_TRACK = 1, KL_SHOW_CALL = 2, KL_SHOW_ENDED = 3, KL_SHOW_LIST = 4 };
+enum { KL_SHOW_NONE = 0, KL_SHOW_TRACK = 1, KL_SHOW_CALL = 2, KL_SHOW_ENDED = 3, KL_SHOW_LIST = 4, KL_SHOW_SONGS = 5 };
 enum { KL_EV_NOT_OURS = 0, KL_EV_TAKEN = 1, KL_EV_OPENED = 2, KL_EV_DIAL = 3 };
 /* The phone's calls and list as libcicplay tells them (cpl_phone_view, cpl_paths.h). */
 struct KlPhone {
@@ -206,11 +219,22 @@ struct KlPhone {
     const char* const* recent;
     unsigned gen;                                      /* changes with the list: what a call's place is counted in */
 };
+/* The phone's play queue as libcicplay tells it (cpl_queue_view, cpl_paths.h): the playing entry's place and the
+ * queue's length, and the list the phone has sent, a window of n entries from place start. */
+struct KlSongs {
+    int available;
+    long index, count;
+    unsigned start;
+    int n;
+    const char* const* title;
+    unsigned gen;
+};
 struct KlState {
-    long track_until, ended_until, list_until;         /* a time in ms; meant only with its flag below */
-    unsigned char track, ended, list, ended_known;
+    long track_until, ended_until, list_until, songs_until;    /* a time in ms; meant only with its flag below */
+    unsigned char track, ended, list, ended_known, songs, moved, want;
     unsigned ended_seen;
     int focus, dial;
+    long song_focus, want_start;                       /* places in the queue */
 };
 static void kl_state_clear(KlState* st) { unsigned char* p = (unsigned char*)st; for (unsigned i = 0; i < sizeof *st; ++i) p[i] = 0; }
 /* A time that has come ends its flag wherever it is looked at, not only in kl_decide: nothing may be the list's
@@ -218,7 +242,7 @@ static void kl_state_clear(KlState* st) { unsigned char* p = (unsigned char*)st;
 static int kl_list_open(const KlState* st, long now) { return st->list && now - st->list_until < 0; }
 static void kl_list_close(KlState* st) { st->list = 0; }
 /* Something of ours has a time running: the cluster has to be looked after until it is over. */
-static int kl_needs_tick(const KlState* st) { return st->track || st->ended || st->list; }
+static int kl_needs_tick(const KlState* st) { return st->track || st->ended || st->list || st->songs || st->moved; }
 static int kl_dial_place(const KlState* st) { return st->dial; }
 /* The words of a call's screen, in the languages whose letters the cluster is known to have (Latin-1); the plugin's
  * language numbers (cpl_i18n.h: 0 English, 1 German, 2 French, 3 Italian, 4 Spanish, 5 Dutch, 6 Portuguese). */
@@ -250,6 +274,7 @@ static int kl_ev_tel(KlState* st, long now, const KlPhone* ph) {
     if (st->list) { st->dial = kl_focus(st, ph); st->list = 0; return KL_EV_DIAL; }
     st->list = 1; st->focus = 0; st->list_until = now + KL_LIST_MS;
     st->ended = 0;                                     /* the key goes over a call's end being said */
+    st->songs = 0;                                     /* and over the song list */
     return KL_EV_OPENED;
 }
 /* The scroll wheel: a message with its step (1 up, -1 down, 0 none), or a short push. KL_EV_NOT_OURS without an
@@ -264,12 +289,69 @@ static int kl_ev_wheel(KlState* st, long now, int step, int push, const KlPhone*
     st->list_until = now + KL_LIST_MS;
     return KL_EV_TAKEN;
 }
+/* ---- the songs of the playing album or playlist ----
+ * As with a CD or an iPhone at the car's own USB: a turn of the scroll wheel opens the list on the playing entry and
+ * moves the focus (down: the next entry), a push plays the entry in focus, and KL_LIST_MS after its last use the list
+ * closes. The phone sends a window of the queue; when the focus leaves it, another window is asked for (round the
+ * focus), and until it comes the focus stays at the edge and a push plays nothing: only an entry that is on show is
+ * played. When the list closes after its window was moved, the phone is told to keep the window round the playing
+ * entry again (kl_songs_release). */
+static int kl_songs_ready(const KlSongs* q) { return q && q->available == 1 && q->n > 0 && q->index >= 0 && q->title; }
+static int kl_songs_open(const KlState* st, long now) { return st->songs && now - st->songs_until < 0; }
+static void kl_songs_close(KlState* st) { st->songs = 0; }
+/* The window's start that is to be asked of the phone, once; -1: none. */
+static long kl_take_window(KlState* st) {
+    if (!st->want) return -1;
+    st->want = 0;
+    return st->want_start;
+}
+/* 1, once: the list is closed and its window was moved by us: the phone is to place it again. */
+static int kl_songs_release(KlState* st, long now) {
+    if (kl_songs_open(st, now)) return 0;
+    st->songs = 0;
+    if (!st->moved) return 0;
+    st->moved = 0; st->want = 0;
+    return 1;
+}
+/* The scroll wheel: a message with its step (1 up, -1 down, 0 none), or a short push. KL_EV_NOT_OURS: as ever (no
+ * list from the phone, the call list is open, or a push without an open list); KL_EV_OPENED, KL_EV_TAKEN: it was the
+ * list's; KL_EV_DIAL: play the entry at kl_dial_place(), its place in the queue. */
+static int kl_ev_songs(KlState* st, long now, int step, int push, const KlSongs* q) {
+    if (!kl_songs_open(st, now)) st->songs = 0;
+    if (!kl_songs_ready(q) || kl_list_open(st, now)) { st->songs = 0; return KL_EV_NOT_OURS; }
+    int opened = 0;
+    if (!st->songs) {
+        if (push || !step) return KL_EV_NOT_OURS;
+        st->songs = 1; st->song_focus = q->index; opened = 1;
+    }
+    long first = (long)q->start, last = first + q->n - 1, count = q->count > last + 1 ? q->count : last + 1;
+    st->songs_until = now + KL_LIST_MS;
+    if (push) {
+        if (st->song_focus < first || st->song_focus > last) return KL_EV_TAKEN;     /* not on show: nothing is played */
+        st->dial = (int)st->song_focus; st->songs = 0;
+        return KL_EV_DIAL;
+    }
+    if (step) {
+        st->song_focus += step < 0 ? 1 : -1;
+        if (st->song_focus > count - 1) st->song_focus = count - 1;
+        if (st->song_focus < 0) st->song_focus = 0;
+    }
+    if (st->song_focus < first || st->song_focus > last) {
+        long want = st->song_focus - q->n / 2;
+        if (want > count - q->n) want = count - q->n;
+        if (want < 0) want = 0;
+        st->want = 1; st->want_start = want; st->moved = 1;
+    }
+    return opened ? KL_EV_OPENED : KL_EV_TAKEN;
+}
 /* The list to show now, into out, and which it is (KL_SHOW_*; KL_SHOW_NONE: none, out is the closed one). ph: 0
- * without the phone's calls (no calllist.on). lang: as kl_word. */
-static int kl_decide(KlState* st, long now, int lang, const KlPhone* ph, const char* title, const char* artist, int paused, KlList* out) {
+ * without the phone's calls (no calllist.on); q: 0 without its play queue (no songlist.on). lang: as kl_word.
+ * A call, its end and the call list go over the song list, and that over the track. */
+static int kl_decide_songs(KlState* st, long now, int lang, const KlPhone* ph, const KlSongs* q, const char* title, const char* artist, int paused, KlList* out) {
     if (st->track && now - st->track_until >= 0) st->track = 0;
     if (st->ended && now - st->ended_until >= 0) st->ended = 0;
     if (st->list && now - st->list_until >= 0) st->list = 0;
+    if (st->songs && now - st->songs_until >= 0) st->songs = 0;
     if (ph) {
         if (!st->ended_known) { st->ended_known = 1; st->ended_seen = ph->ended; }
         if (ph->ended != st->ended_seen) {             /* more of them: one ended; fewer: a new link counts anew */
@@ -277,7 +359,7 @@ static int kl_decide(KlState* st, long now, int lang, const KlPhone* ph, const c
             st->ended_seen = ph->ended;
         }
         if (ph->call) {
-            st->list = 0; st->ended = 0;
+            st->list = 0; st->ended = 0; st->songs = 0;
             /* 1: ours is being sent; 3, connecting: ours going out, or one that came in and was accepted (no screen) */
             int kind = ph->call == 2 ? KL_CALL_INCOMING : ph->call == 1 || (ph->call == 3 && ph->direction != 1) ? KL_CALL_DIALLING : 0;
             if (kind && kl_call(out, kind, ph->who, kl_word(lang, kind == KL_CALL_INCOMING ? KL_WORD_INCOMING : KL_WORD_DIALLING)))
@@ -294,9 +376,20 @@ static int kl_decide(KlState* st, long now, int lang, const KlPhone* ph, const c
             }
         }
     } else { st->list = 0; st->ended = 0; }
+    if (st->songs) {
+        if (!kl_songs_ready(q)) st->songs = 0;
+        else {
+            long row = st->song_focus - (long)q->start, playing = q->index - (long)q->start;
+            if (kl_song_list(out, q->title, q->n, row < 0 ? 0 : row >= q->n ? q->n - 1 : (int)row,
+                             playing >= 0 && playing < q->n ? (int)playing : -1)) return KL_SHOW_SONGS;
+        }
+    }
     if (st->track && kl_track(out, title, artist, paused)) return KL_SHOW_TRACK;
     kl_closed(out);
     return KL_SHOW_NONE;
+}
+static int kl_decide(KlState* st, long now, int lang, const KlPhone* ph, const char* title, const char* artist, int paused, KlList* out) {
+    return kl_decide_songs(st, now, lang, ph, 0, title, artist, paused, out);
 }
 
 /* ---- what is on the cluster from us, and what to do about it ---- */
@@ -304,6 +397,7 @@ static int kl_decide(KlState* st, long now, int lang, const KlPhone* ph, const c
  * since, ours goes again, KL_AGAIN_MOST times; then that showing is given up (HmiMain's list stays) until there is
  * nothing to show or another kind of list is. A call list that is not on the cluster, because it did not go or was
  * given up, is closed: the wheel and the telephone key are the list's only while it can be seen (kl_out_list_seen).
+ * The same holds for the song list (kl_out_songs_seen): a push plays an entry only while the list is on the cluster.
  * Taking ours away is tried KL_CLOSE_TRIES times. */
 enum { KL_AGAIN_MOST = 2, KL_CLOSE_TRIES = 5 };
 enum { KL_DO_NOTHING = 0, KL_DO_SEND, KL_DO_CLOSE, KL_DO_FORGET, KL_DO_LOSE };
@@ -315,6 +409,7 @@ struct KlOut {
 };
 static void kl_out_clear(KlOut* o) { unsigned char* p = (unsigned char*)o; for (unsigned i = 0; i < sizeof *o; ++i) p[i] = 0; }
 static int kl_out_list_seen(const KlOut* o) { return o->up && o->shown == KL_SHOW_LIST; }
+static int kl_out_songs_seen(const KlOut* o) { return o->up && o->shown == KL_SHOW_SONGS; }
 /* What to do now. show, want: kl_decide's; replaced: HmiMain has sent a list of its own since ours went. KL_DO_SEND:
  * send want; KL_DO_CLOSE: send the closed list; KL_DO_FORGET, KL_DO_LOSE: send nothing. Then kl_out_done, always. */
 static int kl_out_plan(KlOut* o, int show, const KlList* want, int replaced) {
@@ -334,8 +429,8 @@ static int kl_out_done(KlOut* o, int plan, int ok, int show, const KlList* want,
     if (show == KL_SHOW_NONE) o->lost = 0;
     if (plan == KL_DO_SEND) {
         if (!ok) {
-            if (show != KL_SHOW_LIST) return KL_SAY_NOTHING;       /* tried again at the next look, while it is meant to show */
-            kl_list_close(st);
+            if (show != KL_SHOW_LIST && show != KL_SHOW_SONGS) return KL_SAY_NOTHING;   /* tried again at the next look */
+            if (show == KL_SHOW_LIST) kl_list_close(st); else st->songs = 0;
             return KL_SAY_LIST_NOT_SHOWN;
         }
         int say = o->again_now ? KL_SAY_AGAIN : !o->up || o->shown != show ? KL_SAY_SHOWN : KL_SAY_NOTHING;
@@ -354,6 +449,7 @@ static int kl_out_done(KlOut* o, int plan, int ok, int show, const KlList* want,
     if (plan == KL_DO_LOSE) {
         o->up = 0; o->shown = KL_SHOW_NONE; o->lost = (unsigned char)show;
         if (show == KL_SHOW_LIST) kl_list_close(st);
+        if (show == KL_SHOW_SONGS) st->songs = 0;
         return KL_SAY_LOST;
     }
     return KL_SAY_NOTHING;

@@ -225,6 +225,13 @@ struct iap2_callbacks {
    * received) and the call to a number (0x415A InitiateCall), and asks for the list once the phone has accepted
    * that. Given up the same way if the phone rejects it, before anything else is. */
   int (*call_lists)(void *user);
+  /* Asked the same way: above 0 asks the phone for its play queue's list with the now playing updates, with a window
+   * of that many entries (iap2_messages.h), and declares 0x5003 SetNowPlayingInformation, with which an entry is
+   * played. Given up the same way if the phone rejects it, before anything else is. */
+  int (*queue_list)(void *user);
+  /* The play queue's list, as its file came (a list of iAP2 parameters; len 0: the phone has none). Pump thread, as
+   * on_artwork; data is valid during the call only. */
+  void (*on_queue_list)(void *user, enum iap2_link link, const uint8_t *data, size_t len);
   /* Asked the same way: non-zero has the route guidance component declare what the phone wants before it sends its
    * lane guidance (0x5204, among the messages received), and is given up the same way if the phone rejects it. */
   int (*lane_guidance)(void *user);
@@ -287,6 +294,10 @@ int iap2_send_call(struct iap2_client *client, enum iap2_call_cmd cmd, int value
 /* 0x415A InitiateCall to a number, on the link in use. 0: sent; -1: not (no link, or the phone has not accepted an
  * identification with call_lists). The number is not logged. */
 int iap2_send_dial(struct iap2_client *client, const char *number);
+/* 0x5003 SetNowPlayingInformation on the link in use: which 1 = play the entry at that place of the queue, 2 = put
+ * the queue list's window there (0xFFFFFFFF: the phone keeps it round the playing entry). 0: sent; -1: not (no link,
+ * or the phone has not accepted an identification with queue_list). */
+int iap2_send_now_playing(struct iap2_client *client, int which, uint32_t value);
 
 /* Drops the Bluetooth link once the tunnel has taken over. Does not wait;
  * on_closed(IAP2_LINK_BLUETOOTH, IAP2_CLOSE_STOPPED) follows. */
