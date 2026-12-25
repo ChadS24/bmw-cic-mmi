@@ -443,6 +443,8 @@ struct cpl_location {
 #define CPL_CALLCONTROL_ON CPL_DIR "/callcontrol.on"
 /* The phone is asked for its lane guidance, and the cluster shows the lanes in BMW's lane areas (with arrows.on). */
 #define CPL_LANES_ON CPL_DIR "/lanes.on"
+/* exists = the cluster's turn picture also has the junction's other roads, where the phone tells them */
+#define CPL_JUNCTION_ON CPL_DIR "/junction.on"
 /* Where the lanes are drawn in the cluster's lane area, if not where they are by default: "x y width height". */
 #define CPL_LANES_TXT CPL_DIR "/lanes.txt"
 /* HmiMain's CarData properties as libcicplay keeps them for the page (cicplay_car_text): their numbers are below
@@ -456,12 +458,17 @@ struct cpl_location {
  * it; angle: the way out, clockwise from straight on; unit: 0 km, 1 mi, 2 m, 3 yd, 4 ft; road: the road after the
  * maneuver as the phone names it (UTF-8, "" if none). */
 #define CPL_ROAD_BYTES 96
+#define CPL_JUNCTION_ROADS 8
 struct cpl_guidance {
     int active, type, has_angle, angle, left_hand, unit;
     char distance[12];
     char road[CPL_ROAD_BYTES];
   /* How far the maneuver is, in metres, as the phone counts it (0x5201 parameter 10); -1: not told. */
   int metres;
+  /* The other roads of the maneuver's junction, as the phone tells them (0x5202 parameter 10, JunctionElementAngle,
+   * one for each): degrees, taken as the way out is, clockwise from straight on. */
+  int roads;
+  short road_angle[CPL_JUNCTION_ROADS];
   /* The lanes before the maneuver, from the left, where the phone tells them (iAP2 0x5204, lane_guidance.h) and
    * CPLSET/lanes.on asked for them: lanes of them (0: none to show), each with its status (0 not good, 1 good,
    * 2 preferred, -1 not told), its main direction in degrees clockwise from straight on (1000: none) and up to

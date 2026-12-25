@@ -4277,6 +4277,8 @@ static HudAreas g_hud_own, g_hud_frames[2];        /* the frame for the guidance
  * while the guidance is in frame 1, whose they are (BMW takes its lanes away in frame 2: actRemoveLG, 0x089c6628); the
  * one on show, and the number of the picture in it. */
 static int g_hud_lanes = 0;
+static int g_hud_junction = 0;                     /* CPLSET/junction.on: the junction's other roads with the turn */
+static unsigned g_hud_roads_sig = 0;               /* the roads in the picture on show (hud_roads_sig), 0 none */
 static int g_hud_two = 0;                          /* the frame goes by how far the maneuver is (hud_near) */
 static unsigned g_hud_lane_id[2] = {0, 0}, g_hud_lane_on = 0, g_hud_lane_sig = 0;
 static HudLaneBox g_hud_lane_box = HUD_LANE_BOX;
@@ -4382,8 +4384,14 @@ static void* hud_look_thread(void*) {
     }
     unsigned char mid[8] = {0}, size[8] = {0};
     int middle = fd >= 0 && hud_peek(fd, HUDD_MIDDLE, mid, 8) == 8 && hud_middle_from(mid, &g_hud_at);
-    if (fd >= 0 && hud_peek(fd, HUDD_SIZE, size, 8) == 8 && middle && own && o[HUDR_KIND] == 2) hud_square_from(size, &g_hud_at);
-    for (int i = 0; i < 2; ++i) { g_hud_frames[i].cx = g_hud_at.cx; g_hud_frames[i].cy = g_hud_at.cy; g_hud_frames[i].half = g_hud_at.half; }
+    int squared = fd >= 0 && hud_peek(fd, HUDD_SIZE, size, 8) == 8 && middle && own && o[HUDR_KIND] == 2 && hud_square_from(size, &g_hud_at);
+    for (int i = 0; i < 2; ++i) { g_hud_frames[i].cx = g_hud_at.cx; g_hud_frames[i].cy = g_hud_at.cy; g_hud_frames[i].half = g_hud_at.half; g_hud_frames[i].grow = 0; }
+    g_hud_at.grow = 0;
+    if (squared && g_hud_frames[0].area) {                  /* the full frame: BMW's picture is larger and lower there */
+        hud_full_frame(&g_hud_frames[0], 2 * g_hud_at.cy);
+        if (frame == 1) { g_hud_at.cy = g_hud_frames[0].cy; g_hud_at.half = g_hud_frames[0].half; g_hud_at.grow = 1; }
+        if (g_logs) { clog_val("cluster arrows: the full frame's picture, middle down at", g_hud_frames[0].cy); clog_val("  half its size", g_hud_frames[0].half); }
+    }
     g_hud_own = g_hud_at;
     HudAddress bmw = {0, 0, 0, 0};
     {
@@ -4463,9 +4471,9 @@ static void hud_lanes_tick(const struct cpl_guidance* g, int test) {
     unsigned sig = n ? hud_lanes_sig(l, n, &g_hud_lane_box, test) : 0;
     if (sig == g_hud_lane_sig) return;
     g_hud_lane_sig = sig;
-    if (!sig) { hud_lanes_off(&g_hud_q, g_hud_lane_on); g_hud_lane_on = 0; if (g_logs) clog("cluster lanes: none now"); return; }
+    if (!sig) { hud_lanes_off(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1]); g_hud_lane_on = 0; if (g_logs) clog("cluster lanes: none now"); return; }
     int m = hud_lanes_draw(&d, l, n, &g_hud_lane_box, test);
-    g_hud_lane_on = hud_lanes_send(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1], g_hud_at.colour, &d);
+    g_hud_lane_on = hud_lanes_send(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1], &d);
     static int told = 0;
     if (g_logs && told < 60) {
         ++told;
@@ -4505,6 +4513,7 @@ static void hud_tick(long now) {
         else if (g_hud_frames[frame - 1].area) {
             use = &g_hud_frames[frame - 1];
             want = 1; kind = HUD_TURN; deg = frame == 2 ? -90 : 90; g.type = 0; g.unit = 1;
+            g.roads = 2; g.road_angle[0] = -90; g.road_angle[1] = 0;      /* a crossroads, for junction.on */
             g.distance[0] = (char)('0' + frame); g.distance[1] = 0;
         }
     }
@@ -4533,12 +4542,16 @@ static void hud_tick(long now) {
         if (want) {
             hud_log(0);
             if (!g_hud_shown) { hud_begin(&g_hud_q); g_hud_shown = 1; g_hud_dirty = 1; g_hud_buf = HUD_BUF_B; g_hud_road_n = -1; }
-            if (kind != g_hud_kind || deg != g_hud_deg) {
-                /* In the small frame of a cluster that has both: the maneuver small, beside the distance (hud_spot). A
-                 * change of frame takes the picture away first, so it is drawn anew in the other size. */
-                int small = g_hud_two && g_hud_at.area == g_hud_frames[1].area;
-                HudPicture d; hud_draw(&d, kind, deg);
-                g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d, small); g_hud_kind = kind; g_hud_deg = deg;
+            /* In the small frame of a cluster that has both: the maneuver small, beside the distance (hud_spot). A
+             * change of frame takes the picture away first, so it is drawn anew in the other size. */
+            int small = g_hud_two && g_hud_at.area == g_hud_frames[1].area;
+            /* The junction's other roads, with a turn's picture where it is large (junction.on). */
+            unsigned roads = g_hud_junction && !small && kind == HUD_TURN ? hud_roads_sig(g.road_angle, g.roads) : 0;
+            if (kind != g_hud_kind || deg != g_hud_deg || roads != g_hud_roads_sig) {
+                HudPicture d;
+                if (roads) hud_draw_roads(&d, kind, deg, g.road_angle, g.roads); else hud_draw(&d, kind, deg);
+                g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d, small); g_hud_kind = kind; g_hud_deg = deg; g_hud_roads_sig = roads;
+                if (g_logs && roads) clog_val("cluster arrows: the junction's other roads, told by the phone", g.roads);
                 if (g_logs && small) clog("cluster arrows: the maneuver as the small picture beside the distance");
                 if (g_logs) { clog_val("cluster arrows: maneuver kind of the phone", g.type); clog_val("  its angle (999: none)", g.has_angle ? g.angle : 999); clog_val("  picture", kind); clog_val("  drawn at degrees", deg); }
             }
@@ -4566,7 +4579,7 @@ static void hud_tick(long now) {
             }
             if (g_hud_lane_id[0] && !g_hud_q.n && g_hud_at.area == g_hud_frames[0].area) hud_lanes_tick(&g, g_hud_test == 2);
         } else {
-            hud_lanes_off(&g_hud_q, g_hud_lane_on); g_hud_lane_on = 0; g_hud_lane_sig = 0;
+            hud_lanes_off(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1]); g_hud_lane_on = 0; g_hud_lane_sig = 0;
             hud_end(&g_hud_q); g_hud_ending = 1;
             g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1;
             hud_log(1);
@@ -4643,6 +4656,8 @@ static void hud_install(void* self) {
     g_hud_test = ok && file_exists(CPL_ARROWTEST_ON);
     g_hud_test_at = mono_ms();
     g_hud_lanes = ok && file_exists(CPL_LANES_ON);
+    g_hud_junction = ok && file_exists(CPL_JUNCTION_ON);
+    if (g_hud_junction) clog("cluster arrows: the junction's other roads with a turn (junction.on)");
     if (g_hud_lanes) {                                     /* where in BMW's lane area: lanes.txt, else as read (hud_arrow.h) */
         char b[48]; int fd = open(CPL_LANES_TXT, 0 /* O_RDONLY */, 0), got = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
         if (fd >= 0) close(fd);
