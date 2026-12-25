@@ -295,26 +295,50 @@ plugin stays in the full layout, as BMW does. The other lines there: `cluster ar
 
 What is in the small layout is BMW's too, as far as the phone's data goes. BMW's navigation shows the next maneuver
 there as a small picture to the right of the distance, and under it a large hollow arrow that points to where that
-maneuver is. The plugin draws the small picture: the phone's maneuver, at the place and in the size BMW's has in
-photos of a 6WA cluster (measured there, not read from BMW's code). It does not draw the large arrow: the phone
-tells how far the maneuver is and what it is, not where, and an arrow that always pointed ahead would show something
-nobody knows. Near the maneuver the picture is large: in the box BMW's own junction view has in the full layout, 1
-to 122 across and 8 to 120 down of the cluster's 126. That box is read, not measured: BMW's code moves, shrinks and
-halves each point of its view (`CPHUDIZRenderer`), and the map's style data (`izview_kombi`) says where the way and
-its arrow may be. Photos of BMW's guidance show a crossroads of that size, 6 lower; the code's numbers are used.
-`plugin.log`: `cluster arrows: the full frame's picture, its middle across at 61`, `and down at 64`,
-`half its size 56`. With `arrowtest.on` the test shows
-both: a small left arrow beside a `2` in the small layout, then a large right arrow and a `1` in the full one
+maneuver is. The plugin draws the small picture, the phone's maneuver, where BMW's own small arrow is: that place is
+read from BMW's code and the map's symbol data (around 91, 16 of the cluster's 126, 28 high), and photos of a 6WA
+cluster had shown the same. It does not draw the large arrow: the phone tells how far the maneuver is and what it
+is, not where, and an arrow that always pointed ahead would show something nobody knows. Near the maneuver the
+picture is large: in the box BMW's own junction view has in the full layout, 1 to 122 across and 8 to 120 down of
+the cluster's 126. That box is read, not measured: BMW's code moves, shrinks and halves each point of its view
+(`CPHUDIZRenderer`), and the map's style data (`izview_kombi`) says where the way and its arrow may be. Photos of
+BMW's guidance show a crossroads of that size, 6 lower; the code's numbers are used. With `arrowtest.on` the test
+shows both: a small left arrow beside a `2` in the small layout, then a large right arrow and a `1` in the full one
 (with `junction.on` at a crossroads).
 A cluster with one layout only is as it was: the large arrow all along.
 
+#### A car with a head-up display
+
+The cluster tells BMW's navigation which of its displays is in use, its own or the head-up display, and BMW's code
+draws the same guidance in other places and sizes for the other. The plugin reads that at each Connect and every
+2 s during a session, and when it changes it puts its pictures where BMW's would be and draws the one on show again:
+
+| BMW draws for | the large picture's box (of 126) | the small picture | the lanes' box (of 226 x 160) |
+| --- | --- | --- | --- |
+| the cluster's own display | 1 to 122 by 8 to 120 | around 91, 16 | `15 130 196 30` |
+| a head-up display | 2 to 113 by 3 to 107 | around 85, 16 | `21 126 162 25` |
+| a head-up display, car coded as product line L7 | 33 to 97 by 9 to 75 | around 98, 12 | `45 76 94 16` |
+
+All of it is read from BMW's code (the junction view's numbers for each display, the turn symbols' shift, the lane
+renderer's matrix). The lanes' box for the cluster's own display is the one measured in a photo; for the head-up
+display it is carried over by BMW's numbers from the same car's own display. On an L7 car's head-up display BMW's
+lanes are 14 high, less than the plugin's lane arrows need, so the box there is 16 with the same lower edge. BMW's
+numbers also put the lanes 6 lower in an L7 car's own display than in another car's; the plugin does not move them,
+because it is not known yet whether the car the box was measured in is L7 (the log's `L7=` tells). A box from
+`CPLSET/lanes.txt` is used as it is on every display. Texts and the bar do not depend on the display, nor does the
+change between the two layouts (BMW holds the layout only while its junction view, below, is on the head-up display).
+Until the cluster has told which display is in use, BMW's symbols are already placed as for a head-up display and
+its junction view as for the cluster's own; the plugin does the same. `plugin.log`:
+`cluster arrows: at this Connect: display in use=2 (2: the cluster's own, else a head-up display) L7=0; symbols as
+for the cluster's own display, junction and lanes as for the cluster's own display`, then
+`cluster arrows: the full frame's picture around 61,64 half its size 56; the small one around 91,16 half 14; the
+lanes' box 15 130 196 30`, and the same two lines after `BMW draws for another display now:` when it changes.
+Not seen in a car: whether the head-up display shows these areas as the cluster's display does.
+
 BMW's junction view (coding `JUNCTION_VIEW_HUD`) is not used. It is a picture that BMW's own map draws for the
-maneuver and sends to a third layout, and BMW's navigation shows that layout only while the cluster reports a
-head-up display as the display in use, never in the cluster's own display, coded or not. The phone sends no such
-picture. `plugin.log`: `cluster arrows: BMW's junction views coded=1 frame 3=... views=.../... bar=...; display in
-use=2 (2: the cluster's own, 1 or 3: a head-up display)`. The plugin's pictures are sized for the cluster's own
-display; with a head-up display in use BMW draws in other sizes, which the plugin does not follow yet, and the log
-says so.
+maneuver and sends to a third layout, and BMW's navigation shows that layout only while the display in use is the
+head-up display (value 3), never in the cluster's own display, coded or not. The phone sends no such picture.
+`plugin.log`: `cluster arrows: BMW's junction views coded=1 frame 3=... views=.../... bar=...`.
 
 ### The distance bar (`CPLSET/bar.on`)
 

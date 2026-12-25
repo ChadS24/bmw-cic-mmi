@@ -4320,10 +4320,53 @@ static unsigned g_hud_roads_sig = 0;               /* the roads in the picture o
 static int g_hud_two = 0;                          /* the frame goes by how far the maneuver is (hud_near) */
 static unsigned g_hud_lane_id[2] = {0, 0}, g_hud_lane_on = 0, g_hud_lane_sig = 0;
 static HudLaneBox g_hud_lane_box = HUD_LANE_BOX;
+static HudLaneBox g_hud_lane_base = HUD_LANE_BOX;  /* that box in the cluster's own display: BMW's place for the lanes, or lanes.txt's */
+static int g_hud_lane_user = 0;                    /* it is lanes.txt's: used as it is, whatever the display */
+static HudDisplay g_hud_disp = {2, 0};             /* the display BMW's navigation draws for, as the pictures are made (hud_shape) */
+static volatile int g_hud_disp_seen = -1;          /* as last read in BMW's navigation (hud_display_pack), -1: not read */
+static volatile int g_hud_watch = 0;               /* a session is on: keep reading it (hud_watch_thread) */
+static int g_hud_disp_w = 0, g_hud_disp_h = 0;     /* the display of BMW's drawer; 0: not read, the pictures do not go by it */
+static int g_hud_frame_own = 1;                    /* which frame g_hud_own is */
+static int g_hud_redraw = 0;                       /* the picture on show is to be drawn again: its place has changed */
+static int g_hud_reshape = 0;                      /* a Connect since the places were made: made again in the tick, look or no look */
 static int g_hud_test = 0;                         /* 0 none, 1 to do, 2 on */
 static long g_hud_test_at = 0;
 static long g_hud_first_at = 0;                    /* the first command of this Connect; -1 looked at */
-static void hud_forget() { g_hud_bar = -1; g_hud_bar_run.range = 0; g_hud_bar_new = 0; g_hud_lane_on = 0; g_hud_lane_sig = 0; g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
+static void hud_forget() { g_hud_bar = -1; g_hud_bar_run.range = 0; g_hud_bar_new = 0; g_hud_redraw = 0; g_hud_lane_on = 0; g_hud_lane_sig = 0; g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
+/* The pictures' places by the display BMW's navigation draws for (hud_arrow.h, hud_display_from): the full frame's box,
+ * the small picture's spot and the lanes' box. At the look (on its thread, while the tick waits for it) and in the tick
+ * when the display in use has changed during a session. */
+static void hud_shape(HudDisplay d) {
+    HudShape s = hud_shape_for(d, g_hud_disp_w, g_hud_disp_h, g_hud_lane_base, g_hud_lane_user);
+    g_hud_disp = d;
+    if (s.half && g_hud_frames[0].area) {
+        HudAreas& f = g_hud_frames[0];
+        f.cx = s.cx; f.cy = s.cy; f.half = s.half; f.grow = 1;
+        if (g_hud_frame_own == 1) { g_hud_own.cx = f.cx; g_hud_own.cy = f.cy; g_hud_own.half = f.half; g_hud_own.grow = 1; }
+        if (g_hud_at.area == f.area) { g_hud_at.cx = f.cx; g_hud_at.cy = f.cy; g_hud_at.half = f.half; g_hud_at.grow = 1; }
+    }
+    g_hud_small = s.small;
+    g_hud_lane_box = s.lanes;
+}
+static void hud_shape_log(const char* when) {
+    if (!g_logs) return;
+    static const char* const kFor[3] = {"the cluster's own display", "a head-up display", "a head-up display with L7"};
+    char t[360]; unsigned n = put_str(t, 0, "cluster arrows: "); n = put_str(t, n, when);
+    n = put_str(t, n, " display in use="); n = put_int(t, n, g_hud_disp.sel);
+    n = put_str(t, n, " (2: the cluster's own, else a head-up display) L7="); n = put_int(t, n, g_hud_disp.l7);
+    n = put_str(t, n, "; symbols as for "); n = put_str(t, n, kFor[hud_symbols_for(g_hud_disp)]);
+    n = put_str(t, n, ", junction and lanes as for "); n = put_str(t, n, kFor[hud_junction_for(g_hud_disp)]); t[n] = 0; clog(t);
+    n = put_str(t, 0, "cluster arrows: ");
+    if (g_hud_disp_w) {
+        n = put_str(t, n, "the full frame's picture around "); n = put_int(t, n, g_hud_frames[0].cx); t[n++] = ','; n = put_int(t, n, g_hud_frames[0].cy);
+        n = put_str(t, n, " half its size "); n = put_int(t, n, g_hud_frames[0].half);
+        n = put_str(t, n, "; the small one around "); n = put_int(t, n, g_hud_small.cx); t[n++] = ','; n = put_int(t, n, g_hud_small.cy);
+        n = put_str(t, n, " half "); n = put_int(t, n, g_hud_small.half); n = put_str(t, n, "; ");
+    } else n = put_str(t, n, "BMW's display was not read, the pictures do not go by it; ");
+    n = put_str(t, n, g_hud_lane_user ? "the lanes' box is lanes.txt's " : "the lanes' box ");
+    n = put_int(t, n, g_hud_lane_box.x); t[n++] = ' '; n = put_int(t, n, g_hud_lane_box.y); t[n++] = ' ';
+    n = put_int(t, n, g_hud_lane_box.w); t[n++] = ' '; n = put_int(t, n, g_hud_lane_box.h); t[n] = 0; clog(t);
+}
 static int hud_needs_tick() {
     struct cpl_guidance g;
     return g_hud_ok && (g_hud_shown || g_hud_q.n || g_hud_test || g_hud_dirty || (cicplay_guidance(&g) && g.active));
@@ -4434,12 +4477,15 @@ static void* hud_look_thread(void*) {
     int squared = fd >= 0 && hud_peek(fd, HUDD_SIZE, size, 8) == 8 && middle && own && o[HUDR_KIND] == 2 && hud_square_from(size, &g_hud_at);
     for (int i = 0; i < 2; ++i) { g_hud_frames[i].cx = g_hud_at.cx; g_hud_frames[i].cy = g_hud_at.cy; g_hud_frames[i].half = g_hud_at.half; g_hud_frames[i].grow = 0; }
     g_hud_at.grow = 0;
-    if (squared && g_hud_frames[0].area) {                  /* the full frame: the box of BMW's junction view there */
-        hud_full_frame(&g_hud_frames[0], (int)hud_word(size), (int)hud_word(size + 4));
-        if (frame == 1) { g_hud_at.cx = g_hud_frames[0].cx; g_hud_at.cy = g_hud_frames[0].cy; g_hud_at.half = g_hud_frames[0].half; g_hud_at.grow = 1; }
-        if (g_logs) { clog_val("cluster arrows: the full frame's picture, its middle across at", g_hud_frames[0].cx); clog_val("  and down at", g_hud_frames[0].cy); clog_val("  half its size", g_hud_frames[0].half); }
+    g_hud_own = g_hud_at; g_hud_frame_own = frame;
+    g_hud_disp_w = squared ? (int)hud_word(size) : 0; g_hud_disp_h = squared ? (int)hud_word(size + 4) : 0;
+    {   /* the full frame's box, the small picture's spot and the lanes' box: by the display BMW draws for */
+        HudDisplay disp = {2, 0};                           /* its navigation not found: as for the cluster's own display */
+        if (found) disp = hud_display_from(o);
+        hud_shape(disp);
+        g_hud_disp_seen = found ? hud_display_pack(disp) : -1;
+        hud_shape_log("at this Connect:");
     }
-    g_hud_own = g_hud_at;
     HudAddress bmw = {0, 0, 0, 0};
     {
         unsigned char b[HUDT_BYTES]; unsigned long to = found ? hud_word(o + HUDR_DEVICE) : 0;
@@ -4479,10 +4525,7 @@ static void* hud_look_thread(void*) {
             n = put_str(t, n, " frame 3="); n = put_int(t, n, (int)hud_word(o + HUDR_FRAME3));
             n = put_str(t, n, " views="); n = put_int(t, n, (int)hud_word(o + HUDR_JV1));
             n = put_str(t, n, "/"); n = put_int(t, n, (int)hud_word(o + HUDR_JV2));
-            n = put_str(t, n, " bar="); n = put_int(t, n, (int)hud_word(o + HUDR_BARGRAPH3));
-            n = put_str(t, n, "; display in use="); n = put_int(t, n, o[HUDR_DISPLAY]);
-            n = put_str(t, n, " (2: the cluster's own, 1 or 3: a head-up display)"); t[n] = 0; clog(t);
-            if (o[HUDR_DISPLAY] == 1 || o[HUDR_DISPLAY] == 3) clog("cluster arrows: BMW's guidance is on a head-up display here; the pictures are sized for the cluster's own display");
+            n = put_str(t, n, " bar="); n = put_int(t, n, (int)hud_word(o + HUDR_BARGRAPH3)); t[n] = 0; clog(t);
         }
         n = put_str(t, 0, own ? "cluster arrows: areas from this cluster:" : "cluster arrows: areas not read:");
         n = put_str(t, n, " frame="); n = put_int(t, n, HUD_AREA); n = put_str(t, n, " arrow="); n = put_int(t, n, HUD_BUF_A);
@@ -4505,6 +4548,24 @@ static void* hud_after_thread(void*) {
     if (fd < 0) return 0;
     if (hud_peek(fd, g_hud_nav_at, o, sizeof o) == (int)sizeof o && hud_is_renderer(o)) hud_state_log("after ours", o);
     close(fd);
+    return 0;
+}
+/* Which display BMW's navigation draws for can change during a session (what makes the cluster tell another was not
+ * read; a driver who switches the head-up display on or off is the likely cause): read again every 2 s while one is on,
+ * on a thread of its own as every look into that process; the tick makes the pictures anew when it differs (hud_shape).
+ * One thread for good: the plugin is never unloaded. */
+static void* hud_watch_thread(void*) {
+    for (;;) {
+        struct timespec pause = {2, 0}; nanosleep(&pause, 0);
+        if (!g_hud_watch || g_hud_look != 2) continue;
+        int pid = g_hud_nav_pid; unsigned long at = g_hud_nav_at;
+        int fd = pid && at ? hud_open_as(pid) : -1;
+        if (fd < 0) continue;
+        unsigned char v[4], b[HUD_DISPLAY_BYTES];
+        if (hud_peek(fd, at, v, 4) == 4 && hud_word(v) == HUDR_VPTR && hud_peek(fd, at + HUDR_L7, b, sizeof b) == (int)sizeof b &&
+            g_hud_look == 2) g_hud_disp_seen = hud_display_pack(hud_display_at(b));
+        close(fd);
+    }
     return 0;
 }
 /* HMI thread, every tick. */
@@ -4541,6 +4602,17 @@ static void hud_lanes_tick(const struct cpl_guidance* g, int test) {
 }
 static void hud_tick(long now) {
     if (!g_hud_ok || g_hud_look != 2) return;
+    {   /* BMW's navigation draws for another display than the pictures were made for, or a Connect has set the lanes'
+         * box anew (hud_install; its look may not have run): their places anew */
+        int seen = g_hud_disp_seen;
+        int other = seen >= 0 && seen != hud_display_pack(g_hud_disp);
+        if (other || g_hud_reshape) {
+            hud_shape(seen >= 0 ? hud_display_of(seen) : g_hud_disp);
+            g_hud_reshape = 0;
+            static int said = 0;
+            if (other) { g_hud_redraw = 1; if (said < 20) { ++said; hud_shape_log("BMW draws for another display now:"); } }
+        }
+    }
     struct cpl_guidance g;
     int want = cicplay_guidance(&g) && g.active && g_cp_busy && g_cp_busy(), deg = 0;
     int kind = want ? hud_kind(g.type, g.has_angle, g.angle, g.left_hand, &deg) : HUD_NOTHING;
@@ -4608,14 +4680,14 @@ static void hud_tick(long now) {
             int small = g_hud_two && g_hud_at.area == g_hud_frames[1].area;
             /* The junction's other roads, with a turn's picture where it is large (junction.on). */
             unsigned roads = g_hud_junction && !small && kind == HUD_TURN ? hud_roads_sig(g.road_angle, g.roads) : 0;
-            if (kind != g_hud_kind || deg != g_hud_deg || roads != g_hud_roads_sig) {
+            if (kind != g_hud_kind || deg != g_hud_deg || roads != g_hud_roads_sig || g_hud_redraw) {
                 HudPicture d;
                 if (kind == HUD_TEST_CHART) hud_chart(&d);
                 else if (roads) hud_draw_roads(&d, kind, deg, g.road_angle, g.roads);
                 else hud_draw(&d, kind, deg);
                 if (kind == HUD_TEST_CHART) clog("cluster arrows: test, the colour chart: numbers 0 to 19, five in a row from the upper left, in a frame");
                 if (kind != g_hud_kind || deg != g_hud_deg) g_hud_bar_new = 1;     /* not for its roads alone: the same maneuver */
-                g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d, small); g_hud_kind = kind; g_hud_deg = deg; g_hud_roads_sig = roads;
+                g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d, small); g_hud_kind = kind; g_hud_deg = deg; g_hud_roads_sig = roads; g_hud_redraw = 0;
                 if (g_logs && roads) clog_val("cluster arrows: the junction's other roads, told by the phone", g.roads);
                 if (g_logs && small) clog("cluster arrows: the maneuver as the small picture beside the distance");
                 if (g_logs) { clog_val("cluster arrows: maneuver kind of the phone", g.type); clog_val("  its angle (999: none)", g.has_angle ? g.angle : 999); clog_val("  picture", kind); clog_val("  drawn at degrees", deg); }
@@ -4744,17 +4816,25 @@ static void hud_install(void* self) {
         char b[48]; int fd = open(CPL_LANES_TXT, 0 /* O_RDONLY */, 0), got = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
         if (fd >= 0) close(fd);
         HudLaneBox box = HUD_LANE_BOX;
-        if (got > 0) { b[got] = 0; if (!hud_lane_box_from(b, &box)) clog("cluster lanes: " CPL_LANES_TXT " ignored: want \"x y width height\""); }
-        g_hud_lane_box = box;
+        g_hud_lane_user = 0;
+        if (got > 0) { b[got] = 0; if (hud_lane_box_from(b, &box)) g_hud_lane_user = 1; else clog("cluster lanes: " CPL_LANES_TXT " ignored: want \"x y width height\""); }
+        g_hud_lane_base = g_hud_lane_box = box;             /* moved to the display in use at the look and in the tick (hud_shape) */
         char t[100]; unsigned n = put_str(t, 0, "cluster lanes: on, box "); n = put_int(t, n, box.x); t[n++] = ' '; n = put_int(t, n, box.y);
         t[n++] = ' '; n = put_int(t, n, box.w); t[n++] = ' '; n = put_int(t, n, box.h); t[n] = 0; clog(t);
     }
     if (g_hud_own.area) g_hud_at = g_hud_own; else g_hud_own = g_hud_at;
     if (ok && g_hud_look != 1) { g_hud_look = 1; if (spawn(&hud_look_thread) != 0) g_hud_look = 2; }
+    static int watching = 0;
+    if (ok && !watching) {
+        if (spawn(&hud_watch_thread) == 0) watching = 1;
+        else clog("cluster arrows: no thread to follow the display in use during a session; read at each Connect only");
+    }
+    g_hud_watch = ok;
+    g_hud_reshape = 1;
 }
 /* Session end: the phone's guidance is over (cicplay), one more tick takes the arrow away. The wrapped entry stays: answers
  * may still come, and it only counts. */
-static void hud_restore() { if (g_hud_shown || g_hud_q.n || g_hud_dirty || obc_owes() || klist_owes()) hmi_post(JOB_VOICE); }
+static void hud_restore() { g_hud_watch = 0; if (g_hud_shown || g_hud_q.n || g_hud_dirty || obc_owes() || klist_owes()) hmi_post(JOB_VOICE); }
 
 /* ---- the car for the status page (net/cp_carstatus.h): fuel, trunk, convertible top ---- */
 /* Only read, every 2 s on the HMI thread, and only in the build whose code was read (fingerprints, vtables); range,
