@@ -317,8 +317,9 @@ them: a thin stub for each, from where the turn is. Only with a turn's picture a
 layout, or a cluster with one layout). `plugin.log`: `cluster arrows: the junction's other roads, told by the phone`.
 The directions are taken as the way out is, clockwise from straight on; not seen in a car yet.
 
-In the full layout of a cluster with both, the picture is as large and as low as BMW's own there (measured in photos
-of a 6WA cluster), and miles are written `mls`, as BMW's navigation writes them.
+In the full layout of a cluster with both, the picture stands where BMW's own do, right above the row of the lanes,
+and is about as large as BMW's picture of a crossroads (measured in photos of a 6WA cluster); miles are written `mls`,
+as BMW's navigation writes them.
 
 ### Lanes (`CPLSET/lanes.on`)
 

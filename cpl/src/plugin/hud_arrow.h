@@ -443,14 +443,14 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, in
     return next;
 }
 /* The turn picture in the full frame of a cluster with both frames (kind 2). BMW's own is larger and lower there than
- * in the square its drawer is told (hud_square_from): measured in photos of a 6WA cluster against this file's own test
- * arrow, whose points are known, BMW's picture of a turn 100 ft ahead goes from about 5 to 119 across and from 52 to
- * 129 down, where the square is 31 .. 94 both ways: its middle is 28 lower than the square's (2/9 of the display's
- * height of 126) and it is 77 high (half of that: 3/10 of the height). Under it, from about 130, is the row of BMW's
- * lanes. So the picture here goes there, and is made as large as that square. Measured, not read. */
+ * the square its drawer is told (hud_square_from: 31 .. 94 of 126). Measured in photos of a 6WA cluster against this
+ * file's own test arrow, whose points are known: BMW's pictures stand on a line at about 128, right above the row of
+ * its lanes, and are as high as their junction is: a crossroads from about 14 to 128 and 121 wide, a turn back from 52
+ * to 129. So the picture here stands on that line too and is made 100 high or wide: its middle 1/8 of the display's
+ * height below the square's, half its size 2/5 of the height. Measured, not read. */
 static void hud_full_frame(HudAreas* f, int display_h) {
-    f->cy = (short)(display_h / 2 + 2 * display_h / 9);
-    f->half = (unsigned char)(3 * display_h / 10);
+    f->cy = (short)(display_h / 2 + display_h / 8);
+    f->half = (unsigned char)(2 * display_h / 5);
     f->grow = 1;
 }
 /* The other roads of the junction, with the turn's picture: BMW's own picture is the junction as its map has it. The
