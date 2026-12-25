@@ -452,6 +452,37 @@ static void hud_full_frame(HudAreas* f, int display_h) {
     f->half = (unsigned char)(3 * display_h / 10);
     f->grow = 1;
 }
+/* The other roads of the junction, with the turn's picture: BMW's own picture is the junction as its map has it. The
+ * phone tells the roads' directions only (iAP2 0x5202 parameter 10, JunctionElementAngle), so each is a thin stub
+ * from where the turn is. Taken as the way out is: clockwise from straight on. Left out: a road within 30 degrees of
+ * the way out, and the road the car comes on. With CPLSET/junction.on. */
+enum { HUD_JUNCTION_ROADS = 6 };
+static int hud_road_deg(int a) {
+    a = ((a % 360) + 540) % 360 - 180;
+    return a >= 0 ? (a + 7) / 15 * 15 : -((-a + 7) / 15 * 15);
+}
+static void hud_draw_roads(HudPicture* d, int kind, int deg, const short* road, int n) {
+    hud_draw(d, kind, deg);
+    if (kind != HUD_TURN) return;
+    const int cx = 86, cy = !deg ? 76 : deg > 90 || deg < -90 ? 56 : 70;
+    int drawn = 0;
+    for (int i = 0; i < n && drawn < HUD_JUNCTION_ROADS && d->n < HUD_MAX_POLY; ++i) {
+        int a = hud_road_deg(road[i]), off = a - deg;
+        if (off > 180) off -= 360;
+        if (off < -180) off += 360;
+        if (off > -30 && off < 30) continue;               /* the way out, or too near it to tell from it */
+        if (a > 150 || a < -150) continue;                 /* the road the car comes on: the stem */
+        int twice = 0;
+        for (int k = 0; k < i; ++k) if (hud_road_deg(road[k]) == a) twice = 1;
+        if (twice) continue;
+        hud_bar(d, cx, cy, a, 0, 24, 3); ++drawn;
+    }
+}
+static unsigned hud_roads_sig(const short* road, int n) {
+    unsigned h = 2166136261u;
+    for (int i = 0; i < n; ++i) h = ((h ^ (unsigned)(hud_road_deg(road[i]) + 512)) * 16777619u) & 0xffffffffu;
+    return n > 0 ? (h ? h : 1) : 0;
+}
 /* ---- lanes ---- */
 /* The lanes before a maneuver, into BMW's lane areas ("1.LaneGuidance", "2.LaneGuidance": HUDR_LANE1, HUDR_LANE2).
  * Read in CicHighEceUsaSecond (CPLrHUDRenderer):

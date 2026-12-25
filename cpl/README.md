@@ -296,8 +296,17 @@ maneuver is. The plugin draws the small picture: the phone's maneuver, at the pl
 photos of a 6WA cluster (measured there, not read from BMW's code). It does not draw the large arrow: the phone
 tells how far the maneuver is and what it is, not where, and an arrow that always pointed ahead would show something
 nobody knows. Near the maneuver the arrow is large, in the middle, as before. With `arrowtest.on` the test shows
-both: a small left arrow beside a `2` in the small layout, then a large right arrow and a `1` in the full one.
+both: a small left arrow beside a `2` in the small layout, then a large right arrow and a `1` in the full one
+(with `junction.on` at a crossroads).
 A cluster with one layout only is as it was: the large arrow all along.
+
+### The junction's other roads (`CPLSET/junction.on`)
+
+BMW's navigation draws the junction ahead as its map has it. The phone does not tell that much, but it tells the
+directions of the junction's other roads, and with the switch `junction.on` (an empty file) the turn's picture has
+them: a thin stub for each, from where the turn is. Only with a turn's picture and only where it is large (the full
+layout, or a cluster with one layout). `plugin.log`: `cluster arrows: the junction's other roads, told by the phone`.
+The directions are taken as the way out is, clockwise from straight on; not seen in a car yet.
 
 In the full layout of a cluster with both, the picture is as large and as low as BMW's own there (measured in photos
 of a 6WA cluster), and miles are written `mls`, as BMW's navigation writes them.

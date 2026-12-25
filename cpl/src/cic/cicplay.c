@@ -1316,7 +1316,9 @@ static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reas
 struct rg_maneuver {
     uint16_t index;
     uint8_t known, type, has_angle, left;
+    uint8_t roads;                                  /* the junction's other roads: how many angles came */
     int16_t angle;
+    int16_t road_angle[CPL_JUNCTION_ROADS];
     char road[CPL_ROAD_BYTES];
 };
 static pthread_mutex_t g_rg_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1446,6 +1448,17 @@ static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, siz
             }
             if (iap2_param_find(body, len, 8, &p) == 1 && iap2_param_u8(&p, &b) == 0)
                 m->left = b == 1;
+            {   /* JunctionElementAngle: one parameter for each of the junction's other roads, two bytes each */
+                size_t at = 0;
+                struct iap2_param q;
+                while (iap2_param_next(body, len, &at, &q) == 1) {
+                    size_t k;
+                    if (q.id != 10)
+                        continue;
+                    for (k = 0; k + 1 < q.len && m->roads < CPL_JUNCTION_ROADS; k += 2)
+                        m->road_angle[m->roads++] = (int16_t)(q.data[k] << 8 | q.data[k + 1]);
+                }
+            }
             if (iap2_param_find(body, len, 11, &p) == 1 && iap2_param_u16(&p, &v) == 0) {
                 m->angle = (int16_t)v;
                 m->has_angle = 1;
@@ -1518,6 +1531,8 @@ int cicplay_guidance(struct cpl_guidance *g)
         snprintf(g->distance, sizeof(g->distance), "%s", g_rg_distance);
         snprintf(g->road, sizeof(g->road), "%s", m->road);
         g->metres = (int)g_rg_metres;
+        g->roads = m->roads;
+        memcpy(g->road_angle, m->road_angle, sizeof(g->road_angle));
         if (g_rg_lanes_set && g_rg_lane_show && g_rg_lane_now >= 0) {
             const struct cpl_lane_picture *pic = &g_rg_lanes[g_rg_lane_now % RG_LANE_PICTURES];
             int i, k;
