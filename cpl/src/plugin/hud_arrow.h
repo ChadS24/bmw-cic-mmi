@@ -46,12 +46,22 @@ enum { HUDR_STREET = 2992, HUDR_STREET_IF_0 = 2820, HUDR_STREET_IF_SET = 2952 };
  * hides and clears them when it draws a turn symbol (setManeuver 0x089d0cd0). BMW draws its lanes as vector graphics (CPLrHUDRenderer, 0x089c5320 actDrawLG: a background
  * and paths of points with a stroke and a fill, "drawing LR with %d points to instance %d"), which is not read yet. */
 enum { HUDR_BARGRAPH = 3012, HUDR_LANE1 = 3016, HUDR_LANE2 = 3020, HUDR_SHRINK1 = 3024, HUDR_SHRINK2 = 3028 };
-/* BMW's third frame, "TopFrame3", with two "JunctionView" areas, a distance, a unit and a bar of its own: made only
- * if +2964 is 1, which BMW's log calls mbHUDJunctionViewsCodedActive (createHUDInstancesForNavi; setRouteGuideState
- * 0x089ca224). It takes the frame's place when a view is activated (0x089caa34: setVisibilityTopFrame3 0x089c7640,
- * JunctionView1 / 2 0x089c718c / 0x089c70fc, Bargraph3 0x089c6fe8). What such a view shows was not read. Only read
- * and logged here. */
-enum { HUDR_JV_CODED = 2964, HUDR_FRAME3 = 3052, HUDR_JV1 = 3064, HUDR_JV2 = 3068, HUDR_BARGRAPH3 = 3072 };
+/* BMW's third frame, "TopFrame3", with two "JunctionView" areas, a distance, a unit and a bar of its own. It is for a
+ * head-up display, not for the cluster's own display. Read in CicHighEceUsaSecond:
+ *  - It is made only if +2964 is 1: the coding NCoding::gHMI::fJUNCTION_VIEW_HUD ("JUNCTION_VIEW_HUD active",
+ *    0x089c69ec; mbHUDJunctionViewsCodedActive in the log of setRouteGuideState 0x089ca224).
+ *  - The cluster tells which of its displays is in use (onKombi_DisplaySelectionUpdate 0x089cc790, a byte kept at
+ *    +2976): 2 is "Kombi" in BMW's log, any other "HUD". Only with 3, which the code calls FCHUD, is a junction view
+ *    shown (0x089cfbc8: "not showing MapviewerJV - FCHUD not selected"; its activation 0x089caa34: "transferred JV to
+ *    deactivated FCHUD"), and one on show is taken away when the selection becomes another ("FCHUD de-selected").
+ *  - The view is a bitmap: BMW's map viewer makes it for the maneuver, it is compressed and sent to the view's area
+ *    in packets ("sent JV packet %d of %d", 0x089cf4a0). The frame then takes the place of the one on show
+ *    (setVisibilityTopFrame3 0x089c7640, JunctionView1 / 2 0x089c718c / 0x089c70fc, Bargraph3 0x089c6fe8).
+ * So in a cluster's own display BMW never shows this frame, coded or not, and the phone's guidance has no such
+ * picture: nothing is drawn into it here. It is read and logged, with the display in use. With a head-up display in
+ * use (1 or 3) BMW also draws its turn symbols after another style ("HUDL7_rgs" for "rgs", if +2968 is 1); the sizes
+ * in this file are those of the cluster's own display, and how the other differs was not read. */
+enum { HUDR_JV_CODED = 2964, HUDR_DISPLAY = 2976, HUDR_FRAME3 = 3052, HUDR_JV1 = 3064, HUDR_JV2 = 3068, HUDR_BARGRAPH3 = 3072 };
 static unsigned hud_word(const unsigned char* p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 static int hud_is_renderer(const unsigned char* o) {
     return hud_word(o) == HUDR_VPTR && hud_word(o + 24) == HUDR_VPTR24 && hud_word(o + 76) == HUDR_VPTR76;

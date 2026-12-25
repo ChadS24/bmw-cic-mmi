@@ -308,6 +308,14 @@ both: a small left arrow beside a `2` in the small layout, then a large right ar
 (with `junction.on` at a crossroads).
 A cluster with one layout only is as it was: the large arrow all along.
 
+BMW's junction view (coding `JUNCTION_VIEW_HUD`) is not used. It is a picture that BMW's own map draws for the
+maneuver and sends to a third layout, and BMW's navigation shows that layout only while the cluster reports a
+head-up display as the display in use, never in the cluster's own display, coded or not. The phone sends no such
+picture. `plugin.log`: `cluster arrows: BMW's junction views coded=1 frame 3=... views=.../... bar=...; display in
+use=2 (2: the cluster's own, 1 or 3: a head-up display)`. The plugin's pictures are sized for the cluster's own
+display; with a head-up display in use BMW draws in other sizes, which the plugin does not follow yet, and the log
+says so.
+
 ### The distance bar (`CPLSET/bar.on`)
 
 BMW's navigation shows a bar beside the turn's picture in the full layout: the cluster draws it, the navigation only
