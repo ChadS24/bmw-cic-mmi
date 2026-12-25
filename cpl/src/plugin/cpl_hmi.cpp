@@ -138,6 +138,8 @@ int cicplay_take_request_ui(void);
 int cicplay_call_state(void);
 void cicplay_night(int);
 int cicplay_guidance(struct cpl_guidance*);
+void cicplay_car(int, int);
+void cicplay_car_text(int, const char*, const char*);
 int cp_proc_pids(int*, int);                     /* src/cic/proc_pids.c */
 void cicplay_screen_visible(int);
 }
@@ -577,6 +579,11 @@ static void hmi_bind_cicplay() {
     g_cp_take_request_ui = &cicplay_take_request_ui;
     g_cp_call_state = &cicplay_call_state;
     g_cp_screen_vis = &cicplay_screen_visible;
+    /* The car's values for the status page and CarData's texts for /cardata. These two were bound in the host test's
+     * loader only, so in a car they stayed 0: car_install() gave up ("not read in this HmiMain") and cds_install()
+     * returned without a word, in every HmiMain. */
+    g_cp_car = &cicplay_car;
+    g_cp_car_text = &cicplay_car_text;
     clog("voice: libcicplay voice exports found");
     clog_val("L1: menu hold only after HmiMain's lists (cicplay_l1_hmi_shows; 0: every 500 ms)", 1);
     clog("L1: libcicplay native route exports found");
