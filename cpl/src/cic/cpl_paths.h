@@ -447,6 +447,8 @@ struct cpl_location {
 #define CPL_BAR_ON CPL_DIR "/bar.on"
 /* exists = the cluster's turn picture also has the junction's other roads, where the phone tells them */
 #define CPL_JUNCTION_ON CPL_DIR "/junction.on"
+/* exists = the phone's arrival time and distance go to the cluster's on-board computer (kombi_obc.h; with arrows.on) */
+#define CPL_ARRIVAL_ON CPL_DIR "/arrival.on"
 /* Where the lanes are drawn in the cluster's lane area, if not where they are by default: "x y width height". */
 #define CPL_LANES_TXT CPL_DIR "/lanes.txt"
 /* HmiMain's CarData properties as libcicplay keeps them for the page (cicplay_car_text): their numbers are below
@@ -481,6 +483,9 @@ struct cpl_guidance {
     unsigned char more;
     short angle, other[2];
   } lane[8];
+  /* The route as a whole, while the phone guides, with or without a maneuver: the seconds and the metres left to the
+   * destination (0x5201 parameters 6 and 7, phone_status.h); -1: not told, or no route. */
+  long left_s, left_m;
 };
 
 

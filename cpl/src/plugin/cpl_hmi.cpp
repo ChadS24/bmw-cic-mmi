@@ -727,6 +727,7 @@ static void visible_event(int vis) {
 #include "mfl_roller.h"
 #include "dark_mode.h"
 #include "hud_arrow.h"
+#include "kombi_obc.h"
 #include "tui_key_scan.h"
 #include "cpl_buttons.h"
 #include "hsct_resolve.h"
@@ -771,6 +772,8 @@ static void hud_tick(long);
 static int hud_needs_tick();
 static void* volatile g_nav_obj = 0;               /* HmiMain's CPxyNavigation, from gps_hook */
 static void car_tick(long);
+static void obc_tick(long);
+static int obc_owes();
 static void cds_tick(long);
 static int auto_is_shutdown();
 static void auto_fail_control(const char*);
@@ -2611,6 +2614,7 @@ static void auto_tick(void* app) {
         dark_tick(now);
         hud_tick(now);
         car_tick(now);
+        obc_tick(now);
         cds_tick(now);
     }
     {   /* player ended: tell the poll thread */
@@ -4706,7 +4710,7 @@ static void hud_install(void* self) {
 }
 /* Session end: the phone's guidance is over (cicplay), one more tick takes the arrow away. The wrapped entry stays: answers
  * may still come, and it only counts. */
-static void hud_restore() { if (g_hud_shown || g_hud_q.n || g_hud_dirty) hmi_post(JOB_VOICE); }
+static void hud_restore() { if (g_hud_shown || g_hud_q.n || g_hud_dirty || obc_owes()) hmi_post(JOB_VOICE); }
 
 /* ---- the car for the status page (net/cp_carstatus.h): fuel, trunk, convertible top ---- */
 /* Only read, every 2 s on the HMI thread, and only in the build whose code was read (fingerprints, vtables); range,
@@ -4874,6 +4878,144 @@ static void car_install(void* self) {
         if (m.vptr) ++g_car_more;
     }
     clog_val("car: CarData signals read", g_car_more);
+}
+
+/* ---- the phone's arrival time and distance in the cluster's on-board computer ---- */
+/* kombi_obc.h has what BMW's navigation sends and where that was read. Here they go the same way the car's values come
+ * in: HmiMain's own proxy of the cluster (CPxyKombiInterface, FBlock 0xE0) has a function object for each of the
+ * cluster's functions, among them the two this needs and the cluster's clock. Read in B1107-501-1123S: its constructor
+ * 0x08be07c0 makes COperationBordcomputer at +3404, CShowTimeDate at +4756 and CCalculatedNaviKI at +5028, and gives
+ * them their numbers 0x505 and 0x517 at 0x08be0d16 and 0x08be0e1c. CShowTimeDate's status (its vtable entry 8,
+ * 0x08be4e50) keeps a two-byte position, a choice, then single bytes from +132. That the first two of those are the
+ * hour and the minute is taken from BMW's navigation, which reads them as the third and fourth of the same message
+ * ("Current Time: %u:%u", 0x0858b394): the clock as read is logged once, to be compared with the cluster's.
+ * BMW's navigation asks to be told of the clock when the cluster's block connects and sends only while it is
+ * connected; here the clock is asked for once (as the windows are, car_tick) and the proxy must be connected.
+ * A message is made as for the cluster's arrows (g_hud_code: make, address, add, send): "address" (0x08d1b770) takes
+ * the device, block and instance from the function object's proxy and the function's number from the object itself,
+ * so the instance is the one HmiMain talks to, and the number is checked before anything is sent. Operation 0 (Set).
+ * BMW's own navigation goes first, as with the arrows: nothing is sent while it guides or while that is not known.
+ * At the session's end the distance is taken back with the tick that takes the arrow away (hud_restore).
+ * The route's numbers are not logged, only that they went. With CPLSET/arrival.on, and arrows.on for the way there. */
+enum { OBC_AT_OPERATION = 3404, OBC_AT_CLOCK = 4756, OBC_AT_ARRIVAL = 5028, OBC_CLOCK_HOUR = 132, OBC_CLOCK_MINUTE = 133,
+       OBC_MS = 1000 };
+enum { OBC_CLOCK_WAIT_MS = 10000 };
+static int g_obc_ok = 0, g_obc_live = 0;               /* live: the cluster has a distance of ours */
+static char* g_obc_asked = 0;                          /* the clock this was asked of */
+static long g_obc_route_at = 0;                        /* since when a route waits for the clock */
+static int g_obc_clock_told = 0, g_obc_fail = 0;
+/* The cluster still has a distance of ours: one more tick is owed at the session's end. */
+static int obc_owes() { return g_obc_ok && g_obc_live; }
+static int g_obc_hour = -1, g_obc_minute = -1, g_obc_km = -1;      /* as sent last */
+static unsigned long g_obc_vptr[3] = {0, 0, 0};        /* COperationBordcomputer, CShowTimeDate, CCalculatedNaviKI */
+static long g_obc_at = 0;
+static void obc_install(void* self) {
+    g_obc_ok = 0; g_obc_live = 0; g_obc_hour = g_obc_minute = g_obc_km = -1; g_obc_at = 0;
+    g_obc_asked = 0; g_obc_route_at = 0; g_obc_clock_told = 0; g_obc_fail = 0;
+    if (!file_exists(CPL_ARRIVAL_ON)) { clog("on-board computer: off (no arrival.on)"); return; }
+    if (!self || !g_hud_ok || g_hud_code != kHudCode1123S || !g_car_ok || g_cc != kCarCode1123S) {
+        clog("on-board computer: off: it needs arrows.on and the HmiMain its code was read in (B1107-501-1123S)");
+        return;
+    }
+    static const char* const name[3] = {"_ZTVN18CPxyKombiInterface22COperationBordcomputerE", "_ZTVN18CPxyKombiInterface13CShowTimeDateE",
+                                        "_ZTVN18CPxyKombiInterface17CCalculatedNaviKIE"};
+    int ok = 1;
+    for (int i = 0; i < 3; ++i) {
+        unsigned long* st = (unsigned long*)dlsym(self, name[i]);
+        g_obc_vptr[i] = st ? (unsigned long)(st + 2) : 0;
+        /* the clock's fields are where they were read, and it is asked as the car's values are */
+        ok = ok && st && (i != 1 || (st[8] == 0x08be4e50UL && st[15] == g_cc[3].at));
+    }
+    g_obc_ok = ok;
+    clog_val("on-board computer: arrival time and distance ready", ok);
+}
+/* The cluster's proxy if it can send (as car_tick asks for it), else 0. */
+static char* obc_proxy() {
+    char* p = (char*)((void* (*)(int))g_cc[1].at)(0);
+    return p && *(unsigned long*)p == g_car_vptr[1] && *(int*)(p + 88) == 2 && *(void**)(p + 52) ? p : 0;
+}
+/* One Set to a function of the cluster: its parameters, each 1 or 2 bytes wide as wide[] says. 1: sent. */
+static int obc_send(char* kp, int at, unsigned long vptr, unsigned fkt, const unsigned char* b, const unsigned char* wide, unsigned fields) {
+    char* fn = kp + at;
+    if (*(unsigned long*)fn != vptr || *(char**)(fn + 20) != kp) return 0;
+    unsigned long m[16] = {0};
+    ((void (*)(void*, int))g_hud_code[1].at)(m, -1);
+    int ok = ((int (*)(void*, void*, int))g_hud_code[2].at)(fn, m, 0);
+    unsigned char* h = (unsigned char*)m;
+    if (ok && (h[4] != OBC_FBLOCK || *(unsigned short*)(h + 6) != fkt)) {  /* not the function that was read: nothing goes */
+        clog_val("on-board computer: off: the cluster's function has another number", *(unsigned short*)(h + 6));
+        clog_val("  expected", (int)fkt); clog_val("  in block", h[4]);
+        g_obc_ok = 0; ok = 0;
+    }
+    for (unsigned i = 0; ok && i < fields; b += wide[i], ++i)
+        ok = wide[i] == 2 ? ((int (*)(void*, unsigned))g_hud_code[3].at)(m, (unsigned)b[0] << 8 | b[1])
+                          : ((int (*)(void*, unsigned))g_hud_code[4].at)(m, b[0]);
+    if (ok) ok = ((int (*)(void*, void*))g_hud_code[5].at)(fn, m);
+    ((void (*)(void*))g_hud_code[6].at)(m);
+    if (!ok && g_obc_ok && g_obc_fail < 3) { ++g_obc_fail; clog_val("on-board computer: a message did not go, function", (int)fkt); }
+    return ok;
+}
+static int obc_send_distance(char* kp, unsigned km) {
+    static const unsigned char wide[8] = {2, 1, 1, 1, 2, 2, 1, 1};
+    unsigned char b[OBC_DISTANCE_BYTES];
+    obc_distance_bytes(b, km);
+    return obc_send(kp, OBC_AT_OPERATION, g_obc_vptr[0], OBC_FKT_OPERATION, b, wide, 8);
+}
+static void obc_tick(long now) {
+    if (!g_obc_ok) return;
+    int busy = g_cp_busy && g_cp_busy();
+    /* once a second; at once when the session is over and the cluster still has our distance */
+    if (g_obc_at && now - g_obc_at < OBC_MS && (busy || !g_obc_live)) return;
+    g_obc_at = now ? now : 1;
+    struct cpl_guidance g;
+    int route = cicplay_guidance(&g) && busy && (g.left_s >= 0 || g.left_m >= 0);
+    int bmw = hud_bmw();
+    if (bmw) {                                             /* BMW's own guidance, or not known: its numbers, not ours */
+        if (bmw > 0 && g_obc_live) { g_obc_live = 0; g_obc_hour = g_obc_minute = g_obc_km = -1; clog("on-board computer: BMW's navigation guides: ours steps aside"); }
+        return;
+    }
+    char* kp = obc_proxy();
+    if (!kp) return;
+    if (!route) {
+        g_obc_route_at = 0;
+        if (!g_obc_live) return;
+        /* The route is over: the distance is taken back as BMW's navigation does it (kombi_obc.h). */
+        if (obc_send_distance(kp, OBC_NO_DISTANCE)) { g_obc_live = 0; g_obc_hour = g_obc_minute = g_obc_km = -1; clog("on-board computer: route over, distance taken back"); }
+        return;
+    }
+    int km = obc_km(g.left_m);
+    if (km >= 0 && km != g_obc_km && obc_send_distance(kp, (unsigned)km)) {
+        if (!g_obc_live) clog("on-board computer: distance to the destination sent");
+        g_obc_km = km; g_obc_live = 1;
+    }
+    char* clock = kp + OBC_AT_CLOCK;
+    int hour = 0, minute = 0;
+    if (*(unsigned long*)clock != g_obc_vptr[1] || *(char**)(clock + 20) != kp) return;
+    if (g_obc_asked != clock) { g_obc_asked = clock; ((int (*)(void*))g_cc[3].at)(clock); }
+    if (g.left_s < 0) return;                              /* the phone tells no time left: no arrival time */
+    if (!g_obc_route_at) g_obc_route_at = now ? now : 1;
+    int ch = *(unsigned char*)(clock + OBC_CLOCK_HOUR), cm = *(unsigned char*)(clock + OBC_CLOCK_MINUTE);
+    int known = ((int (*)(void*))g_cc[2].at)(clock);
+    if (!known || !obc_arrival(ch, cm, g.left_s, &hour, &minute)) {
+        if (g_obc_clock_told != 2 && now - g_obc_route_at > OBC_CLOCK_WAIT_MS) {       /* said, not passed over */
+            g_obc_clock_told = 2;
+            clog_val("on-board computer: no arrival time: the cluster's clock is not there or is none; told", known);
+            if (known) { clog_val("  hour as read", ch); clog_val("  minute as read", cm); }
+        }
+        return;
+    }
+    if (g_obc_clock_told != 1) {
+        g_obc_clock_told = 1;
+        clog_val("on-board computer: the cluster's clock as read, hour", ch); clog_val("  minute", cm);
+    }
+    if (hour == g_obc_hour && minute == g_obc_minute) return;
+    static const unsigned char wide[4] = {1, 1, 1, 1};
+    unsigned char b[OBC_TIME_BYTES];
+    obc_time_bytes(b, hour, minute);
+    if (obc_send(kp, OBC_AT_ARRIVAL, g_obc_vptr[2], OBC_FKT_ARRIVAL, b, wide, 4)) {
+        if (g_obc_hour < 0) clog("on-board computer: arrival time sent");
+        g_obc_hour = hour; g_obc_minute = minute;
+    }
 }
 
 /* ---- every value of HmiMain's CarData service, for the status page's /cardata ---- */
@@ -6596,6 +6738,7 @@ static void keys_install() {
     dark_install(self);
     hud_install(self);
     car_install(self);
+    obc_install(self);
     cds_install(self);
     tuiv_install(self);
     gps_install(self);

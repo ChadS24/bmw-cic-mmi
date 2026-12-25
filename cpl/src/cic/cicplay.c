@@ -1519,7 +1519,12 @@ int cicplay_guidance(struct cpl_guidance *g)
 {
     memset(g, 0, sizeof(*g));
     g->metres = -1;
+    g->left_s = g->left_m = -1;
     pthread_mutex_lock(&g_rg_lock);
+    if (g_rg_state != 0 && g_rg_state != 2) {              /* a route: not "no guidance" and not "arrived" */
+        g->left_s = g_rg_route.left_s;
+        g->left_m = g_rg_route.left_m;
+    }
     const struct rg_maneuver *m = g_rg_next >= 0 ? &g_rg[g_rg_next % RG_MANEUVERS] : NULL;
     if (g_rg_state != 0 && g_rg_state != 2 && m && m->known && m->index == g_rg_next) {
         g->active = 1;

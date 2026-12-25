@@ -314,6 +314,21 @@ code and are the same in that capture; over which distance the CIC's navigation 
 NBT's: 320 m). `plugin.log`: `cluster bar: area 22` (or why not), `cluster bar: value of 255 ...`. Not seen in a car
 yet.
 
+### Arrival time and distance in the on-board computer (`CPLSET/arrival.on`)
+
+BMW's navigation gives the cluster's on-board computer the arrival time and the distance to the destination. With the
+switch `arrival.on` (an empty file, and `arrows.on` for the way to the cluster) the plugin gives it the phone's: the
+arrival is the cluster's own clock plus the time the phone says is left, the distance the phone's in whole kilometres
+(the cluster shows it in the car's unit). They are sent as BMW's navigation sends them, through HmiMain's own
+connection to the cluster, and only when they change. When the phone's route ends the distance is taken back the way
+BMW's code does it; BMW's own navigation goes first, as with the arrows. Read in `B1107-501-1123S` only, and off in
+any other build. `plugin.log`: `on-board computer: arrival time and distance ready 1`, `... distance to the destination
+sent`, `... arrival time sent`, `... route over, distance taken back`; the route's numbers themselves are not logged.
+The cluster's clock as the plugin reads it is logged once (`... the cluster's clock as read, hour` / `minute`): it should
+be the time the cluster shows. Without a clock after 10 s of a route there is no arrival time, and the log says so.
+**Not seen in a car yet.** Not known: what the cluster does with the last arrival time once the distance is taken
+back (BMW's code sends nothing for that).
+
 ### The junction's other roads (`CPLSET/junction.on`)
 
 BMW's navigation draws the junction ahead as its map has it. The phone does not tell that much, but it tells the
