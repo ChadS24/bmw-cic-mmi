@@ -139,7 +139,8 @@ struct HudQueue { int at, n; HudCmd c[HUD_MAX_CMD]; };
  * flags (1: not one of HmiMain's twelve listed functions). */
 enum { HUD_GATE_HEAD = 12, HUD_GATE_BYTES = HUD_GATE_HEAD + HUD_CMD_BYTES };
 static int hud_is_drawing(unsigned block, unsigned fkt, unsigned op) {
-    return block == 0x82 && op == 6 && (fkt == 0x204 || fkt == 0x20e || fkt == 0x210 || fkt == 0x21b || fkt == 0x21d || fkt == 0x220);
+    return block == 0x82 && op == 6 && (fkt == 0x204 || fkt == 0x20e || fkt == 0x210 || fkt == 0x21b || fkt == 0x21d || fkt == 0x220 ||
+                                        fkt == 0x227);
 }
 /* The bytes to send, 0 if it does not fit. */
 static unsigned hud_gate_message(unsigned char* to, unsigned address, unsigned block, unsigned instance, unsigned fkt, unsigned op,
@@ -482,6 +483,32 @@ static unsigned hud_roads_sig(const short* road, int n) {
     unsigned h = 2166136261u;
     for (int i = 0; i < n; ++i) h = ((h ^ (unsigned)(hud_road_deg(road[i]) + 512)) * 16777619u) & 0xffffffffu;
     return n > 0 ? (h ? h : 1) : 0;
+}
+/* ---- the distance bar ---- */
+/* BMW's navigation has a bar beside the turn's picture in the full frame ("Bargraph", HUDR_BARGRAPH): the cluster draws
+ * it, the navigation only says how full it is. Read in CicHighEceUsaSecond:
+ *  - The command is function 0x227 of the cluster's block (its sender object is made at 0x089f15e8, the 19th of the
+ *    block's functions; 0x226 and 0x229 beside it set the bar up, which BMW's navigation has done when the cluster
+ *    came up: setBargraphAttributes 0x089c9ff4). After the area it takes a number of four bytes and a signed byte:
+ *    the renderer (0x089e7270) sets the value and then 2. The same pair, number and signed byte, is three times in
+ *    0x229, where BMW sets 0 / 0, 255 / 2 and 0 / 0: the bar goes from 0 to 255, with that 2.
+ *    That the number is four bytes is taken from its place among the setters (bool, signed byte, byte, word, .., this
+ *    one) and from its constructor comparing whole ints (0x080adfa0): not seen on the wire.
+ *  - The value is a byte from the navigation's core (IS_DistanceToNextManeuver, "BarGraph=%d", 0x09419b70); how the
+ *    core counts it was not read. It is shown and hidden as any area (setVisibilityBargraph 0x089c7078: 204).
+ * Two photos of BMW's own guidance in a 6WA cluster, both 100 ft before the turn, show the bar full: so it fills as
+ * the turn comes nearer. Here: empty where the full frame begins (HUD_NEAR_M), full from 30 m, in steps of 8. With
+ * CPLSET/bar.on. */
+enum { HUD_BAR_FULL = 255, HUD_BAR_FULL_M = 30, HUD_BAR_STEP = 8 };
+static int hud_bar_value(int metres) {
+    if (metres < 0) return -1;                             /* not told how far: no bar */
+    if (metres <= HUD_BAR_FULL_M) return HUD_BAR_FULL;
+    if (metres >= HUD_NEAR_M) return 0;
+    return (HUD_NEAR_M - metres) * HUD_BAR_FULL / (HUD_NEAR_M - HUD_BAR_FULL_M) / HUD_BAR_STEP * HUD_BAR_STEP;
+}
+static void hud_bargraph(HudQueue* q, unsigned area, int value) {
+    HudCmd* c = hud_cmd(q, 0x227, area);
+    hud_u16(c, value >> 16 & 0xffff); hud_u16(c, value & 0xffff); hud_u8(c, 2);
 }
 /* ---- lanes ---- */
 /* The lanes before a maneuver, into BMW's lane areas ("1.LaneGuidance", "2.LaneGuidance": HUDR_LANE1, HUDR_LANE2).

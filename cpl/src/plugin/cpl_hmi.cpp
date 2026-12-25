@@ -4278,6 +4278,9 @@ static HudAreas g_hud_own, g_hud_frames[2];        /* the frame for the guidance
  * one on show, and the number of the picture in it. */
 static int g_hud_lanes = 0;
 static int g_hud_junction = 0;                     /* CPLSET/junction.on: the junction's other roads with the turn */
+static int g_hud_bars = 0;                         /* CPLSET/bar.on: BMW's distance bar */
+static unsigned g_hud_bar_id = 0;                  /* its area, 0: this cluster made none, or not in the frame in use */
+static int g_hud_bar = -1;                         /* how full it is on show, -1: not on show */
 static unsigned g_hud_roads_sig = 0;               /* the roads in the picture on show (hud_roads_sig), 0 none */
 static int g_hud_two = 0;                          /* the frame goes by how far the maneuver is (hud_near) */
 static unsigned g_hud_lane_id[2] = {0, 0}, g_hud_lane_on = 0, g_hud_lane_sig = 0;
@@ -4285,7 +4288,7 @@ static HudLaneBox g_hud_lane_box = HUD_LANE_BOX;
 static int g_hud_test = 0;                         /* 0 none, 1 to do, 2 on */
 static long g_hud_test_at = 0;
 static long g_hud_first_at = 0;                    /* the first command of this Connect; -1 looked at */
-static void hud_forget() { g_hud_lane_on = 0; g_hud_lane_sig = 0; g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
+static void hud_forget() { g_hud_bar = -1; g_hud_lane_on = 0; g_hud_lane_sig = 0; g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
 static int hud_needs_tick() {
     struct cpl_guidance g;
     return g_hud_ok && (g_hud_shown || g_hud_q.n || g_hud_test || g_hud_dirty || (cicplay_guidance(&g) && g.active));
@@ -4368,6 +4371,15 @@ static void* hud_look_thread(void*) {
     if (own) g_hud_at = g_hud_frames[frame - 1];
     else { g_hud_ok = 0; clog("cluster arrows: off, the cluster's areas were not found in BMW's navigation"); }
     g_hud_lane_id[0] = g_hud_lane_id[1] = 0;
+    g_hud_bar_id = 0;
+    if (g_hud_bars && found && own) {                       /* BMW's bar: an area of the full frame */
+        const HudAreas& f = g_hud_frames[0];
+        unsigned v = hud_word(o + HUDR_BARGRAPH);
+        int ok = v && v < 256 && f.area && v != f.area && v != f.a && v != f.b && v != f.dist && v != f.unit && v != f.street &&
+                 (frame == 1 || g_hud_two);
+        if (ok) g_hud_bar_id = v;
+        clog_val(ok ? "cluster bar: area" : "cluster bar: off, no area for it in the frame in use; BMW's number", (int)v);
+    }
     if (g_hud_lanes && found && own) {                     /* BMW's lane areas: its numbers for them, if they are areas of their own */
         unsigned v[2] = {hud_word(o + HUDR_LANE1), hud_word(o + HUDR_LANE2)};
         const HudAreas& f = g_hud_frames[0];
@@ -4577,9 +4589,20 @@ static void hud_tick(long now) {
                     if (g_logs && roads < 100) { ++roads; clog_val("cluster arrows: road after the turn, characters", n); }
                 }
             }
+            if (g_hud_bar_id && g_hud_at.area == g_hud_frames[0].area) {     /* the bar: how near the maneuver is */
+                int v = g_hud_test == 2 ? 160 : hud_bar_value(g.metres);
+                if (v != g_hud_bar) {
+                    if (v < 0) hud_show(&g_hud_q, g_hud_bar_id, 0);
+                    else { hud_bargraph(&g_hud_q, g_hud_bar_id, v); if (g_hud_bar < 0) hud_show(&g_hud_q, g_hud_bar_id, 1); }
+                    static int told = 0;
+                    if (g_logs && told < 80) { ++told; clog_val("cluster bar: value of 255 (-1: off show)", v); }
+                    g_hud_bar = v;
+                }
+            }
             if (g_hud_lane_id[0] && !g_hud_q.n && g_hud_at.area == g_hud_frames[0].area) hud_lanes_tick(&g, g_hud_test == 2);
         } else {
             hud_lanes_off(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1]); g_hud_lane_on = 0; g_hud_lane_sig = 0;
+            if (g_hud_bar >= 0) { hud_show(&g_hud_q, g_hud_bar_id, 0); g_hud_bar = -1; }
             hud_end(&g_hud_q); g_hud_ending = 1;
             g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1;
             hud_log(1);
@@ -4656,6 +4679,7 @@ static void hud_install(void* self) {
     g_hud_test = ok && file_exists(CPL_ARROWTEST_ON);
     g_hud_test_at = mono_ms();
     g_hud_lanes = ok && file_exists(CPL_LANES_ON);
+    g_hud_bars = ok && file_exists(CPL_BAR_ON);
     g_hud_junction = ok && file_exists(CPL_JUNCTION_ON);
     if (g_hud_junction) clog("cluster arrows: the junction's other roads with a turn (junction.on)");
     if (g_hud_lanes) {                                     /* where in BMW's lane area: lanes.txt, else as read (hud_arrow.h) */

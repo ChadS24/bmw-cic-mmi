@@ -443,6 +443,8 @@ struct cpl_location {
 #define CPL_CALLCONTROL_ON CPL_DIR "/callcontrol.on"
 /* The phone is asked for its lane guidance, and the cluster shows the lanes in BMW's lane areas (with arrows.on). */
 #define CPL_LANES_ON CPL_DIR "/lanes.on"
+/* exists = BMW's distance bar beside the turn's picture, filled from the phone's distance */
+#define CPL_BAR_ON CPL_DIR "/bar.on"
 /* exists = the cluster's turn picture also has the junction's other roads, where the phone tells them */
 #define CPL_JUNCTION_ON CPL_DIR "/junction.on"
 /* Where the lanes are drawn in the cluster's lane area, if not where they are by default: "x y width height". */

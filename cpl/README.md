@@ -300,6 +300,15 @@ both: a small left arrow beside a `2` in the small layout, then a large right ar
 (with `junction.on` at a crossroads).
 A cluster with one layout only is as it was: the large arrow all along.
 
+### The distance bar (`CPLSET/bar.on`)
+
+BMW's navigation shows a bar beside the turn's picture in the full layout: the cluster draws it, the navigation only
+says how full it is. With the switch `bar.on` (an empty file) the plugin does the same with the phone's distance: the
+bar is empty where the full layout begins (450 m before the maneuver) and full from 30 m, as two photos of BMW's own
+guidance show it full 100 ft before a turn. The command and its bytes are read from BMW's code and have not been seen
+on the wire; how BMW's navigation counts its own value was not read. `plugin.log`: `cluster bar: area 22` (or why
+not), `cluster bar: value of 255 ...`. Not seen in a car yet.
+
 ### The junction's other roads (`CPLSET/junction.on`)
 
 BMW's navigation draws the junction ahead as its map has it. The phone does not tell that much, but it tells the
