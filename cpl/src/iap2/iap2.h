@@ -168,6 +168,16 @@ struct iap2_wired_config {
   int location;
 };
 
+/* What of the vehicle's status the accessory can tell the phone: 0x1D01 gets a VehicleStatusComponent (21) with
+ * these, and with an engine a VehicleInformationComponent (20), and the three messages 0xA100..0xA102. The numbers
+ * and kinds are Apple's (MFi R29, 97.18, as luka-dev/mib2q-carplay-rgi's docs/connect-and-usb/VEHICLE_DATA_TO_PHONE.md
+ * and its vendored iap2-csm have them; that project saw an iPhone accept the component and start the updates). */
+struct iap2_vehicle_caps {
+  int range;         /* non-zero: the range, 0xA101 parameter 3 (u16, km) */
+  int range_warning; /* non-zero: the range warning, parameter 6 (bool) */
+  int engine;        /* 0 gasoline, 1 diesel, 2 electric, 3 CNG; negative: not told, no component 20 */
+};
+
 /* All optional. Called on iap2 threads, possibly before iap2_wireless_start
  * has returned: return promptly, and do not call iap2_client_stop from inside
  * one. iap2_attach_tunnel and iap2_close_bluetooth are safe to call from any
@@ -199,6 +209,32 @@ struct iap2_callbacks {
   /* The phone started (non-zero) or stopped wanting location: feed
    * iap2_send_location while it does. Tunnel and USB links only. */
   void (*on_location_wanted)(void *user, int wanted);
+  /* Asked at every identification on the tunnel and USB links: 1 fills *caps and has the vehicle's status
+   * declared, 0 declares nothing (as without this callback). If the phone rejects an identification that has it,
+   * the identification is sent again without, and it is not declared again while this process lives. */
+  int (*vehicle_caps)(void *user, struct iap2_vehicle_caps *caps);
+  /* The phone started (non-zero) or stopped wanting the vehicle's status: feed iap2_send_vehicle_status while it
+   * does. */
+  void (*on_vehicle_status_wanted)(void *user, int wanted);
+  /* Asked at every identification on the tunnel and USB links: non-zero declares the call commands (0x415B
+   * AcceptCall, 0x415C EndCall, 0x415F HoldStatusUpdate, 0x4160 MuteStatusUpdate; with bit 1 also 0x4161 SendDTMF)
+   * and asks for the mute status with the communications updates. A rejected identification is sent again without
+   * them, as with the vehicle's status: first without the DTMF, then without all. */
+  int (*call_control)(void *user);
+  /* Asked the same way: non-zero declares the phone's call list (0x4170 StartListUpdates sent, 0x4171 ListUpdate
+   * received) and the call to a number (0x415A InitiateCall), and asks for the list once the phone has accepted
+   * that. Given up the same way if the phone rejects it, before anything else is. */
+  int (*call_lists)(void *user);
+  /* Asked the same way: above 0 asks the phone for its play queue's list with the now playing updates, with a window
+   * of that many entries (iap2_messages.h), and declares 0x5003 SetNowPlayingInformation, with which an entry is
+   * played. Given up the same way if the phone rejects it, before anything else is. */
+  int (*queue_list)(void *user);
+  /* The play queue's list, as its file came (a list of iAP2 parameters; len 0: the phone has none). Pump thread, as
+   * on_artwork; data is valid during the call only. */
+  void (*on_queue_list)(void *user, enum iap2_link link, const uint8_t *data, size_t len);
+  /* Asked the same way: non-zero has the route guidance component declare what the phone wants before it sends its
+   * lane guidance (0x5204, among the messages received), and is given up the same way if the phone rejects it. */
+  int (*lane_guidance)(void *user);
   /* Asked when the Bluetooth link's control_timeout_ms has expired. Return
    * non-zero to keep the link (DiPlay: an AirPlay session is active and has
    * rendered a frame); it is then asked again every five minutes. Without
@@ -246,6 +282,22 @@ int iap2_attach_tunnel(struct iap2_client *client, struct cp_stream *tunnel);
  * thread except an iap2 callback. */
 #define IAP2_NMEA_MAX 160
 int iap2_send_location(struct iap2_client *client, const char *nmea);
+/* 0xA101 VehicleStatusUpdate on the tunnel or USB link, if the phone asked for it: the range in km and the range
+ * warning (0 / 1); a negative one is left out, as what did not change may be. 0 sent, -1 not. */
+int iap2_send_vehicle_status(struct iap2_client *client, int range_km, int range_warning);
+/* A call command as an iAP2 message on the tunnel or USB link. value: for HOLD and MUTE the state to set (1 / 0),
+ * for DTMF the tone (0..9, 10 the star, 11 the hash), else unused. Accept and end name no call: the phone takes the
+ * ringing one and the one in front. 0 sent; -1 not: the link's identification did not declare it (callback
+ * call_control, or the phone rejected it), or there is no such link. */
+enum iap2_call_cmd { IAP2_CALL_ACCEPT, IAP2_CALL_END, IAP2_CALL_HOLD, IAP2_CALL_MUTE, IAP2_CALL_DTMF };
+int iap2_send_call(struct iap2_client *client, enum iap2_call_cmd cmd, int value);
+/* 0x415A InitiateCall to a number, on the link in use. 0: sent; -1: not (no link, or the phone has not accepted an
+ * identification with call_lists). The number is not logged. */
+int iap2_send_dial(struct iap2_client *client, const char *number);
+/* 0x5003 SetNowPlayingInformation on the link in use: which 1 = play the entry at that place of the queue, 2 = put
+ * the queue list's window there (0xFFFFFFFF: the phone keeps it round the playing entry). 0: sent; -1: not (no link,
+ * or the phone has not accepted an identification with queue_list). */
+int iap2_send_now_playing(struct iap2_client *client, int which, uint32_t value);
 
 /* Drops the Bluetooth link once the tunnel has taken over. Does not wait;
  * on_closed(IAP2_LINK_BLUETOOTH, IAP2_CLOSE_STOPPED) follows. */

@@ -43,6 +43,8 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#define CPL_LOG_TURN_FD
+#include "log_turn.h"
 
 #define MAX_MAPS 2048
 #define AUXSRC_PRIO 11
@@ -605,6 +607,7 @@ int main(int argc, char **argv) {
   if (access(CPL_LOGS_ON, 0) == 0)
     g_log = fopen(CPL_LOGDIR "/auxsrc.log", "a");
   if (g_log) {
+    cpl_log_turn(fileno(g_log), CPL_LOGDIR "/auxsrc.log");
     setvbuf(g_log, g_log_buf, _IOFBF, sizeof g_log_buf);
     fprintf(g_log, "=== auxsrc %s\n", argc > 1 ? argv[1] : "?");
   }

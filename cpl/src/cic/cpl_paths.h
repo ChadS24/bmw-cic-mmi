@@ -11,7 +11,7 @@
  * CPPlugin), sent to the phone as the accessory's firmware version, written to
  * the stick's VERSION by cpl/tools/build.py (the installer's first line). Set
  * it for every stick. */
-#define CPL_VERSION "2026.12.19"
+#define CPL_VERSION "2026.12.24"
 #define CPL_DIR                                                                \
   "/mnt/hbdebug/cpl" /* HDD: binaries + MFi identity (installer) */
 #define CPL_LOGS_ON CPL_DIR "/logs.on" /* exists = logging enabled */
@@ -88,6 +88,8 @@
  * new CPL_HMI_CORE since the marker, counts as a crash: the marker stays, and
  * auto-open stays off until Auto-open is set to On. */
 #define CPL_AUTO_OFF CPL_DIR "/autostart.off"
+#define CPL_TANK_TXT CPL_DIR "/tank.txt" /* the tank's size in litres, from the stick, for the status page (net/cp_carstatus.c); none or 0: learned */
+#define CPL_TANK_SEEN_TXT CPL_DIR "/tank_seen.txt" /* what it has learned: the fullest the tank has been */
 #define CPL_DARK_TXT CPL_DIR "/dark.txt" /* the choice made on the "Dark mode" page (dark_mode.h); none: never */
 #define CPL_AUTO_MARK CPL_DIR "/autostart.run"
 #define CPL_AUTO_RETRY CPL_DIR "/autostart.retry"
@@ -358,6 +360,10 @@
  * from the stick (CPLSET/buttons.txt), read by cpl_hmi at each Connect. */
 #define CPL_BUTTONS_TXT CPL_DIR "/buttons.txt"
 #define CICPLAY_IN_BUTTON 3 /* a = enum airplay_button, b = 1 down / 0 up */
+/* Beyond enum airplay_button: call commands there is no key for. They go as iAP2 messages, with callcontrol.on
+ * and a phone that took it; else nothing happens. */
+#define CICPLAY_BTN_HOLD 100 /* the active call on hold, or the held one back */
+#define CICPLAY_BTN_DTMF 110 /* + 0..9 the digit, 10 the star, 11 the hash */
 #define CICPLAY_IN_BYEBYE 7 /* Disconnect button: end the CarPlay session */
 #define CICPLAY_IN_LOCATION                                                    \
   9 /* a = latitude, b = longitude, CIC units (2^32 = 360 deg) */
@@ -365,6 +371,14 @@
 /* Wireless: calling the phone back over Bluetooth after it left CarPlay (the session waits for it). Taken at once, not
  * queued; -1 without a session or for another a. b = 0. */
 #define CICPLAY_IN_RECALL 11
+/* Call a row of the phone's list of recent calls: a = the row in cicplay_phone_view()'s list, b = that view's
+ * recents_gen (a list that has changed since is not called from). Queued. */
+#define CICPLAY_IN_DIAL 12
+/* The play queue (cicplay_queue_view): play the entry at place a of the queue, b = that view's gen (an entry of a
+ * list that has changed since, or one that is not in the list, is not played); and put the list's window at place a
+ * (a < 0: the phone keeps it round the playing entry), b = 0. Queued. */
+#define CICPLAY_IN_QUEUE_JUMP 13
+#define CICPLAY_IN_QUEUE_WINDOW 14
 #define CPL_RECALL_HOLD 0  /* the car is being switched off (Clamp R): no call until CPL_RECALL_ALLOW */
 #define CPL_RECALL_ALLOW 1 /* calls allowed again (the state each session starts in) */
 #define CPL_RECALL_NOW 2   /* Connect pressed while waiting: call now, also a phone disconnected by hand */
@@ -393,6 +407,41 @@
 #define CPL_CALL_RINGING                                                       \
   1 /* incoming call ringing (modesChanged phoneCall=true or alert audio) */
 #define CPL_CALL_ACTIVE 2 /* active call (stream 100 "telephony" open) */
+
+/* The phone's calls and its list of recent calls, for the cluster (CPLSET/calllist.on): cicplay_phone_view().
+ * call: 0 none, else the iAP2 status of the call in front (1 sending, 2 ringing, 3 connecting, 4 active, 5 held,
+ * 6 disconnecting); direction: 1 incoming, 2 outgoing, 0 not told. who: the name the phone shows for it, else its
+ * number. ended counts the calls that ended, ended_who is who the last of them was with. recents: how many rows
+ * of the phone's list can be shown and called (cicplay_input CICPLAY_IN_DIAL), newest first (0: none, or none yet;
+ * -1: the phone gives no list); recents_gen is another number for every state of the list, and goes with a row to
+ * CICPLAY_IN_DIAL so that a row of a list that has changed since is not called. Names and numbers are for the
+ * cluster's screen only: never log them. */
+#define CPL_VIEW_WHO_BYTES 64
+#define CPL_VIEW_RECENTS 12
+struct cpl_phone_view {
+  int call, direction;
+  char who[CPL_VIEW_WHO_BYTES];
+  unsigned ended;
+  char ended_who[CPL_VIEW_WHO_BYTES];
+  int recents;
+  unsigned recents_gen;
+  char recent[CPL_VIEW_RECENTS][CPL_VIEW_WHO_BYTES];
+};
+
+/* The phone's play queue, for the cluster's song list (CPLSET/songlist.on): cicplay_queue_view(). available: 1 the
+ * phone has a list of it, 0 none, -1 not told (or no songlist.on). index, count: the playing entry's place in the
+ * queue and the queue's length, -1 not told. The list is a window of the queue: n entries from place start, each
+ * with its title (without one, its artist; "" neither). gen is another number for every list. */
+#define CPL_VIEW_SONGS 12
+#define CPL_VIEW_SONG_BYTES 64
+struct cpl_queue_view {
+  int available;
+  long index, count;
+  unsigned start;
+  int n;
+  unsigned gen;
+  char title[CPL_VIEW_SONGS][CPL_VIEW_SONG_BYTES];
+};
 
 /* Extended GPS fix passed from CPPlugin to libcicplay via cicplay_location().
  * lat / lon are in CIC units (signed 32-bit, 2^32 = 360 deg), from RHMI
@@ -429,4 +478,98 @@ struct cpl_location {
   unsigned char minute;
   unsigned char second;
 };
+#define CPL_ARROWS_ON CPL_DIR "/arrows.on" /* exists = the phone's turn arrows in the instrument cluster */
+/* exists = every value of HmiMain's CarData service on the status page's /cardata (cpl_hmi.cpp, cds_tick) */
+#define CPL_CARDATA_ON CPL_DIR "/cardata.on"
+/* The phone is told the car's range and, where it is read, the fuel's reserve as its range warning (iAP2 vehicle
+ * status). Its first word may name the engine: gasoline, diesel, electric or cng. */
+#define CPL_VEHICLESTATUS_ON CPL_DIR "/vehiclestatus.on"
+/* Answer, end and mute go to the phone as iAP2 messages instead of telephony keys, and hold and DTMF tones can be
+ * sent (buttons.txt: hold, dtmf_0 ...). */
+#define CPL_CALLCONTROL_ON CPL_DIR "/callcontrol.on"
+/* The phone is asked for its lane guidance, and the cluster shows the lanes in BMW's lane areas (with arrows.on). */
+#define CPL_LANES_ON CPL_DIR "/lanes.on"
+/* exists = BMW's distance bar beside the turn's picture, filled from the phone's distance */
+#define CPL_BAR_ON CPL_DIR "/bar.on"
+/* exists = the cluster's turn picture also has the junction's other roads, where the phone tells them */
+#define CPL_JUNCTION_ON CPL_DIR "/junction.on"
+/* exists = the phone's arrival time and distance go to the cluster's on-board computer (kombi_obc.h; with arrows.on) */
+#define CPL_ARRIVAL_ON CPL_DIR "/arrival.on"
+/* exists = the cluster shows the playing track as BMW's skip list when a steering-wheel key skips or pauses (kombi_list.h) */
+#define CPL_TRACKLIST_ON CPL_DIR "/tracklist.on"
+/* exists = the cluster shows the phone's calls and its call list (kombi_list.h); the phone is asked for its list */
+#define CPL_CALLLIST_ON CPL_DIR "/calllist.on"
+/* exists = the scroll wheel opens the songs of the playing album or playlist in the cluster and a push plays one
+ * (kombi_list.h); the phone is asked for its play queue's list */
+#define CPL_SONGLIST_ON CPL_DIR "/songlist.on"
+/* Where the lanes are drawn in the cluster's lane area, if not where they are by default: "x y width height". */
+#define CPL_LANES_TXT CPL_DIR "/lanes.txt"
+/* HmiMain's CarData properties as libcicplay keeps them for the page (cicplay_car_text): their numbers are below
+ * CP_CDS_MAX (HmiMain has 1..94), a name and its JSON text are cut to these sizes. */
+#define CP_CDS_MAX 96
+#define CP_CDS_NAME 48
+#define CP_CDS_TEXT 256
+#define CPL_ARROWTEST_ON CPL_DIR "/arrowtest.on" /* for a test: two arrows without a route after each Connect */
+
+/* The phone's route guidance (iAP2 0x5201 / 0x5202), cicplay_guidance(). type: the maneuver's kind as the phone numbers
+ * it; angle: the way out, clockwise from straight on; unit: 0 km, 1 mi, 2 m, 3 yd, 4 ft; road: the road after the
+ * maneuver as the phone names it (UTF-8, "" if none). */
+#define CPL_ROAD_BYTES 96
+#define CPL_JUNCTION_ROADS 8
+struct cpl_guidance {
+    int active, type, has_angle, angle, left_hand, unit;
+    char distance[12];
+    char road[CPL_ROAD_BYTES];
+  /* How far the maneuver is, in metres, as the phone counts it (0x5201 parameter 10); -1: not told. */
+  int metres;
+  /* The other roads of the maneuver's junction, as the phone tells them (0x5202 parameter 10, JunctionElementAngle,
+   * one for each): degrees, taken as the way out is, clockwise from straight on. */
+  int roads;
+  short road_angle[CPL_JUNCTION_ROADS];
+  /* The lanes before the maneuver, from the left, where the phone tells them (iAP2 0x5204, lane_guidance.h) and
+   * CPLSET/lanes.on asked for them: lanes of them (0: none to show), each with its status (0 not good, 1 good,
+   * 2 preferred, -1 not told), its main direction in degrees clockwise from straight on (1000: none) and up to
+   * two more. */
+  int lanes;
+  struct {
+    signed char status;
+    unsigned char more;
+    short angle, other[2];
+  } lane[8];
+  /* The route as a whole, while the phone guides, with or without a maneuver: the seconds and the metres left to the
+   * destination (0x5201 parameters 6 and 7, phone_status.h); -1: not told, or no route. */
+  long left_s, left_m;
+};
+
+
+/* The car's values for the status page, from the plugin through cicplay_car() (optional export). v < 0: not known. */
+enum cp_car_value {
+  CP_CAR_RANGE,   /* km */
+  CP_CAR_MILEAGE, /* km */
+  CP_CAR_FUEL,    /* litres */
+  CP_CAR_TRUNK,   /* enum cp_car_lid */
+  CP_CAR_TOP,     /* enum cp_car_lid */
+  CP_CAR_HAS_TOP, /* 1 coded as a convertible, 0 not */
+  /* What HmiMain's CarData properties read, from the same signals (cpl_hmi.cpp, car_more). The numbers are the car's own:
+   * what each one means has yet to be read in a car. Only the tyres' is known, from HmiMain's sensors.tirePressureWarning:
+   * 0 no warning, 1 a warning. The front windows' positions are HmiMain's (the signal's byte halved). */
+  CP_CAR_DOOR_DRIVER,
+  CP_CAR_DOOR_PASSENGER,
+  CP_CAR_WIN_DF_POS,
+  CP_CAR_WIN_DF,
+  CP_CAR_WIN_PF_POS,
+  CP_CAR_WIN_PF,
+  CP_CAR_WIN_DR,
+  CP_CAR_WIN_PR,
+  CP_CAR_TYRES,
+  CP_CAR_BATTERY,
+  CP_CAR_PARKING_BRAKE,
+  CP_CAR_ENGINE,
+  CP_CAR_RESERVE, /* the fuel's reserve as HmiMain's sensors.fuel tells it: 0, or 1 in the reserve */
+  CP_CAR_LANG,    /* CPL_LANG_* (cpl_i18n.h) */
+  CP_CAR_UNIT_FUEL,     /* as set in the car: 2 UK gallons, 3 US gallons, else litres */
+  CP_CAR_UNIT_DISTANCE, /* 2 miles, else km */
+  CP_CAR_VALUES
+};
+enum cp_car_lid { CP_CAR_CLOSED, CP_CAR_OPEN };
 #endif
