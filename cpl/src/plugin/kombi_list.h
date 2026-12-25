@@ -204,6 +204,7 @@ struct KlPhone {
     const char* ended_who;
     int recents;
     const char* const* recent;
+    unsigned gen;                                      /* changes with the list: what a call's place is counted in */
 };
 struct KlState {
     long track_until, ended_until, list_until;         /* a time in ms; meant only with its flag below */
@@ -212,7 +213,12 @@ struct KlState {
     int focus, dial;
 };
 static void kl_state_clear(KlState* st) { unsigned char* p = (unsigned char*)st; for (unsigned i = 0; i < sizeof *st; ++i) p[i] = 0; }
-static int kl_list_open(const KlState* st) { return st->list; }
+/* A time that has come ends its flag wherever it is looked at, not only in kl_decide: nothing may be the list's
+ * after its time because nobody happened to look. */
+static int kl_list_open(const KlState* st, long now) { return st->list && now - st->list_until < 0; }
+static void kl_list_close(KlState* st) { st->list = 0; }
+/* Something of ours has a time running: the cluster has to be looked after until it is over. */
+static int kl_needs_tick(const KlState* st) { return st->track || st->ended || st->list; }
 static int kl_dial_place(const KlState* st) { return st->dial; }
 /* The words of a call's screen, in the languages whose letters the cluster is known to have (Latin-1); the plugin's
  * language numbers (cpl_i18n.h: 0 English, 1 German, 2 French, 3 Italian, 4 Spanish, 5 Dutch, 6 Portuguese). */
@@ -239,14 +245,17 @@ static int kl_focus(const KlState* st, const KlPhone* ph) {
 /* The telephone key, pressed. KL_EV_NOT_OURS: as ever (a call, or no list from the phone); KL_EV_OPENED: the list is
  * open now, and the key does what it did besides; KL_EV_DIAL: call the entry at kl_dial_place(), nothing else. */
 static int kl_ev_tel(KlState* st, long now, const KlPhone* ph) {
+    if (!kl_list_open(st, now)) st->list = 0;
     if (!kl_idle_list(ph)) { st->list = 0; return KL_EV_NOT_OURS; }
     if (st->list) { st->dial = kl_focus(st, ph); st->list = 0; return KL_EV_DIAL; }
     st->list = 1; st->focus = 0; st->list_until = now + KL_LIST_MS;
+    st->ended = 0;                                     /* the key goes over a call's end being said */
     return KL_EV_OPENED;
 }
 /* The scroll wheel: a message with its step (1 up, -1 down, 0 none), or a short push. KL_EV_NOT_OURS without an
  * open list; KL_EV_TAKEN: it was the list's; KL_EV_DIAL: call the entry at kl_dial_place(). */
 static int kl_ev_wheel(KlState* st, long now, int step, int push, const KlPhone* ph) {
+    if (!kl_list_open(st, now)) st->list = 0;
     if (!st->list) return KL_EV_NOT_OURS;
     if (!kl_idle_list(ph)) { st->list = 0; return KL_EV_NOT_OURS; }
     st->focus = kl_focus(st, ph);
@@ -263,10 +272,14 @@ static int kl_decide(KlState* st, long now, int lang, const KlPhone* ph, const c
     if (st->list && now - st->list_until >= 0) st->list = 0;
     if (ph) {
         if (!st->ended_known) { st->ended_known = 1; st->ended_seen = ph->ended; }
-        if (ph->ended != st->ended_seen) { st->ended_seen = ph->ended; st->ended = 1; st->ended_until = now + KL_ENDED_MS; }
+        if (ph->ended != st->ended_seen) {             /* more of them: one ended; fewer: a new link counts anew */
+            if ((int)(ph->ended - st->ended_seen) > 0) { st->ended = 1; st->ended_until = now + KL_ENDED_MS; }
+            st->ended_seen = ph->ended;
+        }
         if (ph->call) {
             st->list = 0; st->ended = 0;
-            int kind = ph->call == 2 ? KL_CALL_INCOMING : ph->call == 1 || ph->call == 3 ? KL_CALL_DIALLING : 0;
+            /* 1: ours is being sent; 3, connecting: ours going out, or one that came in and was accepted (no screen) */
+            int kind = ph->call == 2 ? KL_CALL_INCOMING : ph->call == 1 || (ph->call == 3 && ph->direction != 1) ? KL_CALL_DIALLING : 0;
             if (kind && kl_call(out, kind, ph->who, kl_word(lang, kind == KL_CALL_INCOMING ? KL_WORD_INCOMING : KL_WORD_DIALLING)))
                 return KL_SHOW_CALL;
             kl_closed(out);
@@ -284,5 +297,65 @@ static int kl_decide(KlState* st, long now, int lang, const KlPhone* ph, const c
     if (st->track && kl_track(out, title, artist, paused)) return KL_SHOW_TRACK;
     kl_closed(out);
     return KL_SHOW_NONE;
+}
+
+/* ---- what is on the cluster from us, and what to do about it ---- */
+/* The cluster shows the last list it got, ours or HmiMain's. While ours is meant to show and HmiMain has sent one
+ * since, ours goes again, KL_AGAIN_MOST times; then that showing is given up (HmiMain's list stays) until there is
+ * nothing to show or another kind of list is. A call list that is not on the cluster, because it did not go or was
+ * given up, is closed: the wheel and the telephone key are the list's only while it can be seen (kl_out_list_seen).
+ * Taking ours away is tried KL_CLOSE_TRIES times. */
+enum { KL_AGAIN_MOST = 2, KL_CLOSE_TRIES = 5 };
+enum { KL_DO_NOTHING = 0, KL_DO_SEND, KL_DO_CLOSE, KL_DO_FORGET, KL_DO_LOSE };
+enum { KL_SAY_NOTHING = 0, KL_SAY_SHOWN, KL_SAY_AGAIN, KL_SAY_TAKEN_AWAY, KL_SAY_FORGOT, KL_SAY_LOST, KL_SAY_CLOSE_GAVE_UP,
+       KL_SAY_LIST_NOT_SHOWN };
+struct KlOut {
+    unsigned char up, shown, again, close_fails, lost, again_now;
+    KlList sent;
+};
+static void kl_out_clear(KlOut* o) { unsigned char* p = (unsigned char*)o; for (unsigned i = 0; i < sizeof *o; ++i) p[i] = 0; }
+static int kl_out_list_seen(const KlOut* o) { return o->up && o->shown == KL_SHOW_LIST; }
+/* What to do now. show, want: kl_decide's; replaced: HmiMain has sent a list of its own since ours went. KL_DO_SEND:
+ * send want; KL_DO_CLOSE: send the closed list; KL_DO_FORGET, KL_DO_LOSE: send nothing. Then kl_out_done, always. */
+static int kl_out_plan(KlOut* o, int show, const KlList* want, int replaced) {
+    o->again_now = 0;
+    if (show == KL_SHOW_NONE) return !o->up ? KL_DO_NOTHING : replaced ? KL_DO_FORGET : KL_DO_CLOSE;
+    if (o->lost && o->lost == show) return KL_DO_NOTHING;
+    if (!o->up) return KL_DO_SEND;
+    if (replaced) {
+        if (o->again >= KL_AGAIN_MOST) return KL_DO_LOSE;
+        o->again_now = 1;
+        return KL_DO_SEND;
+    }
+    return kl_same(want, &o->sent) ? KL_DO_NOTHING : KL_DO_SEND;
+}
+/* What came of it (ok: the sending went). What to say about it: KL_SAY_*. */
+static int kl_out_done(KlOut* o, int plan, int ok, int show, const KlList* want, KlState* st) {
+    if (show == KL_SHOW_NONE) o->lost = 0;
+    if (plan == KL_DO_SEND) {
+        if (!ok) {
+            if (show != KL_SHOW_LIST) return KL_SAY_NOTHING;       /* tried again at the next look, while it is meant to show */
+            kl_list_close(st);
+            return KL_SAY_LIST_NOT_SHOWN;
+        }
+        int say = o->again_now ? KL_SAY_AGAIN : !o->up || o->shown != show ? KL_SAY_SHOWN : KL_SAY_NOTHING;
+        if (o->again_now) ++o->again;
+        else if (say == KL_SAY_SHOWN) o->again = 0;
+        o->up = 1; o->shown = (unsigned char)show; o->lost = 0; o->close_fails = 0;
+        kl_copy(&o->sent, want);
+        return say;
+    }
+    if (plan == KL_DO_CLOSE) {
+        if (!ok && ++o->close_fails < KL_CLOSE_TRIES) return KL_SAY_NOTHING;
+        o->up = 0; o->shown = KL_SHOW_NONE; o->close_fails = 0;
+        return ok ? KL_SAY_TAKEN_AWAY : KL_SAY_CLOSE_GAVE_UP;
+    }
+    if (plan == KL_DO_FORGET) { o->up = 0; o->shown = KL_SHOW_NONE; return KL_SAY_FORGOT; }
+    if (plan == KL_DO_LOSE) {
+        o->up = 0; o->shown = KL_SHOW_NONE; o->lost = (unsigned char)show;
+        if (show == KL_SHOW_LIST) kl_list_close(st);
+        return KL_SAY_LOST;
+    }
+    return KL_SAY_NOTHING;
 }
 #endif

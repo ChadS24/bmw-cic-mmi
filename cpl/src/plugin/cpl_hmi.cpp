@@ -778,6 +778,8 @@ static void obc_tick(long);
 static int obc_owes();
 static void klist_tick(long);
 static int klist_owes();
+static int klist_needs_tick();
+static int obc_needs_tick();
 static void klist_poke();
 static int klist_tel();
 static int klist_wheel_open();
@@ -2655,7 +2657,7 @@ static void auto_tick(void* app) {
         if (g_auto_player.phase == AUTO_STARTING || g_auto_player.phase == AUTO_PLAYING) { g_v.begin_wait = 0; g_auto_player.stop(b, mono_ms()); }
     }
     if (!g_cam) menu_hold(mono_ms());
-    int voice = !abort && (voice_needs_tick() || prompt_needs_tick() || hud_needs_tick());
+    int voice = !abort && (voice_needs_tick() || prompt_needs_tick() || hud_needs_tick() || obc_needs_tick() || klist_needs_tick());
     pthread_mutex_lock(g_auto_mtx);
     g_auto_need_tick = !g_auto_abort && (g_auto_player.active() || voice || g_v.begin_wait || g_rgb_pending);
     g_auto_phase_seen = g_auto_player.phase;
@@ -3180,7 +3182,8 @@ static void* cp_poll_thread(void*) {
         /* Voice with the picture hidden: the executor worker is idle then, wake it
            (it keeps ticking while voice_needs_tick()). */
         /* The same for the cluster's arrows: the phone's guidance can begin while nothing ticks. */
-        if (((voice_lib() && g_cp_voice_wanted()) || (prompt_lib() && g_cp_prompt_wanted()) || hud_needs_tick()) && !auto_busy_control()) hmi_post(JOB_VOICE);
+        /* And for what else goes to the cluster: the route's numbers, a call, a list with its time running. */
+        if (((voice_lib() && g_cp_voice_wanted()) || (prompt_lib() && g_cp_prompt_wanted()) || hud_needs_tick() || obc_needs_tick() || klist_needs_tick()) && !auto_busy_control()) hmi_post(JOB_VOICE);
         if (!g_cp_busy()) break;
     }
     /* also with no request of ours open: Connect asks for the display too (do_connect) */
@@ -4917,15 +4920,30 @@ enum { OBC_CLOCK_WAIT_MS = 10000 };
 static int g_obc_ok = 0, g_obc_live = 0;               /* live: the cluster has a distance of ours */
 static char* g_obc_asked = 0;                          /* the clock this was asked of */
 static long g_obc_route_at = 0;                        /* since when a route waits for the clock */
-static int g_obc_clock_told = 0, g_obc_fail = 0;
+static int g_obc_clock_told = 0, g_obc_fail = 0, g_obc_object_told = 0, g_obc_back_fails = 0;
+enum { OBC_BACK_TRIES = 5 };
 /* The cluster still has a distance of ours: one more tick is owed at the session's end. */
 static int obc_owes() { return g_obc_ok && g_obc_live; }
+/* The on-board computer has to be looked after: it has a distance of ours, or the phone has a route to tell of. */
+static int obc_needs_tick() {
+    if (!g_obc_ok) return 0;
+    if (g_obc_live) return 1;
+    struct cpl_guidance g;
+    return g_cp_busy && g_cp_busy() && cicplay_guidance(&g) && (g.left_s >= 0 || g.left_m >= 0);
+}
+/* A function object of the cluster's proxy that is not the one that was read: said once, nothing is sent to it. */
+static void obc_not_read(int at) {
+    if (g_obc_object_told) return;
+    g_obc_object_told = 1;
+    clog_val("on-board computer: a function object of the cluster's is not the one that was read, at", at);
+}
 static int g_obc_hour = -1, g_obc_minute = -1, g_obc_km = -1;      /* as sent last */
 static unsigned long g_obc_vptr[3] = {0, 0, 0};        /* COperationBordcomputer, CShowTimeDate, CCalculatedNaviKI */
 static long g_obc_at = 0;
 static void obc_install(void* self) {
-    g_obc_ok = 0; g_obc_live = 0; g_obc_hour = g_obc_minute = g_obc_km = -1; g_obc_at = 0;
-    g_obc_asked = 0; g_obc_route_at = 0; g_obc_clock_told = 0; g_obc_fail = 0;
+    /* g_obc_live stays: a distance that could not be taken back when the last session ended is still to go */
+    g_obc_ok = 0; g_obc_hour = g_obc_minute = g_obc_km = -1; g_obc_at = 0;
+    g_obc_asked = 0; g_obc_route_at = 0; g_obc_clock_told = 0; g_obc_fail = 0; g_obc_object_told = 0; g_obc_back_fails = 0;
     if (!file_exists(CPL_ARRIVAL_ON)) { clog("on-board computer: off (no arrival.on)"); return; }
     if (!self || !g_hud_ok || g_hud_code != kHudCode1123S || !g_car_ok || g_cc != kCarCode1123S) {
         clog("on-board computer: off: it needs arrows.on and the HmiMain its code was read in (B1107-501-1123S)");
@@ -4951,7 +4969,7 @@ static char* obc_proxy() {
 /* One Set to a function of the cluster: its parameters, each 1 or 2 bytes wide as wide[] says. 1: sent. */
 static int obc_send(char* kp, int at, unsigned long vptr, unsigned fkt, const unsigned char* b, const unsigned char* wide, unsigned fields) {
     char* fn = kp + at;
-    if (*(unsigned long*)fn != vptr || *(char**)(fn + 20) != kp) return 0;
+    if (*(unsigned long*)fn != vptr || *(char**)(fn + 20) != kp) { obc_not_read(at); return 0; }
     unsigned long m[16] = {0};
     ((void (*)(void*, int))g_hud_code[1].at)(m, -1);
     int ok = ((int (*)(void*, void*, int))g_hud_code[2].at)(fn, m, 0);
@@ -4978,23 +4996,28 @@ static int obc_send_distance(char* kp, unsigned km) {
 static void obc_tick(long now) {
     if (!g_obc_ok) return;
     int busy = g_cp_busy && g_cp_busy();
-    /* once a second; at once when the session is over and the cluster still has our distance */
-    if (g_obc_at && now - g_obc_at < OBC_MS && (busy || !g_obc_live)) return;
-    g_obc_at = now ? now : 1;
     struct cpl_guidance g;
     int route = cicplay_guidance(&g) && busy && (g.left_s >= 0 || g.left_m >= 0);
+    /* once a second; at once when the route is over and the cluster still has our distance */
+    if (g_obc_at && now - g_obc_at < OBC_MS && (route || !g_obc_live)) return;
+    g_obc_at = now ? now : 1;
     int bmw = hud_bmw();
-    if (bmw) {                                             /* BMW's own guidance, or not known: its numbers, not ours */
-        if (bmw > 0 && g_obc_live) { g_obc_live = 0; g_obc_hour = g_obc_minute = g_obc_km = -1; clog("on-board computer: BMW's navigation guides: ours steps aside"); }
+    if (bmw > 0) {                                         /* BMW's own guidance: its numbers, not ours */
+        if (g_obc_live) { g_obc_live = 0; g_obc_hour = g_obc_minute = g_obc_km = -1; clog("on-board computer: BMW's navigation guides: ours steps aside"); }
         return;
     }
+    if (bmw < 0 && route) return;                          /* not known whether BMW's guides: nothing of ours goes */
     char* kp = obc_proxy();
     if (!kp) return;
     if (!route) {
         g_obc_route_at = 0;
         if (!g_obc_live) return;
-        /* The route is over: the distance is taken back as BMW's navigation does it (kombi_obc.h). */
-        if (obc_send_distance(kp, OBC_NO_DISTANCE)) { g_obc_live = 0; g_obc_hour = g_obc_minute = g_obc_km = -1; clog("on-board computer: route over, distance taken back"); }
+        /* The route is over: the distance is taken back as BMW's navigation does it (kombi_obc.h), also when it is not
+         * known whether BMW's guides (if it does, it sends its own again with its next update). */
+        int back = obc_send_distance(kp, OBC_NO_DISTANCE);
+        if (!back && ++g_obc_back_fails < OBC_BACK_TRIES) return;
+        g_obc_live = 0; g_obc_back_fails = 0; g_obc_hour = g_obc_minute = g_obc_km = -1;
+        clog(back ? "on-board computer: route over, distance taken back" : "on-board computer: route over, but the distance could not be taken back; given up");
         return;
     }
     int km = obc_km(g.left_m);
@@ -5004,7 +5027,7 @@ static void obc_tick(long now) {
     }
     char* clock = kp + OBC_AT_CLOCK;
     int hour = 0, minute = 0;
-    if (*(unsigned long*)clock != g_obc_vptr[1] || *(char**)(clock + 20) != kp) return;
+    if (*(unsigned long*)clock != g_obc_vptr[1] || *(char**)(clock + 20) != kp) { obc_not_read(OBC_AT_CLOCK); return; }
     if (g_obc_asked != clock) { g_obc_asked = clock; ((int (*)(void*))g_cc[3].at)(clock); }
     if (g.left_s < 0) return;                              /* the phone tells no time left: no arrival time */
     if (!g_obc_route_at) g_obc_route_at = now ? now : 1;
@@ -5062,22 +5085,22 @@ static const HudCode kKlCode1123S[] = {
     {0x08d1f540UL, 0x22, 0x3c8bc97du},    /* add a text in the stub's coding (message, characters, the most) */
 };
 enum { KL_CODE_STUB, KL_CODE_ADDRESS, KL_CODE_SEND, KL_CODE_ASKED, KL_CODE_TEXT };
-enum { KL_TICK_MS = 150, KL_AGAIN_MOST = 2, KL_INFO_ID = 0x38 };
+enum { KL_TICK_MS = 150, KL_INFO_ID = 0x38 };
 typedef char kl_words_in_i18n_order[CPL_LANG_EN == 0 && CPL_LANG_DE == 1 && CPL_LANG_FR == 2 && CPL_LANG_IT == 3 && CPL_LANG_ES == 4 &&
                                     CPL_LANG_NL == 5 && CPL_LANG_PT == 6 ? 1 : -1];
 static int g_kl_ok = 0, g_kl_track = 0, g_kl_calls = 0;
 static KlState g_kl_st;                                /* .bss */
+static KlOut g_kl_out;                                 /* .bss; kept over a Connect: a list still on the cluster is still to go */
 static struct cpl_phone_view g_kl_pv;
 static const char* g_kl_rec[CPL_VIEW_RECENTS];
-static int g_kl_shown = KL_SHOW_NONE;
+static unsigned g_kl_list_gen = 0;                     /* the phone's list as the cluster has it (cpl_phone_view.recents_gen) */
 static unsigned long g_kl_vptr[3] = {0, 0, 0};         /* KIListInfo, KIListContent, KIListPosition */
-static int g_kl_up = 0, g_kl_again = 0, g_kl_fail = 0, g_kl_why = 0;
+static int g_kl_why = 0, g_kl_no_list_told = 0;
 static unsigned g_kl_id = 0, g_kl_hmi_id = 0;          /* our last list number; HmiMain's when ours went */
-static KlList g_kl_sent;
 static long g_kl_at = 0;
 static struct cpl_now_playing g_kl_np;                 /* .bss: zeroed, as cpl_meta_get_now_playing wants it first */
 static void klist_install(void* self) {
-    g_kl_ok = 0; g_kl_up = 0; g_kl_again = 0; g_kl_fail = 0; g_kl_why = 0; g_kl_at = 0; g_kl_shown = KL_SHOW_NONE;
+    g_kl_ok = 0; g_kl_why = 0; g_kl_at = 0; g_kl_no_list_told = 0;
     kl_state_clear(&g_kl_st);
     g_kl_track = file_exists(CPL_TRACKLIST_ON); g_kl_calls = file_exists(CPL_CALLLIST_ON);
     if (!g_kl_track && !g_kl_calls) { clog("cluster lists: off (no tracklist.on, no calllist.on)"); return; }
@@ -5106,17 +5129,19 @@ static void klist_install(void* self) {
         if (g_kl_calls) clog("  calls and the phone's call list (calllist.on)");
     }
 }
+/* Why a list does not go: said when it changes, so once for as long as it lasts. */
 static void klist_say(int why) {
     static const char* const t[] = {"", "cluster lists: no stub of the cluster's lists in HmiMain", "cluster lists: no connection to the cluster",
-                                    "cluster lists: the cluster has not asked HmiMain for lists", "cluster lists: a list did not go"};
+                                    "cluster lists: the cluster has not asked HmiMain for lists", "cluster lists: a list's message did not go",
+                                    "cluster lists: HmiMain's list objects are not the ones that were read"};
     if (why == g_kl_why) return;
     g_kl_why = why;
     if (why) clog(t[why]);
 }
-/* One of the three messages. 1: sent. */
+/* One of the three messages. 1: sent; 0: not; -1: its object is not the one that was read. */
 static int klist_msg(char* stub, int at, unsigned long vptr, unsigned fkt, unsigned target, const KlItem* it, unsigned n) {
     char* fn = stub + at;
-    if (*(unsigned long*)fn != vptr || *(char**)(fn + 20) != stub) return 0;
+    if (*(unsigned long*)fn != vptr || *(char**)(fn + 20) != stub) return -1;
     unsigned long m[16] = {0};
     ((void (*)(void*, int))kHudCode1123S[1].at)(m, -1);
     int ok = ((int (*)(void*, void*, int))kKlCode1123S[KL_CODE_ADDRESS].at)(fn, m, KL_OP_STATUS);
@@ -5133,7 +5158,7 @@ static int klist_msg(char* stub, int at, unsigned long vptr, unsigned fkt, unsig
            : ((int (*)(void*, const unsigned short*, unsigned))kKlCode1123S[KL_CODE_TEXT].at)(m, it[i].text, KL_TEXT_MOST);
     if (ok) ok = ((int (*)(void*, void*))kKlCode1123S[KL_CODE_SEND].at)(fn, m);
     ((void (*)(void*))kHudCode1123S[6].at)(m);
-    return ok;
+    return ok != 0;
 }
 /* A list to the cluster: content, position, info, with a new number, as HmiMain sends its own. 1: all three went. */
 static int klist_send(const KlList* l) {
@@ -5143,24 +5168,35 @@ static int klist_send(const KlList* l) {
     if (!kp) { klist_say(2); return 0; }
     unsigned target = *(unsigned short*)(kp + 0x38);
     char* content = stub + KL_AT_CONTENT;
-    if (*(unsigned long*)content != g_kl_vptr[1] || !((int (*)(void*, unsigned))kKlCode1123S[KL_CODE_ASKED].at)(content, target)) { klist_say(3); return 0; }
+    if (*(unsigned long*)content != g_kl_vptr[1] || *(char**)(content + 20) != stub) { klist_say(5); return 0; }
+    if (!((int (*)(void*, unsigned))kKlCode1123S[KL_CODE_ASKED].at)(content, target)) { klist_say(3); return 0; }
     KlItem it[KL_ITEMS_MOST];
     unsigned id = kl_next_id(g_kl_id);
-    int ok = klist_msg(stub, KL_AT_CONTENT, g_kl_vptr[1], KL_FKT_CONTENT, target, it, kl_content(l, id, it)) &&
-             klist_msg(stub, KL_AT_POSITION, g_kl_vptr[2], KL_FKT_POSITION, target, it, kl_position(l, id, it)) &&
-             klist_msg(stub, KL_AT_INFO, g_kl_vptr[0], KL_FKT_INFO, target, it, kl_info(l, id, it));
+    int rc = klist_msg(stub, KL_AT_CONTENT, g_kl_vptr[1], KL_FKT_CONTENT, target, it, kl_content(l, id, it));
+    if (rc > 0) rc = klist_msg(stub, KL_AT_POSITION, g_kl_vptr[2], KL_FKT_POSITION, target, it, kl_position(l, id, it));
+    if (rc > 0) rc = klist_msg(stub, KL_AT_INFO, g_kl_vptr[0], KL_FKT_INFO, target, it, kl_info(l, id, it));
     g_kl_id = id;
     g_kl_hmi_id = *(unsigned char*)(stub + KL_AT_INFO + KL_INFO_ID);
-    if (!ok) { if (g_kl_fail < 3) { ++g_kl_fail; klist_say(0); klist_say(4); } return 0; }
-    klist_say(0);
-    return 1;
+    klist_say(rc > 0 ? 0 : rc < 0 ? 5 : 4);
+    return rc > 0;
 }
 /* HmiMain has sent a list of its own since ours went. */
 static int klist_replaced() {
     char* stub = (char*)((void* (*)())kKlCode1123S[KL_CODE_STUB].at)();
     return stub && *(unsigned char*)(stub + KL_AT_INFO + KL_INFO_ID) != g_kl_hmi_id;
 }
-static int klist_owes() { return g_kl_ok && g_kl_up; }
+static int klist_owes() { return g_kl_ok && g_kl_out.up; }
+/* The cluster has to be looked after: a list of ours is on it or has its time running, or the phone has a call (or
+ * one has just ended) that a look would show. Asked on the HMI thread and by the poll thread, which wakes the
+ * executor: what it reads of g_kl_st and g_kl_out is single numbers. */
+static int klist_needs_tick() {
+    if (!g_kl_ok) return 0;
+    if (g_kl_out.up || kl_needs_tick(&g_kl_st)) return 1;
+    if (!g_kl_calls || !g_cp_busy || !g_cp_busy()) return 0;
+    struct cpl_phone_view v;                               /* its own: the HMI thread's is g_kl_pv */
+    cicplay_phone_view(&v);
+    return v.call == 1 || v.call == 2 || v.call == 3 || (g_kl_st.ended_known && v.ended != g_kl_st.ended_seen);
+}
 /* A media key of ours went to the phone: the track shows for a while. */
 static void klist_poke() {
     if (!g_kl_ok || !g_kl_track) return;
@@ -5174,63 +5210,81 @@ static const KlPhone* klist_phone(KlPhone* ph) {
     for (int i = 0; i < CPL_VIEW_RECENTS; ++i) g_kl_rec[i] = g_kl_pv.recent[i];
     ph->call = g_kl_pv.call; ph->direction = g_kl_pv.direction; ph->who = g_kl_pv.who;
     ph->ended = g_kl_pv.ended; ph->ended_who = g_kl_pv.ended_who;
-    ph->recents = g_kl_pv.recents; ph->recent = g_kl_rec;
+    ph->recents = g_kl_pv.recents; ph->recent = g_kl_rec; ph->gen = g_kl_pv.recents_gen;
     return ph;
 }
-static void klist_dial() {
-    int rc = g_cp_input ? g_cp_input(CICPLAY_IN_DIAL, kl_dial_place(&g_kl_st), 0) : -1;
-    clog_val("cluster lists: the phone asked to call the entry in focus, rc", rc);
-}
-/* The telephone key, pressed without a call the car knows of. 1: it called an entry, nothing else is to happen. */
-static int klist_tel() {
-    if (!g_kl_ok || !g_kl_calls) return 0;
-    KlPhone ph;
-    int ev = kl_ev_tel(&g_kl_st, mono_ms(), klist_phone(&ph));
-    g_kl_at = 0;
-    if (ev == KL_EV_OPENED) clog("cluster lists: the telephone key opens the phone's call list");
-    if (ev == KL_EV_DIAL) klist_dial();
-    return ev == KL_EV_DIAL;
-}
-/* While the call list is open the scroll wheel is its. */
-static int klist_wheel_open() { return g_kl_ok && g_kl_calls && kl_list_open(&g_kl_st) && g_cp_busy && g_cp_busy(); }
-static void klist_wheel(int step, int push) {
-    KlPhone ph;
-    int ev = kl_ev_wheel(&g_kl_st, mono_ms(), step, push, klist_phone(&ph));
-    g_kl_at = 0;
-    if (ev == KL_EV_DIAL) klist_dial();
-}
-static void klist_tick(long now) {
-    if (!g_kl_ok) return;
-    int busy = g_cp_busy && g_cp_busy();
-    if (g_kl_at && now - g_kl_at < KL_TICK_MS && (busy || !g_kl_up)) return;      /* at once when the session is over */
-    g_kl_at = now ? now : 1;
+/* The cluster as it is meant to be now: what shows is decided (kl_decide), what to do about it too (kl_out_plan),
+ * and what came of it is kept and said (kl_out_done). */
+static void klist_run(long now) {
     KlList want;
     KlPhone ph;
     int show = KL_SHOW_NONE;
-    if (busy) {
+    kl_closed(&want);
+    if (g_cp_busy && g_cp_busy()) {
         if (g_kl_track) cpl_meta_get_now_playing(&g_kl_np);    /* -1: the writer holds it; what was read last stays */
         int np = g_kl_track && g_kl_np.valid;
         show = kl_decide(&g_kl_st, now, g_lang, klist_phone(&ph), np ? g_kl_np.title : "", np ? g_kl_np.artist : "",
                          np && g_kl_np.state == CPL_PLAY_PAUSED, &want);
     } else kl_state_clear(&g_kl_st);
-    if (show == KL_SHOW_NONE) {
-        g_kl_shown = KL_SHOW_NONE;
-        if (!g_kl_up) return;
-        kl_closed(&want);
-        if (klist_replaced()) { g_kl_up = 0; clog("cluster lists: over; HmiMain's own list is there"); return; }   /* nothing of ours left to take away */
-        if (klist_send(&want) || !obc_proxy()) { g_kl_up = 0; clog("cluster lists: list taken away"); }
-        return;
-    }
-    int again = g_kl_up && klist_replaced() && g_kl_again < KL_AGAIN_MOST;
-    if (g_kl_up && kl_same(&want, &g_kl_sent) && !again) return;
-    if (!klist_send(&want)) return;
-    if (again) { ++g_kl_again; clog("cluster lists: sent again after a list of HmiMain's"); }
-    if (!g_kl_up || show != g_kl_shown) {
-        if (!again) g_kl_again = 0;
+    int plan = kl_out_plan(&g_kl_out, show, &want, g_kl_out.up && klist_replaced());
+    int ok = plan == KL_DO_SEND || plan == KL_DO_CLOSE ? klist_send(&want) : 1;     /* without a list to show, want is the closed one */
+    if (plan == KL_DO_SEND && ok && show == KL_SHOW_LIST) g_kl_list_gen = g_kl_pv.recents_gen;
+    switch (kl_out_done(&g_kl_out, plan, ok, show, &want, &g_kl_st)) {
+    case KL_SAY_SHOWN:
         clog(show == KL_SHOW_TRACK ? "cluster lists: the playing track shown" : show == KL_SHOW_CALL ? "cluster lists: a call shown"
              : show == KL_SHOW_ENDED ? "cluster lists: a call's end shown" : "cluster lists: the phone's call list shown");
+        break;
+    case KL_SAY_AGAIN: clog("cluster lists: sent again after a list of HmiMain's"); break;
+    case KL_SAY_TAKEN_AWAY: clog("cluster lists: list taken away"); break;
+    case KL_SAY_FORGOT: clog("cluster lists: over; HmiMain's own list is there"); break;
+    case KL_SAY_LOST: clog("cluster lists: given up for this time: HmiMain keeps sending a list of its own"); break;
+    case KL_SAY_CLOSE_GAVE_UP: clog("cluster lists: the list could not be taken away; given up"); break;
+    case KL_SAY_LIST_NOT_SHOWN: clog("cluster lists: the phone's call list could not be shown; closed"); break;
+    default: break;
     }
-    g_kl_up = 1; g_kl_shown = show; kl_copy(&g_kl_sent, &want);
+}
+static void klist_dial() {
+    int rc = g_cp_input ? g_cp_input(CICPLAY_IN_DIAL, kl_dial_place(&g_kl_st), (int)g_kl_list_gen) : -1;
+    clog_val("cluster lists: the phone asked to call the row in focus, rc", rc);
+}
+/* The call list is open and on the cluster: only then are the wheel and the telephone key its. */
+static int klist_list_seen(long now) { return kl_list_open(&g_kl_st, now) && kl_out_list_seen(&g_kl_out); }
+/* The telephone key, pressed without a call the car knows of. 1: it called a row, nothing else is to happen. */
+static int klist_tel() {
+    if (!g_kl_ok || !g_kl_calls) return 0;
+    long now = mono_ms();
+    klist_run(now);                                        /* the cluster as it is meant to be, before the key counts */
+    if (!klist_list_seen(now)) kl_list_close(&g_kl_st);    /* a list that is not on the cluster is not open */
+    KlPhone ph;
+    const KlPhone* p = klist_phone(&ph);
+    int ev = kl_ev_tel(&g_kl_st, now, p);
+    if (ev == KL_EV_DIAL) klist_dial();
+    if (ev == KL_EV_NOT_OURS && p && !p->call && !g_kl_no_list_told) {
+        g_kl_no_list_told = 1;
+        clog_val("cluster lists: the telephone key: no call list from the phone to open; rows", p->recents);
+    }
+    klist_run(now);                                        /* a list that does not go is closed there, and said */
+    if (ev == KL_EV_OPENED && klist_list_seen(now)) clog("cluster lists: the telephone key opened the phone's call list");
+    return ev == KL_EV_DIAL;
+}
+/* While the call list is open and on the cluster the scroll wheel is its. */
+static int klist_wheel_open() {
+    return g_kl_ok && g_kl_calls && g_cp_busy && g_cp_busy() && klist_list_seen(mono_ms());
+}
+static void klist_wheel(int step, int push) {
+    long now = mono_ms();
+    klist_run(now);
+    if (!klist_list_seen(now)) return;
+    KlPhone ph;
+    if (kl_ev_wheel(&g_kl_st, now, step, push, klist_phone(&ph)) == KL_EV_DIAL) klist_dial();
+    klist_run(now);
+}
+static void klist_tick(long now) {
+    if (!g_kl_ok) return;
+    int busy = g_cp_busy && g_cp_busy();
+    if (g_kl_at && now - g_kl_at < KL_TICK_MS && (busy || !g_kl_out.up)) return;  /* at once when the session is over */
+    g_kl_at = now ? now : 1;
+    klist_run(now);
 }
 
 /* ---- every value of HmiMain's CarData service, for the status page's /cardata ---- */

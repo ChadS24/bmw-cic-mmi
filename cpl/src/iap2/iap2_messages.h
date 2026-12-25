@@ -125,10 +125,10 @@ void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired
  * in front. 0x4161 SendDTMF: the tone, 0..9 the digits, 10 the star, 11 the hash: Apple's specification as
  * remembered, in no source at hand. */
 void iap2_build_call_command(struct iap2_buf *b, int value);
-/* 0x4170 StartListUpdates, for the recent calls only: 1 what to tell of each (a group of the properties 0..9, no
- * values), 3 RecentsListMax (u16; iOS gives a CarPlay accessory 12 at most), 4 RecentsListCombine (1: one entry a
- * number). The favourites (6, 8) are not asked for. As mib2q-carplay-rgi's IAP2_COMMUNICATIONS.md has it from iOS
- * and from a request a car's iPhone answered. */
+/* 0x4170 StartListUpdates: 1 what to tell of each recent call (a group of the properties 0..9, no values),
+ * 3 RecentsListMax (u16; iOS gives a CarPlay accessory 12 at most), 4 RecentsListCombine (1: one entry a number),
+ * 6 what to tell of each favourite (0..5), 8 FavoritesListMax. These five parameters are the ones of the request
+ * mib2q-carplay-rgi's IAP2_COMMUNICATIONS.md says a car's iPhone answered; the favourites that come are not used. */
 void iap2_build_list_subscription(struct iap2_buf *b);
 /* 0x415A InitiateCall to a number: 0 Type (0: a destination), 1 DestinationID, 2 Service (1: a telephone call). */
 void iap2_build_initiate_call(struct iap2_buf *b, const char *number);

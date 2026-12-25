@@ -222,19 +222,32 @@ int cpl_calls_merge(struct cpl_calls *c, uint16_t id, const uint8_t *body, size_
     return 1;
 }
 
+/* Every state of a list has another number, across lists too (the callers hold one lock for all of it). */
+static unsigned g_recents_gen;
+
 void cpl_recents_clear(struct cpl_recents *r)
 {
     memset(r, 0, sizeof(*r));
     r->available = -1;
     r->count = -1;
+    r->gen = ++g_recents_gen;
+}
+
+int cpl_recents_row(const struct cpl_recents *r, int row)
+{
+    int i, n = 0;
+    if (r->available != 1 || row < 0)
+        return -1;
+    for (i = 0; i < CPL_RECENTS && (r->count < 0 || i < r->count); i++)
+        if (r->e[i].number[0] && r->e[i].callable && n++ == row)
+            return i;
+    return -1;
 }
 
 int cpl_recents_usable(const struct cpl_recents *r)
 {
     int n = 0;
-    if (r->available != 1)
-        return 0;
-    while (n < CPL_RECENTS && (r->count < 0 || n < r->count) && r->e[n].number[0])
+    while (cpl_recents_row(r, n) >= 0)
         n++;
     return n;
 }
@@ -245,21 +258,32 @@ static int recents_entry(struct cpl_recents *r, const uint8_t *g, size_t len)
     struct iap2_param q;
     uint64_t v;
     char num[CPL_NUMBER_BYTES], who[CPL_WHO_BYTES];
-    int at, type = 0, changed = 0;
+    int at, type = 0, callable = 1, changed = 0;
     if (iap2_param_find(g, len, 0, &q) != 1 || number(&q, &v) != 0 || v >= CPL_RECENTS)
         return 0;                               /* no place told, or one there is no room for */
     at = (int)v;
     num[0] = who[0] = '\0';
-    if (iap2_param_find(g, len, 1, &q) == 1)
-        text(&q, num, sizeof(num));
-    if (!num[0])
-        return 0;                               /* nothing to call */
+    if (iap2_param_find(g, len, 1, &q) == 1) {
+        size_t n = q.len;
+        if (n && q.data[n - 1] == 0)
+            n--;
+        if (n < sizeof(num))                    /* one that does not fit is none: never a number cut short */
+            text(&q, num, sizeof(num));
+    }
+    if (!num[0]) {                              /* nothing to call: the place is empty now, whatever it held */
+        if (!r->e[at].number[0] && !r->e[at].who[0])
+            return 0;
+        memset(&r->e[at], 0, sizeof(r->e[at]));
+        return 1;
+    }
     if (iap2_param_find(g, len, 2, &q) == 1)
         text(&q, who, sizeof(who));
     if (!who[0])
         memcpy(who, num, sizeof(num));          /* no name told: the number stands for it (who is the longer) */
     if (iap2_param_find(g, len, 6, &q) == 1 && number(&q, &v) == 0 && v <= 3)
         type = (int)v;
+    if (iap2_param_find(g, len, 5, &q) == 1 && (number(&q, &v) != 0 || v != 1))
+        callable = 0;                           /* FaceTime, or something else: shown nowhere, called never */
     if (strcmp(r->e[at].number, num) != 0 || strcmp(r->e[at].who, who) != 0) {
         memset(&r->e[at], 0, sizeof(r->e[at]));
         memcpy(r->e[at].number, num, sizeof(num));
@@ -267,6 +291,7 @@ static int recents_entry(struct cpl_recents *r, const uint8_t *g, size_t len)
         changed = 1;
     }
     changed |= put_int(&r->e[at].type, type);
+    changed |= put_int(&r->e[at].callable, callable);
     return changed;
 }
 
@@ -293,7 +318,7 @@ int cpl_recents_merge(struct cpl_recents *r, const uint8_t *body, size_t len)
         int n = v > CPL_RECENTS ? CPL_RECENTS : (int)v;
         changed |= put_int(&r->count, n);
         for (i = n; i < CPL_RECENTS; i++)       /* what is past the list's end is gone */
-            if (r->e[i].number[0]) {
+            if (r->e[i].number[0] || r->e[i].who[0]) {
                 memset(&r->e[i], 0, sizeof(r->e[i]));
                 changed = 1;
             }
@@ -302,5 +327,7 @@ int cpl_recents_merge(struct cpl_recents *r, const uint8_t *body, size_t len)
     while (iap2_param_next(body, len, &at, &q) == 1)
         if (q.id == 1)
             changed |= recents_entry(r, q.data, q.len);
+    if (changed)
+        r->gen = ++g_recents_gen;
     return changed;
 }

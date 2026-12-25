@@ -1593,6 +1593,7 @@ static int g_calls_set;
  * list is followed. Names and numbers stay in memory and go to the cluster only; nothing of them is logged. */
 static struct cpl_recents g_recents;                /* g_phone_lock */
 static int g_recents_set;
+static int g_recents_link = -1;                     /* the link the list came on: it goes with that link, as the route does */
 typedef char cpl_view_who_is_who[CPL_VIEW_WHO_BYTES == CPL_WHO_BYTES ? 1 : -1];
 typedef char cpl_view_recents_are_all[CPL_VIEW_RECENTS == CPL_RECENTS ? 1 : -1];
 static int calllist_on(void)
@@ -1606,11 +1607,14 @@ static int calllist_on(void)
     }
     return on;
 }
-/* g_phone_lock held: the calls from nothing, as this build keeps them. */
+/* g_phone_lock held: the calls from nothing, as this build keeps them. The count of the calls that ended goes on:
+ * it is what the cluster's "call ended" is told by, and a link that closes is no call that ended. */
 static void calls_reset(void)
 {
+    unsigned ended = g_calls_set ? g_calls.ended : 0;
     cpl_calls_clear(&g_calls);
     g_calls.keep_who = calllist_on();
+    g_calls.ended = ended;
     g_calls_set = 1;
 }
 static unsigned g_call_msg_down;                    /* keys whose press went as a message: g_lock */
@@ -1652,7 +1656,7 @@ static void calls_update(uint16_t id, const uint8_t *body, size_t len)
 }
 
 /* iAP2 thread: the phone's list of recent calls (0x4171). Only how much of it there is gets logged. */
-static void recents_update(const uint8_t *body, size_t len)
+static void recents_update(enum iap2_link link, const uint8_t *body, size_t len)
 {
     int rc, n, available;
     pthread_mutex_lock(&g_phone_lock);
@@ -1661,13 +1665,15 @@ static void recents_update(const uint8_t *body, size_t len)
         g_recents_set = 1;
     }
     rc = cpl_recents_merge(&g_recents, body, len);
+    if (rc >= 0)
+        g_recents_link = (int)link;
     n = cpl_recents_usable(&g_recents);
     available = g_recents.available;
     pthread_mutex_unlock(&g_phone_lock);
     if (rc < 0)
         LOGW(TAG, "call list: an update that cannot be read (%zu bytes), not taken", len);
     else if (rc > 0)
-        LOGI(TAG, "call list: available=%d entries=%d", available, n);
+        LOGI(TAG, "call list: available=%d rows=%d", available, n);
 }
 
 /* CPPlugin (HMI thread): the calls and the list for the cluster. 1. */
@@ -1692,32 +1698,37 @@ int cicplay_phone_view(struct cpl_phone_view *v)
     if (g_recents_set && g_recents.available == 1) {
         n = cpl_recents_usable(&g_recents);
         for (i = 0; i < n; i++)
-            memcpy(v->recent[i], g_recents.e[i].who, sizeof(v->recent[i]));
+            memcpy(v->recent[i], g_recents.e[cpl_recents_row(&g_recents, i)].who, sizeof(v->recent[i]));
         v->recents = n;
+        v->recents_gen = g_recents.gen;
     }
     pthread_mutex_unlock(&g_phone_lock);
     return 1;
 }
 
-/* Input thread, g_lock held (CICPLAY_IN_DIAL): call the entry at that place of the list cicplay_phone_view() gave.
- * 0: the phone was asked to; -1: not (no such entry, no link, or the phone did not accept the list). The number is
- * not logged. */
-static int dial_recent(int place)
+/* Input thread, g_lock held (CICPLAY_IN_DIAL): call that row of the list cicplay_phone_view() gave, if the list is
+ * still the one that view was of. 0: the phone was asked to; -1: not (the list has changed since, no such row, no
+ * link, or the phone did not accept the list). The number is not logged. */
+static int dial_recent(int row, unsigned gen)
 {
     char number[CPL_NUMBER_BYTES];
-    int rc = -1;
+    int rc = -1, at = -1, stale = 0;
     number[0] = '\0';
     pthread_mutex_lock(&g_phone_lock);
-    if (g_recents_set && place >= 0 && place < cpl_recents_usable(&g_recents))
-        memcpy(number, g_recents.e[place].number, sizeof(number));
+    if (g_recents_set) {
+        stale = g_recents.gen != gen;
+        at = stale ? -1 : cpl_recents_row(&g_recents, row);
+        if (at >= 0)
+            memcpy(number, g_recents.e[at].number, sizeof(number));
+    }
     pthread_mutex_unlock(&g_phone_lock);
     if (!number[0]) {
-        LOGW(TAG, "call list: no entry at place %d, nothing sent", place);
+        LOGW(TAG, "call list: %s, nothing sent (row %d)", stale ? "the list has changed since it was shown" : "no such row", row);
         return -1;
     }
     if (g_iap2)
         rc = iap2_send_dial(g_iap2, number);
-    LOGI(TAG, "call list: call to the entry at place %d %s", place, rc == 0 ? "sent" : "NOT sent");
+    LOGI(TAG, "call list: call to row %d %s", row, rc == 0 ? "sent" : "NOT sent");
     return rc;
 }
 
@@ -1801,10 +1812,13 @@ static int call_by_message(int button, int down)
 static void phone_link_closed(enum iap2_link link)
 {
     pthread_mutex_lock(&g_phone_lock);
-    if (g_phone_link < 0 || g_phone_link == (int)link) {
-        calls_reset();
+    if (g_recents_link == (int)link) {              /* the list goes with the link it came on, and with no other */
         cpl_recents_clear(&g_recents);
         g_recents_set = 1;
+        g_recents_link = -1;
+    }
+    if (g_phone_link < 0 || g_phone_link == (int)link) {
+        calls_reset();
         cpl_phone_clear(&g_phone);
         g_phone_link = -1;
         g_phone_told = 0;
@@ -1906,7 +1920,7 @@ static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const 
     if (id == 0x4155 || id == 0x4158)
         calls_update(id, body, len);
     else if (id == 0x4171)
-        recents_update(body, len);
+        recents_update(link, body, len);
 }
 
 /* ---------------- Wireless transport callbacks ---------------- */
@@ -2272,7 +2286,7 @@ static void input_send(const struct input_event *e)
         if (g_iap2 && g_location_wanted)
             send_location(&e->loc);
     } else if (e->kind == CICPLAY_IN_DIAL) {
-        dial_recent(e->a);
+        dial_recent(e->a, (unsigned)e->b);
     } else if (g_airplay) {
         static unsigned logged;   /* log the first several inputs and any error for diagnosis */
         int rc = 0;

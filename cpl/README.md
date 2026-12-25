@@ -354,14 +354,20 @@ telephone paired with the car:
 - the phone's list of recent calls: the telephone key, pressed without a call while it is CarPlay's (`mfl_tel=call`
   and CarPlay on the screen), opens the list in the cluster, besides opening CarPlay's Phone as before. While the list
   is open the scroll wheel is the list's (down: the next entry) and the cluster follows it; a push of the wheel or the
-  telephone key again has the phone call the entry in focus. The list closes 8 s after its last use.
+  telephone key again has the phone call the entry in focus. The list closes 8 s after its last use. The wheel and
+  the key are the list's only while the list is on the cluster: if it could not be sent, or HmiMain keeps sending a
+  list of its own over it, it is closed and the log says so. Only telephone entries are listed (no FaceTime), and
+  an entry is called only from the list as the cluster shows it: if the phone has changed its list in that moment,
+  nothing is called and the new list shows.
 
 For the list the plugin asks the phone for its recent calls over iAP2 (StartListUpdates, twelve entries at most, one
-entry a number) and calls with InitiateCall; both are declared in the identification only with this switch. Should
+entry a number; the favourites are asked for with them, as in the request an iPhone is known to answer, and not
+used) and calls with InitiateCall; both are declared in the identification only with this switch. Should
 the phone reject the identification with them, it is sent again without, as with the other additions, and the log
 says so; the calls are then still shown, the list is not. Names and numbers are kept in memory for the cluster only
-and are never logged: `cicplay.log` has `call list: available=1 entries=N` and `call list: call to the entry at
-place N sent`, `plugin.log` has `cluster lists: a call shown`, `... the phone's call list shown`.
+and are never logged: `cicplay.log` has `call list: available=1 rows=N` and `call list: call to row N sent`,
+`plugin.log` has `cluster lists: a call shown`, `... the phone's call list shown`, and, when the telephone key finds
+nothing to open, `... the telephone key: no call list from the phone to open; rows -1` (or `0`).
 **Not seen in a car yet**, and no iPhone has been asked for its list by this build. The message numbers are as
 `luka-dev/mib2q-carplay-rgi`'s `IAP2_COMMUNICATIONS.md` has them from iOS; that document also says iOS gives the
 list only to a car it is paired with for CarPlay, and that some iOS versions gave empty lists.

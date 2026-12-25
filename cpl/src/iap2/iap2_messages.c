@@ -336,6 +336,11 @@ void iap2_build_list_subscription(struct iap2_buf *b)
     iap2_group_end(b, group);
     iap2_put_u16(b, 3, 12);
     iap2_put_u8(b, 4, 1);
+    group = iap2_group_begin(b, 6);
+    for (k = 0; k < 6; k++)
+        iap2_put_void(b, k);
+    iap2_group_end(b, group);
+    iap2_put_u16(b, 8, 12);
 }
 
 void iap2_build_initiate_call(struct iap2_buf *b, const char *number)

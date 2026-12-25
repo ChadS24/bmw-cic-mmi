@@ -73,23 +73,32 @@ int cpl_calls_front(const struct cpl_calls *c);
 /* The phone's list of recent calls, for the cluster's call list. 0x4171 ListUpdate, as the same document has it:
  * 0 recents available (bool), 2 their count (u16), 1 one entry (a group: 0 its place from 0 (u16), 1 RemoteID, the
  * number, 2 DisplayName, the contact's name or the number as the phone writes it, 6 Type (u8: 1 incoming,
- * 2 outgoing, 3 missed)); 5 to 7 are the favourites, which are not taken. Only the first message of a list has the
- * head; the entries follow in as many messages as it takes, each at its place. Nothing of it is logged. */
+ * 2 outgoing, 3 missed), 5 Service (u8: 1 a telephone call, 2 and 3 FaceTime)); 5 to 7 of the message are the
+ * favourites, which are not taken. Only the first message of a list has the head; the entries follow in as many
+ * messages as it takes, each at its place. An entry that comes without a number, or with one that does not fit,
+ * empties its place: a place never keeps what the phone has replaced, and a number is never cut short.
+ * What can be shown and called are the rows: the places, in order, that hold a number and are a telephone call's
+ * (no service told counts as one). gen is another number for every state of the list, so that a row asked for can
+ * be told from the same row of a list that has changed since. Nothing of it is logged. */
 #define CPL_RECENTS 12                /* iOS gives a CarPlay accessory twelve at most */
 struct cpl_recents {
     int available;                    /* 1 / 0 as told, -1 not told */
     int count;                        /* as told (CPL_RECENTS at most), -1 not told */
+    unsigned gen;
     struct {
         char who[CPL_WHO_BYTES];
         char number[CPL_NUMBER_BYTES];    /* "": the place is empty */
         int type;
+        int callable;                 /* a telephone call's */
     } e[CPL_RECENTS];
 };
 void cpl_recents_clear(struct cpl_recents *r);
 /* A 0x4171 body into r. 1: something of r changed; 0: nothing; -1: malformed (r as it was). */
 int cpl_recents_merge(struct cpl_recents *r, const uint8_t *body, size_t len);
-/* How many entries from the first on can be shown and called: up to the count, and up to the first empty place. */
+/* How many rows there are. */
 int cpl_recents_usable(const struct cpl_recents *r);
+/* The place of a row (from 0), -1 if there is no such row. */
+int cpl_recents_row(const struct cpl_recents *r, int row);
 /* A 0x4155 or 0x4158 body into c (another id: nothing). 1: something of c changed; 0: nothing; -1: malformed. */
 int cpl_calls_merge(struct cpl_calls *c, uint16_t id, const uint8_t *body, size_t len);
 /* How many calls have this status. */

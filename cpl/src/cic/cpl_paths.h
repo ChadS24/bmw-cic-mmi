@@ -368,7 +368,8 @@
 /* Wireless: calling the phone back over Bluetooth after it left CarPlay (the session waits for it). Taken at once, not
  * queued; -1 without a session or for another a. b = 0. */
 #define CICPLAY_IN_RECALL 11
-/* Call an entry of the phone's list of recent calls: a = its place in cicplay_phone_view()'s list, b = 0. Queued. */
+/* Call a row of the phone's list of recent calls: a = the row in cicplay_phone_view()'s list, b = that view's
+ * recents_gen (a list that has changed since is not called from). Queued. */
 #define CICPLAY_IN_DIAL 12
 #define CPL_RECALL_HOLD 0  /* the car is being switched off (Clamp R): no call until CPL_RECALL_ALLOW */
 #define CPL_RECALL_ALLOW 1 /* calls allowed again (the state each session starts in) */
@@ -402,9 +403,11 @@
 /* The phone's calls and its list of recent calls, for the cluster (CPLSET/calllist.on): cicplay_phone_view().
  * call: 0 none, else the iAP2 status of the call in front (1 sending, 2 ringing, 3 connecting, 4 active, 5 held,
  * 6 disconnecting); direction: 1 incoming, 2 outgoing, 0 not told. who: the name the phone shows for it, else its
- * number. ended counts the calls that ended, ended_who is who the last of them was with. recents: how many entries
+ * number. ended counts the calls that ended, ended_who is who the last of them was with. recents: how many rows
  * of the phone's list can be shown and called (cicplay_input CICPLAY_IN_DIAL), newest first (0: none, or none yet;
- * -1: the phone gives no list). Names and numbers are for the cluster's screen only: never log them. */
+ * -1: the phone gives no list); recents_gen is another number for every state of the list, and goes with a row to
+ * CICPLAY_IN_DIAL so that a row of a list that has changed since is not called. Names and numbers are for the
+ * cluster's screen only: never log them. */
 #define CPL_VIEW_WHO_BYTES 64
 #define CPL_VIEW_RECENTS 12
 struct cpl_phone_view {
@@ -413,6 +416,7 @@ struct cpl_phone_view {
   unsigned ended;
   char ended_who[CPL_VIEW_WHO_BYTES];
   int recents;
+  unsigned recents_gen;
   char recent[CPL_VIEW_RECENTS][CPL_VIEW_WHO_BYTES];
 };
 
