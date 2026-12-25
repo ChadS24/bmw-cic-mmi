@@ -3,7 +3,8 @@
  *
  *   instmenu [cpl] [aa] [has-cpl] [has-aa]
  *                         the menu: "CIC MMI", under it the stick's version and whether the CIC
- *                         supports the plugins (codingtool reads REMOTE_HMI aktiv; read only),
+ *                         supports the plugins (codingtool reads REMOTE_HMI aktiv; read only; else
+ *                         "Coding: REMOTE_HMI not aktiv" or "... not read", the whole menu still offered),
  *                         and the running HmiMain is a build CarPlay has a profile for (instmenu_build.h;
  *                         else the menu is only Extract FS0 and Close, under "CIC Unsupported"),
  *                         then Install both (when the stick carries both plugins; Update both
@@ -45,7 +46,7 @@
  * press is not lost while the menu is held up) and the stick (stick_main: the log and the look
  * whether the stick is there, which can take seconds while the plugins' logs are copied to it).
  *
- * Log: /fs/usb0/INSTMENU.TXT (appended: a cancelled menu and the install's own run both stay). */
+ * Log: INSTMENU.TXT on the stick (appended: a cancelled menu and the install's own run both stay). */
 #include "instmenu_core.h"
 #include "instmenu_build.h"
 #include "instmenu_cic.h"
@@ -103,17 +104,12 @@ extern int lmgrGetVfb(int cid, int out[3]);
 extern int lmgrUpdateVfb(int cid);
 extern int lmgrShowDisplayables(int *cids, int n, int display);
 
-#define USB "/fs/usb0"
-#define PAYDIR USB "/INSTMENU"
-#define LOGF USB "/INSTMENU.TXT"
 #define CHOICE "/tmp/inst_choice"
 #define PROGRESS "/tmp/inst_progress"
 #define STATEF "/tmp/instmenu.state"
 #define LOGSTATUS "/tmp/inst_logs"
 #define REBOOTF "/tmp/inst_reboot"
-#define CICVER USB "/CICVER"
 #define CPL_DIR "/mnt/hbdebug/cpl"
-#define STICK_CPLSET USB "/CPLSET"
 #define FS0_DEV "/dev/fs0"
 #ifndef IM_VERSION /* the stick's version, given by the build */
 #error "IM_VERSION not defined: build with -DIM_VERSION='\"YYYY.M.D\"'"
@@ -195,7 +191,24 @@ static unsigned long now_ms(void) {
 
 /* ---- the stick: its own thread ---- */
 
-static int stick_look(void) { return access(PAYDIR, F_OK) == 0; }
+/* The stick: INST_STICK, the folder the CIC's script launcher ran copie_scr.sh from (the launcher passes it on). No
+ * fixed path and no search: with two sticks in, either could be taken. -1 when it is not an absolute path that fits. */
+static char g_usb[96], g_paydir[128], g_logf[128], g_cicver[128], g_cplset[128];
+static char g_fs0_part[160], g_fs0_img[160];
+static int stick_paths(void) {
+    const char *u = getenv("INST_STICK");
+    if (!u || *u != '/' || strlen(u) >= sizeof g_usb) return -1;
+    strcpy(g_usb, u);
+    snprintf(g_paydir, sizeof g_paydir, "%s/INSTMENU", g_usb);
+    snprintf(g_logf, sizeof g_logf, "%s/INSTMENU.TXT", g_usb);
+    snprintf(g_cicver, sizeof g_cicver, "%s/CICVER", g_usb);
+    snprintf(g_cplset, sizeof g_cplset, "%s/CPLSET", g_usb);
+    snprintf(g_fs0_part, sizeof g_fs0_part, "%s/fs0.img.part", g_cicver);
+    snprintf(g_fs0_img, sizeof g_fs0_img, "%s/fs0.img", g_cicver);
+    return 0;
+}
+
+static int stick_look(void) { return access(g_paydir, F_OK) == 0; }
 
 /* A flag two threads use. */
 static int flag_get(pthread_mutex_t *mx, const int *f) {
@@ -866,7 +879,7 @@ static int copy_file(const char *src, const char *dst) {
 
 static int fs0_fail(screen *s, const char *code, const char *why) {
     say("ERROR %s: errno %d", code, errno);
-    unlink(CICVER "/fs0.img.part");
+    unlink(g_fs0_part);
     s->err = 1;
     strcpy(s->sub, T_EXTRACT_FAILED);
     snprintf(s->line1, sizeof s->line1, "%s (%s)", why, code);
@@ -882,7 +895,7 @@ static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned lo
                                      {"/mnt/hbdata/.version", "hbdata.version"},
                                      {"/etc/starter.cfg", "starter.cfg"}};
     screen s;
-    char dst[128];
+    char dst[256];
     int in, out, i, r;
     off_t end;
     unsigned long long total, done = 0;
@@ -894,10 +907,10 @@ static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned lo
     strcpy(s.sub, T_COPYING);
     strcpy(s.line1, T_STARTING);
     show(&s);
-    say("fs0: extract to " CICVER);
-    if (mkdir(CICVER, 0777) != 0 && errno != EEXIST) return fs0_fail(&s, "instmenu.fs0.no_dir", T_FS0_NO_DIR);
+    say("fs0: extract to %s", g_cicver);
+    if (mkdir(g_cicver, 0777) != 0 && errno != EEXIST) return fs0_fail(&s, "instmenu.fs0.no_dir", T_FS0_NO_DIR);
     for (i = 0; i < 3; i++) {
-        snprintf(dst, sizeof dst, CICVER "/%s", small[i][1]);
+        snprintf(dst, sizeof dst, "%s/%s", g_cicver, small[i][1]);
         r = copy_file(small[i][0], dst);
         say("fs0: %s -> %s", small[i][0], r == 0 ? "copied" : r > 0 ? "not on this CIC" : "FAILED");
     }
@@ -908,7 +921,7 @@ static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned lo
             char src[128];
             if (strncmp(e->d_name, "HmiMain", 7) || len < 5 || strcmp(e->d_name + len - 5, ".core")) continue;
             snprintf(src, sizeof src, "/mnt/hbdebug/core/%s", e->d_name);
-            snprintf(dst, sizeof dst, CICVER "/%s", e->d_name);
+            snprintf(dst, sizeof dst, "%s/%s", g_cicver, e->d_name);
             say("fs0: %s -> %s", src, copy_file(src, dst) == 0 ? "copied" : "FAILED");
         }
         closedir(d);
@@ -918,7 +931,7 @@ static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned lo
     total = end > 0 ? (unsigned long long)end : 0;
     if (lseek(in, 0, SEEK_SET) != 0) { close(in); return fs0_fail(&s, "instmenu.fs0.read_failed", T_FS0_READ); }
     say("fs0: %llu bytes%s", total, total ? "" : " (size not known)");
-    if ((out = open(CICVER "/fs0.img.part", O_WRONLY | O_CREAT | O_TRUNC, 0666)) < 0) {
+    if ((out = open(g_fs0_part, O_WRONLY | O_CREAT | O_TRUNC, 0666)) < 0) {
         close(in);
         return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
     }
@@ -945,8 +958,8 @@ static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned lo
     }
     close(in);
     if (close(out) != 0) return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
-    unlink(CICVER "/fs0.img");
-    if (rename(CICVER "/fs0.img.part", CICVER "/fs0.img") != 0) return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
+    unlink(g_fs0_img);
+    if (rename(g_fs0_part, g_fs0_img) != 0) return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
     sync();
     say("fs0: %llu bytes copied", done);
     if (copied) *copied = done;
@@ -1040,7 +1053,8 @@ static void cic_env_init(im_cic_env *env) {
     memset(env, 0, sizeof *env);
     env->codingtool_path = "/opt/bin/codingtool";
     env->cpl_dir = CPL_DIR;
-    env->stick_cplset = STICK_CPLSET;
+    env->stick_cplset = g_cplset;
+    env->apnnav_path = "/usr/bin/apnnav";
     env->popen_fn = popen;
     env->pclose_fn = pclose;
     env->log_fn = cic_log_cb;
@@ -1078,6 +1092,10 @@ static void config_menu_build(const im_cic_env *env, int stick_cpl, item *cfg, i
         snprintf(g_off_label, sizeof g_off_label, T_OFF_DELAY_ROW, info.off_delay);
         cfg[n].label = g_off_label;
         cfg[n++].code = "offdelay";
+        if (info.has_apnnav || info.apnnav_on) {
+            cfg[n].label = info.apnnav_on ? T_APNNAV_ON : T_APNNAV_OFF;
+            cfg[n++].code = "apnnav";
+        }
     }
     if (info.on_cic) { cfg[n].label = T_CLEAR_PAIRING; cfg[n++].code = "askpair"; }
     cfg[n].label = T_EXTRACT_FS0; cfg[n++].code = "fs0";
@@ -1170,6 +1188,21 @@ static int run_drive_toggle(knob_t *k, unsigned long *check0) {
     on_cic = im_cpl_on_cic(&env);
     if (im_drive_toggle(&env, &new_rhd, &code, &why) != 0) {
         toggle_failed(k, check0, T_DRIVE, code, why);
+        return TOGGLE_FAILED;
+    }
+    sync();
+    return on_cic ? TOGGLE_CIC : TOGGLE_STICK;
+}
+
+/* Asian CIC apnnav RAM patch switch (apnnav.on): its row in Config shows the new state. TOGGLE_*. */
+static int run_apnnav_toggle(knob_t *k, unsigned long *check0) {
+    im_cic_env env;
+    const char *code = "", *why = "";
+    int new_state = 0, on_cic;
+    cic_env_init(&env);
+    on_cic = im_cpl_on_cic(&env);
+    if (im_apnnav_toggle(&env, &new_state, &code, &why) != 0) {
+        toggle_failed(k, check0, T_APNNAV, code, why);
         return TOGGLE_FAILED;
     }
     sync();
@@ -1287,7 +1320,7 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
     } else {
         if (rc < 0) say("build: HmiMain's libraries not readable (code %d)", rc);
         say("build: CarPlay has no profile for this HmiMain: only Extract FS0 and Close");
-        support = IM_SUPPORT_NO;
+        support = IM_SUPPORT_BUILD;
         nmain = unsupported_menu_build(mainv);
     }
     if ((rc = im_layout_read(&k.io, base, &k.l, &which)) != IM_OK) {
@@ -1429,6 +1462,14 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
                 items = cfgv;
                 n = ncfg;
                 idle0 = now_ms();
+            } else if (!strcmp(code, "apnnav")) {
+                keep_sel = m.sel;
+                toggled = run_apnnav_toggle(&k, &check0);
+                if (toggled > changed) changed = toggled;
+                config_menu_build(&cenv, has_cpl, cfgv, &ncfg, &s);
+                items = cfgv;
+                n = ncfg;
+                idle0 = now_ms();
             } else if (!strcmp(code, "offdelay")) { /* the knob sets it now: left -, right +, a press confirms */
                 im_cpl_info info;
                 im_cpl_read_info(&cenv, &info);
@@ -1555,8 +1596,18 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
 int main(int argc, char **argv) {
     int i, has_cpl = 0, has_aa = 0, inst_cpl = 0, inst_aa = 0, rc, prc;
     struct sched_param sp;
-    g_log = fopen(LOGF, "a");
+    int stick = stick_paths();
+    if (stick == 0) g_log = fopen(g_logf, "a");
     say("=== instmenu %s", argc > 1 ? argv[1] : "");
+    say("stick: %s", g_usb);
+    /* restore gives the knob back with or without a stick; the menu needs one for its log and the CarPlay settings */
+    if (stick != 0 && !(argc == 2 && !strcmp(argv[1], "restore"))) {
+        const char *u = getenv("INST_STICK");
+        fprintf(stderr, "instmenu: INST_STICK \"%.100s\" is not the stick's folder (an absolute path, under %u bytes)\n",
+                u ? u : "(not set)", (unsigned)sizeof g_usb);
+        write_choice("none instmenu.stick.none");
+        return 2;
+    }
     if (argc == 2 && !strcmp(argv[1], "restore")) {
         rc = restore();
         if (g_log) fclose(g_log);

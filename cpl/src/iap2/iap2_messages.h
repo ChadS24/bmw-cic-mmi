@@ -122,7 +122,7 @@ void iap2_build_call_command(struct iap2_buf *b, int value);
 /* 0xA101 VehicleStatusUpdate: 3 the range in km (u16), 6 the range warning (u8, 0 / 1). A negative one, or a range
  * that is no u16, is left out. */
 void iap2_build_vehicle_status(struct iap2_buf *b, int range_km, int range_warning);
-/* 0xFFFB LocationInformation: parameter 0 is the NMEA text. */
+/* 0xFFFB LocationInformation: parameter 0 is one NMEA sentence. */
 void iap2_build_location(struct iap2_buf *b, const char *nmea);
 /* 0xAA01 AuthenticationCertificate: parameter 0 is the certificate file. */
 void iap2_build_certificate(struct iap2_buf *b, const uint8_t *certificate, size_t len);
