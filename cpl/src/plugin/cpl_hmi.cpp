@@ -4314,6 +4314,8 @@ static int g_hud_junction = 0;                     /* CPLSET/junction.on: the ju
 static int g_hud_bars = 0;                         /* CPLSET/bar.on: BMW's distance bar */
 static unsigned g_hud_bar_id = 0;                  /* its area, 0: this cluster made none, or not in the frame in use */
 static int g_hud_bar = -1;                         /* how full it is on show, -1: not on show */
+static HudBar g_hud_bar_run = {0, 0};              /* how it is counted (hud_bar_step) */
+static int g_hud_bar_new = 0;                      /* another maneuver's picture since the bar was counted: it begins anew */
 static unsigned g_hud_roads_sig = 0;               /* the roads in the picture on show (hud_roads_sig), 0 none */
 static int g_hud_two = 0;                          /* the frame goes by how far the maneuver is (hud_near) */
 static unsigned g_hud_lane_id[2] = {0, 0}, g_hud_lane_on = 0, g_hud_lane_sig = 0;
@@ -4321,7 +4323,7 @@ static HudLaneBox g_hud_lane_box = HUD_LANE_BOX;
 static int g_hud_test = 0;                         /* 0 none, 1 to do, 2 on */
 static long g_hud_test_at = 0;
 static long g_hud_first_at = 0;                    /* the first command of this Connect; -1 looked at */
-static void hud_forget() { g_hud_bar = -1; g_hud_lane_on = 0; g_hud_lane_sig = 0; g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
+static void hud_forget() { g_hud_bar = -1; g_hud_bar_run.range = 0; g_hud_bar_new = 0; g_hud_lane_on = 0; g_hud_lane_sig = 0; g_hud_q.n = 0; g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1; g_hud_ending = 0; }
 static int hud_needs_tick() {
     struct cpl_guidance g;
     return g_hud_ok && (g_hud_shown || g_hud_q.n || g_hud_test || g_hud_dirty || (cicplay_guidance(&g) && g.active));
@@ -4432,10 +4434,10 @@ static void* hud_look_thread(void*) {
     int squared = fd >= 0 && hud_peek(fd, HUDD_SIZE, size, 8) == 8 && middle && own && o[HUDR_KIND] == 2 && hud_square_from(size, &g_hud_at);
     for (int i = 0; i < 2; ++i) { g_hud_frames[i].cx = g_hud_at.cx; g_hud_frames[i].cy = g_hud_at.cy; g_hud_frames[i].half = g_hud_at.half; g_hud_frames[i].grow = 0; }
     g_hud_at.grow = 0;
-    if (squared && g_hud_frames[0].area) {                  /* the full frame: BMW's picture is larger and lower there */
-        hud_full_frame(&g_hud_frames[0], 2 * g_hud_at.cy);
-        if (frame == 1) { g_hud_at.cy = g_hud_frames[0].cy; g_hud_at.half = g_hud_frames[0].half; g_hud_at.grow = 1; }
-        if (g_logs) { clog_val("cluster arrows: the full frame's picture, middle down at", g_hud_frames[0].cy); clog_val("  half its size", g_hud_frames[0].half); }
+    if (squared && g_hud_frames[0].area) {                  /* the full frame: the box of BMW's junction view there */
+        hud_full_frame(&g_hud_frames[0], (int)hud_word(size), (int)hud_word(size + 4));
+        if (frame == 1) { g_hud_at.cx = g_hud_frames[0].cx; g_hud_at.cy = g_hud_frames[0].cy; g_hud_at.half = g_hud_frames[0].half; g_hud_at.grow = 1; }
+        if (g_logs) { clog_val("cluster arrows: the full frame's picture, its middle across at", g_hud_frames[0].cx); clog_val("  and down at", g_hud_frames[0].cy); clog_val("  half its size", g_hud_frames[0].half); }
     }
     g_hud_own = g_hud_at;
     HudAddress bmw = {0, 0, 0, 0};
@@ -4604,6 +4606,7 @@ static void hud_tick(long now) {
                 else if (roads) hud_draw_roads(&d, kind, deg, g.road_angle, g.roads);
                 else hud_draw(&d, kind, deg);
                 if (kind == HUD_TEST_CHART) clog("cluster arrows: test, the colour chart: numbers 0 to 19, five in a row from the upper left, in a frame");
+                if (kind != g_hud_kind || deg != g_hud_deg) g_hud_bar_new = 1;     /* not for its roads alone: the same maneuver */
                 g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d, small); g_hud_kind = kind; g_hud_deg = deg; g_hud_roads_sig = roads;
                 if (g_logs && roads) clog_val("cluster arrows: the junction's other roads, told by the phone", g.roads);
                 if (g_logs && small) clog("cluster arrows: the maneuver as the small picture beside the distance");
@@ -4632,7 +4635,11 @@ static void hud_tick(long now) {
                 }
             }
             if (g_hud_bar_id && g_hud_at.area == g_hud_frames[0].area) {     /* the bar: how near the maneuver is */
-                int v = g_hud_test == 2 ? 160 : hud_bar_value(g.metres);
+                int began = g_hud_bar_run.range;
+                int v = g_hud_test == 2 ? 160 : hud_bar_step(&g_hud_bar_run, g.metres, g_hud_bar_new);
+                g_hud_bar_new = 0;
+                static int ranges = 0;
+                if (g_logs && g_hud_test != 2 && g_hud_bar_run.range && g_hud_bar_run.range != began && ranges < 60) { ++ranges; clog_val("cluster bar: begins, its range in metres", g_hud_bar_run.range); }
                 if (v != g_hud_bar) {
                     if (v < 0) hud_show(&g_hud_q, g_hud_bar_id, 0);
                     else { hud_bargraph(&g_hud_q, g_hud_bar_id, v); if (g_hud_bar < 0) hud_show(&g_hud_q, g_hud_bar_id, 1); }
@@ -4640,11 +4647,12 @@ static void hud_tick(long now) {
                     if (g_logs && told < 80) { ++told; clog_val("cluster bar: value of 255 (-1: off show)", v); }
                     g_hud_bar = v;
                 }
-            }
+            } else g_hud_bar_run.range = 0;                 /* the small frame has none: the next begins with the full one */
             if (g_hud_lane_id[0] && !g_hud_q.n && g_hud_at.area == g_hud_frames[0].area) hud_lanes_tick(&g, g_hud_test == 2);
         } else {
             hud_lanes_off(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1]); g_hud_lane_on = 0; g_hud_lane_sig = 0;
             if (g_hud_bar >= 0) { hud_show(&g_hud_q, g_hud_bar_id, 0); g_hud_bar = -1; }
+            g_hud_bar_run.range = 0; g_hud_bar_new = 0;
             hud_end(&g_hud_q); g_hud_ending = 1;
             g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1;
             hud_log(1);

@@ -39,8 +39,11 @@ enum { HUDR_BYTES = 3684, HUDR_VPTR = 0x09ad6238, HUDR_VPTR24 = 0x09ad63ec, HUDR
 enum { HUDR_STREET = 2992, HUDR_STREET_IF_0 = 2820, HUDR_STREET_IF_SET = 2952 };
 /* More of what BMW's navigation creates in the cluster (createHUDInstancesForNavi, 0x089c8c98: "Bargraph",
  * "1.LaneGuidance", "2.LaneGuidance", "1.DecreasingArrow", "2.DecreasingArrow"), where it keeps their numbers
- * (0x089cda3a logs them as mBargraphInstanceID ...): 0 where the cluster made none. Only read and logged: nothing is
- * drawn into them. BMW draws its lanes there as vector graphics (CPLrHUDRenderer, 0x089c5320 actDrawLG: a background
+ * (0x089cda3a logs them as mBargraphInstanceID ...): 0 where the cluster made none. The two "DecreasingArrow" areas
+ * are only read and logged: nothing is drawn into them. They belong to BMW's junction view (hud_full_frame): the
+ * renderer's own log calls them IZ1 and IZ2 as it puts them in the frame (0x089ccb60), and it hides and clears them
+ * when it draws a turn symbol (setManeuver 0x089d0cd0). Which part of that view goes into them was not read
+ * through. BMW draws its lanes as vector graphics (CPLrHUDRenderer, 0x089c5320 actDrawLG: a background
  * and paths of points with a stroke and a fill, "drawing LR with %d points to instance %d"), which is not read yet. */
 enum { HUDR_BARGRAPH = 3012, HUDR_LANE1 = 3016, HUDR_LANE2 = 3020, HUDR_SHRINK1 = 3024, HUDR_SHRINK2 = 3028 };
 static unsigned hud_word(const unsigned char* p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
@@ -447,15 +450,33 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, in
     hud_clear(q, shown);
     return next;
 }
-/* The turn picture in the full frame of a cluster with both frames (kind 2). BMW's own is larger and lower there than
- * the square its drawer is told (hud_square_from: 31 .. 94 of 126). Measured in photos of a 6WA cluster against this
- * file's own test arrow, whose points are known: BMW's pictures stand on a line at about 128, right above the row of
- * its lanes, and are as high as their junction is: a crossroads from about 14 to 128 and 121 wide, a turn back from 52
- * to 129. So the picture here stands on that line too and is made 100 high or wide: its middle 1/8 of the display's
- * height below the square's, half its size 2/5 of the height. Measured, not read. */
-static void hud_full_frame(HudAreas* f, int display_h) {
-    f->cy = (short)(display_h / 2 + display_h / 8);
-    f->half = (unsigned char)(2 * display_h / 5);
+/* The turn picture in the full frame of a cluster with both frames (kind 2): in the box that BMW's own junction view has
+ * there, which is larger than the square of its turn symbols (hud_square_from: 31 .. 94 of 126). Read in
+ * CicHighEceUsaSecond and in the map:
+ *  - Near a maneuver BMW's navigation draws the junction and the way through it in place of the symbol (its "IZ":
+ *    CPHUDIZRenderer, drawIZ 0x089e2f60, "switching to IZ-mode" 0x089e5a00). Each point is moved by -65, -50 and made
+ *    0.95 as large (0x089e2e14 ..), then halved and put at the drawer's middle (0x089d52a8), which is a quarter of
+ *    the display (0x089d5538): 31, 31 of 126. Its roundabout's circle is at 61, 65 as sent (0x089e1094).
+ *  - The points come from the map: its style record "izview_kombi" (Road Map North America Premium 2023,
+ *    MapBMWL6usArchive) has the junction at 130, 121 and keeps the way and its arrow inside 2, 2 .. 256, 238.
+ *    Through the above that is the junction at 62, 65 and a box of 1 .. 122, 8 .. 120. Another map's record may
+ *    differ; the plugin cannot read it.
+ *  - Photos of a 6WA cluster, measured against this file's own test arrow, show BMW's crossroads 121 wide and 114
+ *    high, which is that box, but 6 lower (14 .. 128). The numbers of the code are used here. Not known: whether the
+ *    photos' measure is off by that much or the cluster puts BMW's view lower (it may be in the "DecreasingArrow"
+ *    areas, above; the picture here is in those of the symbols).
+ * The picture here is put in the square in that box's middle and made as large as it (grow). */
+enum { HUD_IZ_X0 = 2, HUD_IZ_Y0 = 2, HUD_IZ_X1 = 256, HUD_IZ_Y1 = 238,        /* the map's box for the way and its arrow */
+       HUD_IZ_MOVE_X = -65, HUD_IZ_MOVE_Y = -50, HUD_IZ_SCALE = 19, HUD_IZ_SCALE_OF = 40 };      /* 0.95, halved */
+static int hud_iz(int v, int move, int middle) {
+    int n = (v + move) * HUD_IZ_SCALE, r = HUD_IZ_SCALE_OF / 2;
+    return middle + (n >= 0 ? (n + r) / HUD_IZ_SCALE_OF : -((-n + r) / HUD_IZ_SCALE_OF));
+}
+static void hud_full_frame(HudAreas* f, int display_w, int display_h) {
+    int x0 = hud_iz(HUD_IZ_X0, HUD_IZ_MOVE_X, display_w >> 2), x1 = hud_iz(HUD_IZ_X1, HUD_IZ_MOVE_X, display_w >> 2);
+    int y0 = hud_iz(HUD_IZ_Y0, HUD_IZ_MOVE_Y, display_h >> 2), y1 = hud_iz(HUD_IZ_Y1, HUD_IZ_MOVE_Y, display_h >> 2);
+    f->cx = (short)((x0 + x1) / 2); f->cy = (short)((y0 + y1) / 2);
+    f->half = (unsigned char)((x1 - x0 < y1 - y0 ? x1 - x0 : y1 - y0) / 2);
     f->grow = 1;
 }
 /* The test's colour chart (arrowtest.on): what each colour number is in this cluster, at one look. A square for each of
@@ -540,21 +561,35 @@ static unsigned hud_roads_sig(const short* road, int n) {
  *    one) and from its constructor comparing whole ints (0x080adfa0). A capture of BMW's navigation in an NBT car,
  *    whose cluster takes the same command, has it so: area, 00 00 00 xx, 02 (valinet/nbt-aacp,
  *    docs/CLUSTER-HUDTERMINAL.md).
- *  - The value is a byte from the navigation's core (IS_DistanceToNextManeuver, "BarGraph=%d", 0x09419b70); how the
- *    core counts it was not read. It is shown and hidden as any area (setVisibilityBargraph 0x089c7078: 204).
- * The bar runs down: full far from the turn, empty at it.
- *  - A photo of BMW's own guidance in a 6WA cluster 100 ft before a turn, measured: of the bar's height the top 7 to
- *    10 % are white, the rest is the grey of an empty bar. (It was first read as a full bar, and the value counted the
- *    other way round.)
- *  - In that capture the value falls as the car drives (fc, ec, e5, de ..), and the NBT's code is read there as
- *    255 x distance / range, the range 320 m.
- * Over which distance the CIC's navigation runs it down was not read; the photo fits 300 to 450 m. Here it is the
- * distance at which the full frame begins (HUD_NEAR_M): full as it comes on show, in steps of 8. With CPLSET/bar.on. */
-enum { HUD_BAR_FULL = 255, HUD_BAR_STEP = 8 };
-static int hud_bar_value(int metres) {
-    if (metres < 0) return -1;                             /* not told how far: no bar */
-    if (metres >= HUD_NEAR_M) return HUD_BAR_FULL;
-    return metres * HUD_BAR_FULL / HUD_NEAR_M / HUD_BAR_STEP * HUD_BAR_STEP;
+ *  - The value is a byte from the navigation's core (IS_DistanceToNextManeuver, "BarGraph=%d", 0x09419b70). It is shown
+ *    and hidden as any area (setVisibilityBargraph 0x089c7078: 204).
+ * The bar runs down: full as it begins, empty at the turn. How BMW's core counts it (0x093c1ff4, its state at
+ * 0x0a10ea00; nothing between it and the cluster changes the byte: 0x0935ea30 into the message, setDistance 0x089cbb18
+ * on to the area):
+ *  - As a maneuver's bar begins, the distance to it is kept as the range, at least 80 m. No bar begins at 0 or over
+ *    9999 m.
+ *  - The value is 255 x (distance - 5) / range, not over 255: empty from 5 m on, and no steps.
+ *  - The distance is taken only as it falls, or as it is 50 m or more further.
+ * What is this file's own, because the phone does not tell it:
+ *  - BMW's bar begins with its spoken main announcement, whose distance is a table of the core (0x09e33738: 400, 320
+ *    or 230 m, 800 or 1000 m in its first row). Here it begins as the full frame comes on show (HUD_NEAR_M) or with
+ *    another maneuver's picture (fresh), and the distance then is the range. None begins further than HUD_NEAR_M:
+ *    a cluster that stays in the full frame has no bar far from a turn, as BMW's has none before its announcement.
+ *  - BMW knows another maneuver by its number, and for the same one takes a distance 50 m or more further with the
+ *    range it has. Here such a distance begins a bar anew: with the same picture that is the next maneuver far more
+ *    often than the same one.
+ * A photo of BMW's own guidance in a 6WA cluster 100 ft before a turn fits: of the bar's height the top 7 to 10 % are
+ * white, and 255 x 25 / range is 6 to 11 % for 400 to 230 m. With CPLSET/bar.on. */
+struct HudBar { int range, d; };                   /* range: the distance its bar began at, 0: none runs; d: where it stands */
+enum { HUD_BAR_FULL = 255, HUD_BAR_RANGE_MIN = 80, HUD_BAR_END_M = 5, HUD_BAR_JUMP_M = 50 };
+static int hud_bar_step(HudBar* b, int metres, int fresh) {
+    if (metres < 0) { b->range = 0; return -1; }                                  /* not told how far: no bar */
+    if (fresh || !b->range || metres - b->d >= HUD_BAR_JUMP_M) {
+        if (metres < 1 || metres > HUD_NEAR_M) { b->range = 0; return -1; }       /* none begins there */
+        b->d = metres; b->range = metres < HUD_BAR_RANGE_MIN ? HUD_BAR_RANGE_MIN : metres;
+    } else if (metres < b->d) b->d = metres;
+    int left = b->d - HUD_BAR_END_M;
+    return left <= 0 ? 0 : left * HUD_BAR_FULL / b->range;         /* d is never over the range here: under 255 */
 }
 static void hud_bargraph(HudQueue* q, unsigned area, int value) {
     HudCmd* c = hud_cmd(q, 0x227, area);
