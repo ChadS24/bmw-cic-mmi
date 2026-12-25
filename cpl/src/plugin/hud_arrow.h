@@ -127,7 +127,7 @@ enum { HUD_MAX_POLY = 14, HUD_MAX_CMD = 48, HUD_CMD_BYTES = 72 };
 enum { HUD_TEXT_MAX = (HUD_CMD_BYTES - 5) / 2, HUD_STREET_MAX = 24 };
 
 struct HudPoly { int n; short xy[16]; };
-struct HudPicture { int n; HudPoly p[HUD_MAX_POLY]; };
+struct HudPicture { int n; HudPoly p[HUD_MAX_POLY]; unsigned char c[HUD_MAX_POLY]; };    /* c: its colour, 0 the area's own */
 struct HudCmd { unsigned short fkt; unsigned char len; unsigned char b[HUD_CMD_BYTES]; };
 struct HudQueue { int at, n; HudCmd c[HUD_MAX_CMD]; };
 
@@ -269,6 +269,7 @@ static int hud_kind(int type, int has_angle, int angle, int left_hand, int* deg)
 static void hud_draw(HudPicture* d, int kind, int deg) {
     const int cx = 86, s = deg < 0 ? -1 : 1;
     d->n = 0;
+    for (int i = 0; i < HUD_MAX_POLY; ++i) d->c[i] = 0;
     if (kind == HUD_TURN && !deg) { hud_bar(d, cx, 107, 0, 0, 48, 6); hud_head(d, cx, 107, 0, 46, 70, 16); }
     else if (kind == HUD_TURN) {
         int sharp = deg > 90 || deg < -90, cy = sharp ? 56 : 70;
@@ -429,8 +430,10 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, in
     HudFit f = hud_fit_of(d);
     HudSpot at = hud_spot(small);
     hud_clear(q, next);
-    hud_u8(hud_cmd(q, 0x21b, next), g_hud_at.colour);
+    int colour = -1;
     for (int i = 0; i < d->n; ++i) {
+        int want = d->c[i] ? d->c[i] : g_hud_at.colour;
+        if (want != colour) { colour = want; hud_u8(hud_cmd(q, 0x21b, next), colour); }
         HudCmd* c = hud_cmd(q, 0x21d, next);
         hud_u16(c, i + 1); hud_u8(c, 3); hud_u8(c, d->p[i].n);
         for (int k = 0; k < d->p[i].n; ++k) {
@@ -443,21 +446,25 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, in
     return next;
 }
 /* The turn picture in the full frame of a cluster with both frames (kind 2). BMW's own is larger and lower there than
- * in the square its drawer is told (hud_square_from): measured in photos of a 6WA cluster against this file's own test
- * arrow, whose points are known, BMW's picture of a turn 100 ft ahead goes from about 5 to 119 across and from 52 to
- * 129 down, where the square is 31 .. 94 both ways: its middle is 28 lower than the square's (2/9 of the display's
- * height of 126) and it is 77 high (half of that: 3/10 of the height). Under it, from about 130, is the row of BMW's
- * lanes. So the picture here goes there, and is made as large as that square. Measured, not read. */
+ * the square its drawer is told (hud_square_from: 31 .. 94 of 126). Measured in photos of a 6WA cluster against this
+ * file's own test arrow, whose points are known: BMW's pictures stand on a line at about 128, right above the row of
+ * its lanes, and are as high as their junction is: a crossroads from about 14 to 128 and 121 wide, a turn back from 52
+ * to 129. So the picture here stands on that line too and is made 100 high or wide: its middle 1/8 of the display's
+ * height below the square's, half its size 2/5 of the height. Measured, not read. */
 static void hud_full_frame(HudAreas* f, int display_h) {
-    f->cy = (short)(display_h / 2 + 2 * display_h / 9);
-    f->half = (unsigned char)(3 * display_h / 10);
+    f->cy = (short)(display_h / 2 + display_h / 8);
+    f->half = (unsigned char)(2 * display_h / 5);
     f->grow = 1;
 }
-/* The other roads of the junction, with the turn's picture: BMW's own picture is the junction as its map has it. The
- * phone tells the roads' directions only (iAP2 0x5202 parameter 10, JunctionElementAngle), so each is a thin stub
- * from where the turn is. Taken as the way out is: clockwise from straight on. Left out: a road within 30 degrees of
- * the way out, and the road the car comes on. With CPLSET/junction.on. */
-enum { HUD_JUNCTION_ROADS = 6 };
+/* The other roads of the junction, with the turn's picture: BMW's own picture is the junction as its map has it, the
+ * roads grey and the way white on them. The phone tells the roads' directions only (iAP2 0x5202 parameter 10,
+ * JunctionElementAngle), so each is a band from where the turn is, as wide as the way, with the way drawn over them.
+ * Their colour is BMW's for it: where it draws its own picture's way in 4, as in a cluster of kind 2, it draws the
+ * picture's dark shapes, its other roads, in 9 (drawRGS 0x089d2be4: a path whose fill is 0x2828 or 0x2020 gets 9, any
+ * other 4). In another cluster the roads have the way's colour and are told from it by being drawn first.
+ * The directions are taken as the way out is: clockwise from straight on. Left out: a road within 30 degrees of the
+ * way out, and the road the car comes on. With CPLSET/junction.on. */
+enum { HUD_JUNCTION_ROADS = 6, HUD_ROAD_COLOUR = 9, HUD_ROAD_LONG = 30, HUD_ROAD_HALF = 6 };
 static int hud_road_deg(int a) {
     a = ((a % 360) + 540) % 360 - 180;
     return a >= 0 ? (a + 7) / 15 * 15 : -((-a + 7) / 15 * 15);
@@ -465,9 +472,11 @@ static int hud_road_deg(int a) {
 static void hud_draw_roads(HudPicture* d, int kind, int deg, const short* road, int n) {
     hud_draw(d, kind, deg);
     if (kind != HUD_TURN) return;
+    const HudPicture way = *d;
     const int cx = 86, cy = !deg ? 76 : deg > 90 || deg < -90 ? 56 : 70;
-    int drawn = 0;
-    for (int i = 0; i < n && drawn < HUD_JUNCTION_ROADS && d->n < HUD_MAX_POLY; ++i) {
+    const int colour = g_hud_at.colour == 4 ? HUD_ROAD_COLOUR : 0;
+    d->n = 0;
+    for (int i = 0; i < n && d->n < HUD_JUNCTION_ROADS; ++i) {
         int a = hud_road_deg(road[i]), off = a - deg;
         if (off > 180) off -= 360;
         if (off < -180) off += 360;
@@ -476,8 +485,10 @@ static void hud_draw_roads(HudPicture* d, int kind, int deg, const short* road, 
         int twice = 0;
         for (int k = 0; k < i; ++k) if (hud_road_deg(road[k]) == a) twice = 1;
         if (twice) continue;
-        hud_bar(d, cx, cy, a, 0, 24, 3); ++drawn;
+        hud_bar(d, cx, cy, a, 0, HUD_ROAD_LONG, HUD_ROAD_HALF);
+        d->c[d->n - 1] = (unsigned char)colour;
     }
+    for (int i = 0; i < way.n && d->n < HUD_MAX_POLY; ++i) { d->p[d->n] = way.p[i]; d->c[d->n] = 0; ++d->n; }     /* the way, over the roads */
 }
 static unsigned hud_roads_sig(const short* road, int n) {
     unsigned h = 2166136261u;
