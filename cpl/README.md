@@ -304,17 +304,19 @@ A cluster with one layout only is as it was: the large arrow all along.
 
 BMW's navigation shows a bar beside the turn's picture in the full layout: the cluster draws it, the navigation only
 says how full it is. With the switch `bar.on` (an empty file) the plugin does the same with the phone's distance: the
-bar is empty where the full layout begins (450 m before the maneuver) and full from 30 m, as two photos of BMW's own
-guidance show it full 100 ft before a turn. The command and its bytes are read from BMW's code and have not been seen
-on the wire; how BMW's navigation counts its own value was not read. `plugin.log`: `cluster bar: area 22` (or why
-not), `cluster bar: value of 255 ...`. Not seen in a car yet.
+bar is full where the full layout begins (450 m before the maneuver) and runs down to empty at the maneuver, as BMW's
+own does: in a photo of BMW's guidance 100 ft before a turn the top tenth of the bar is still white, and in a capture
+of BMW's navigation in an NBT car the value falls as the car drives. The command and its bytes are read from BMW's
+code and are the same in that capture; over which distance the CIC's navigation runs its bar down was not read (the
+NBT's: 320 m). `plugin.log`: `cluster bar: area 22` (or why not), `cluster bar: value of 255 ...`. Not seen in a car
+yet.
 
 ### The junction's other roads (`CPLSET/junction.on`)
 
 BMW's navigation draws the junction ahead as its map has it. The phone does not tell that much, but it tells the
 directions of the junction's other roads, and with the switch `junction.on` (an empty file) the turn's picture has
 them: a band for each, from where the turn is, with the way drawn over them. In a cluster where BMW draws its own
-way in colour 4 they have BMW's colour for a picture's other roads (9), grey by day. Only with a turn's picture and only where it is large (the full
+way in colour 4 they have the colour BMW's picture of a junction draws its roads in (3): the grey of the lanes' ground. Only with a turn's picture and only where it is large (the full
 layout, or a cluster with one layout). `plugin.log`: `cluster arrows: the junction's other roads, told by the phone`.
 The directions are taken as the way out is, clockwise from straight on; not seen in a car yet.
 

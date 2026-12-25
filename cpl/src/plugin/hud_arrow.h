@@ -459,12 +459,17 @@ static void hud_full_frame(HudAreas* f, int display_h) {
 /* The other roads of the junction, with the turn's picture: BMW's own picture is the junction as its map has it, the
  * roads grey and the way white on them. The phone tells the roads' directions only (iAP2 0x5202 parameter 10,
  * JunctionElementAngle), so each is a band from where the turn is, as wide as the way, with the way drawn over them.
- * Their colour is BMW's for it: where it draws its own picture's way in 4, as in a cluster of kind 2, it draws the
- * picture's dark shapes, its other roads, in 9 (drawRGS 0x089d2be4: a path whose fill is 0x2828 or 0x2020 gets 9, any
- * other 4). In another cluster the roads have the way's colour and are told from it by being drawn first.
+ * Their colour is BMW's for them. Its picture of a junction is drawn by code of its own in CicHighEceUsaSecond, the
+ * roads by 0x089e2f60 and the way by 0x089e4368: the roads' lines in colour 3 and then once more in 2, the way in 4.
+ * A photo of it in a 6WA cluster, measured: the roads are the grey of the lanes' ground, which is 3 as well
+ * (HUD_LANE_SURFACE) and of the bar's empty part, with thin light edges; the way is white. So in a cluster where the
+ * way is 4 the roads are 3; the light edges are left out. In another cluster the roads have the way's colour and are
+ * told from it by being drawn first.
+ * (BMW's symbols have another rule, drawRGS 0x089d2be4: 9 for their dark shapes in such a cluster. The roads here were
+ * first given that 9: it is the symbols', not this picture's.)
  * The directions are taken as the way out is: clockwise from straight on. Left out: a road within 30 degrees of the
  * way out, and the road the car comes on. With CPLSET/junction.on. */
-enum { HUD_JUNCTION_ROADS = 6, HUD_ROAD_COLOUR = 9, HUD_ROAD_LONG = 30, HUD_ROAD_HALF = 6 };
+enum { HUD_JUNCTION_ROADS = 6, HUD_ROAD_COLOUR = 3, HUD_ROAD_LONG = 30, HUD_ROAD_HALF = 6 };
 static int hud_road_deg(int a) {
     a = ((a % 360) + 540) % 360 - 180;
     return a >= 0 ? (a + 7) / 15 * 15 : -((-a + 7) / 15 * 15);
@@ -504,18 +509,24 @@ static unsigned hud_roads_sig(const short* road, int n) {
  *    the renderer (0x089e7270) sets the value and then 2. The same pair, number and signed byte, is three times in
  *    0x229, where BMW sets 0 / 0, 255 / 2 and 0 / 0: the bar goes from 0 to 255, with that 2.
  *    That the number is four bytes is taken from its place among the setters (bool, signed byte, byte, word, .., this
- *    one) and from its constructor comparing whole ints (0x080adfa0): not seen on the wire.
+ *    one) and from its constructor comparing whole ints (0x080adfa0). A capture of BMW's navigation in an NBT car,
+ *    whose cluster takes the same command, has it so: area, 00 00 00 xx, 02 (valinet/nbt-aacp,
+ *    docs/CLUSTER-HUDTERMINAL.md).
  *  - The value is a byte from the navigation's core (IS_DistanceToNextManeuver, "BarGraph=%d", 0x09419b70); how the
  *    core counts it was not read. It is shown and hidden as any area (setVisibilityBargraph 0x089c7078: 204).
- * Two photos of BMW's own guidance in a 6WA cluster, both 100 ft before the turn, show the bar full: so it fills as
- * the turn comes nearer. Here: empty where the full frame begins (HUD_NEAR_M), full from 30 m, in steps of 8. With
- * CPLSET/bar.on. */
-enum { HUD_BAR_FULL = 255, HUD_BAR_FULL_M = 30, HUD_BAR_STEP = 8 };
+ * The bar runs down: full far from the turn, empty at it.
+ *  - A photo of BMW's own guidance in a 6WA cluster 100 ft before a turn, measured: of the bar's height the top 7 to
+ *    10 % are white, the rest is the grey of an empty bar. (It was first read as a full bar, and the value counted the
+ *    other way round.)
+ *  - In that capture the value falls as the car drives (fc, ec, e5, de ..), and the NBT's code is read there as
+ *    255 x distance / range, the range 320 m.
+ * Over which distance the CIC's navigation runs it down was not read; the photo fits 300 to 450 m. Here it is the
+ * distance at which the full frame begins (HUD_NEAR_M): full as it comes on show, in steps of 8. With CPLSET/bar.on. */
+enum { HUD_BAR_FULL = 255, HUD_BAR_STEP = 8 };
 static int hud_bar_value(int metres) {
     if (metres < 0) return -1;                             /* not told how far: no bar */
-    if (metres <= HUD_BAR_FULL_M) return HUD_BAR_FULL;
-    if (metres >= HUD_NEAR_M) return 0;
-    return (HUD_NEAR_M - metres) * HUD_BAR_FULL / (HUD_NEAR_M - HUD_BAR_FULL_M) / HUD_BAR_STEP * HUD_BAR_STEP;
+    if (metres >= HUD_NEAR_M) return HUD_BAR_FULL;
+    return metres * HUD_BAR_FULL / HUD_NEAR_M / HUD_BAR_STEP * HUD_BAR_STEP;
 }
 static void hud_bargraph(HudQueue* q, unsigned area, int value) {
     HudCmd* c = hud_cmd(q, 0x227, area);
