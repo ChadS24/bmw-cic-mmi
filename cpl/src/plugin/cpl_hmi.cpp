@@ -4382,8 +4382,14 @@ static void* hud_look_thread(void*) {
     }
     unsigned char mid[8] = {0}, size[8] = {0};
     int middle = fd >= 0 && hud_peek(fd, HUDD_MIDDLE, mid, 8) == 8 && hud_middle_from(mid, &g_hud_at);
-    if (fd >= 0 && hud_peek(fd, HUDD_SIZE, size, 8) == 8 && middle && own && o[HUDR_KIND] == 2) hud_square_from(size, &g_hud_at);
-    for (int i = 0; i < 2; ++i) { g_hud_frames[i].cx = g_hud_at.cx; g_hud_frames[i].cy = g_hud_at.cy; g_hud_frames[i].half = g_hud_at.half; }
+    int squared = fd >= 0 && hud_peek(fd, HUDD_SIZE, size, 8) == 8 && middle && own && o[HUDR_KIND] == 2 && hud_square_from(size, &g_hud_at);
+    for (int i = 0; i < 2; ++i) { g_hud_frames[i].cx = g_hud_at.cx; g_hud_frames[i].cy = g_hud_at.cy; g_hud_frames[i].half = g_hud_at.half; g_hud_frames[i].grow = 0; }
+    g_hud_at.grow = 0;
+    if (squared && g_hud_frames[0].area) {                  /* the full frame: BMW's picture is larger and lower there */
+        hud_full_frame(&g_hud_frames[0], 2 * g_hud_at.cy);
+        if (frame == 1) { g_hud_at.cy = g_hud_frames[0].cy; g_hud_at.half = g_hud_frames[0].half; g_hud_at.grow = 1; }
+        if (g_logs) { clog_val("cluster arrows: the full frame's picture, middle down at", g_hud_frames[0].cy); clog_val("  half its size", g_hud_frames[0].half); }
+    }
     g_hud_own = g_hud_at;
     HudAddress bmw = {0, 0, 0, 0};
     {

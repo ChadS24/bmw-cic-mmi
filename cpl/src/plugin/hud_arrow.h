@@ -18,8 +18,9 @@
  * guidance (setRouteGuideState, 0x089ca224: the arrow areas' visibility, then 20E from frame 1 to frame 2) and the first one,
  * which has the next street too, only close to a turn, or always if so coded; it draws each arrow into both. other: the
  * frame that is not used, 0 if there is only one. cx, cy: the picture's middle. */
-struct HudAreas { unsigned char area, dist, unit, a, b, colour; short cx, cy; unsigned char other, half, street; };
-static HudAreas g_hud_at = {1, 13, 14, 4, 5, 2, 59, 42, 0, 38, 0};
+/* grow: a picture smaller than its square is made as large as it (hud_full_frame). */
+struct HudAreas { unsigned char area, dist, unit, a, b, colour; short cx, cy; unsigned char other, half, street, grow; };
+static HudAreas g_hud_at = {1, 13, 14, 4, 5, 2, 59, 42, 0, 38, 0, 0};
 #define HUD_AREA g_hud_at.area
 #define HUD_DIST g_hud_at.dist
 #define HUD_UNIT g_hud_at.unit
@@ -392,7 +393,7 @@ static HudFit hud_fit_of(const HudPicture* d) {
             if (v > hi[k & 1]) hi[k & 1] = v;
         }
     HudFit f = {lo[0] + hi[0], lo[1] + hi[1], hi[0] - lo[0] > hi[1] - lo[1] ? hi[0] - lo[0] : hi[1] - lo[1]};
-    if (f.size < 2 * g_hud_at.half) f.size = 2 * g_hud_at.half;
+    if (f.size < 2 * g_hud_at.half && !g_hud_at.grow) f.size = 2 * g_hud_at.half;
     return f;
 }
 static int hud_fit(int v, int mid2, int size, int to, int half) {
@@ -439,6 +440,17 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, in
     hud_switch(q, shown, next);
     hud_clear(q, shown);
     return next;
+}
+/* The turn picture in the full frame of a cluster with both frames (kind 2). BMW's own is larger and lower there than
+ * in the square its drawer is told (hud_square_from): measured in photos of a 6WA cluster against this file's own test
+ * arrow, whose points are known, BMW's picture of a turn 100 ft ahead goes from about 5 to 119 across and from 52 to
+ * 129 down, where the square is 31 .. 94 both ways: its middle is 28 lower than the square's (2/9 of the display's
+ * height of 126) and it is 77 high (half of that: 3/10 of the height). Under it, from about 130, is the row of BMW's
+ * lanes. So the picture here goes there, and is made as large as that square. Measured, not read. */
+static void hud_full_frame(HudAreas* f, int display_h) {
+    f->cy = (short)(display_h / 2 + 2 * display_h / 9);
+    f->half = (unsigned char)(3 * display_h / 10);
+    f->grow = 1;
 }
 /* ---- lanes ---- */
 /* The lanes before a maneuver, into BMW's lane areas ("1.LaneGuidance", "2.LaneGuidance": HUDR_LANE1, HUDR_LANE2).
@@ -630,5 +642,6 @@ static void hud_distance(char* to, const char* from, int whole) {
     while (n && to[n - 1] == '.') --n;
     to[n] = 0;
 }
-static const char* hud_unit(int u) { static const char* const t[5] = {"km", "mi", "m", "yd", "ft"}; return u >= 0 && u < 5 ? t[u] : ""; }
+/* Miles as BMW's navigation writes them in the cluster: "mls" ("44 mls", seen in a 6WA cluster). */
+static const char* hud_unit(int u) { static const char* const t[5] = {"km", "mls", "m", "yd", "ft"}; return u >= 0 && u < 5 ? t[u] : ""; }
 #endif

@@ -299,6 +299,9 @@ nobody knows. Near the maneuver the arrow is large, in the middle, as before. Wi
 both: a small left arrow beside a `2` in the small layout, then a large right arrow and a `1` in the full one.
 A cluster with one layout only is as it was: the large arrow all along.
 
+In the full layout of a cluster with both, the picture is as large and as low as BMW's own there (measured in photos
+of a 6WA cluster), and miles are written `mls`, as BMW's navigation writes them.
+
 ### Lanes (`CPLSET/lanes.on`)
 
 With the switch `lanes.on` (an empty file) beside `arrows.on`, the cluster also shows the lanes before a maneuver, as
