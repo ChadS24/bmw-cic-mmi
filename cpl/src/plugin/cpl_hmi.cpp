@@ -142,6 +142,7 @@ int cicplay_take_request_ui(void);
 int cicplay_call_state(void);
 void cicplay_night(int);
 int cicplay_guidance(struct cpl_guidance*);
+int cicplay_phone_view(struct cpl_phone_view*);
 void cicplay_car(int, int);
 void cicplay_car_text(int, const char*, const char*);
 int cp_proc_pids(int*, int);                     /* src/cic/proc_pids.c */
@@ -778,6 +779,9 @@ static int obc_owes();
 static void klist_tick(long);
 static int klist_owes();
 static void klist_poke();
+static int klist_tel();
+static int klist_wheel_open();
+static void klist_wheel(int step, int push);
 static void cds_tick(long);
 static int auto_is_shutdown();
 static void auto_fail_control(const char*);
@@ -3778,8 +3782,9 @@ static int roller_on(int push) {
 static int roller_hook(int push, void* self, void* msg) {
     int op = *((const unsigned char*)msg + 8);             /* before the handler: 12 is a status message */
     int src = roller_source_ok();
-    int ok = push ? act_ready(roller_push_act(0), src) && act_ready(roller_push_act(1), src)
-                  : dir_ready(CPL_BTN_MFL_WHEEL, src);
+    int list = klist_wheel_open();                         /* the cluster's call list is open: the wheel is its */
+    int ok = list || (push ? act_ready(roller_push_act(0), src) && act_ready(roller_push_act(1), src)
+                           : dir_ready(CPL_BTN_MFL_WHEEL, src));
     QuietInst* in = op == 12 ? key_quiet_inst(&g_rol_q[push], self) : 0;
     int ours = key_quiet_take(&g_rol_q[push], in, ok);
     int rc = ours ? key_quiet_decode(&g_rol_q[push], self, msg) : ((MsgHandler)g_rol_orig[push])(self, msg);
@@ -3790,6 +3795,10 @@ static int roller_hook(int push, void* self, void* msg) {
     if (g_rol_q[push].valid) ok = ours && ok;              /* sent only what BMW did not get, and only while still open */
     unsigned long now = (unsigned long)mono_ms();
     int act = push ? roller_push(&g_rol, self, raw, now) : roller_turn(&g_rol, self, (unsigned)raw, now);
+    if (list) {
+        if (ok && (push ? act == ROLLER_SHORT_PUSH : g_rol.step != 0)) klist_wheel(push ? 0 : g_rol.step, push);
+        return rc;
+    }
     int send = CPL_ACT_STOCK;
     if (push) { if (act) send = roller_push_act(act == ROLLER_LONG_PUSH); }
     else if (g_rol.step) {
@@ -5023,7 +5032,7 @@ static void obc_tick(long now) {
     }
 }
 
-/* ---- the cluster's lists: the playing track (tracklist.on) ---- */
+/* ---- the cluster's lists: the playing track (tracklist.on), calls and the phone's call list (calllist.on) ---- */
 /* kombi_list.h has the three messages of a list and where they were read. They are sent here as HmiMain's own code
  * sends them: its stub of the cluster's lists (CStbKombiMiscFkts, kept by CPeerICWindow and made at the first use,
  * 0x089ed408) has a function object for each of the three; a message is made with the code the arrows use (make, add,
@@ -5037,7 +5046,14 @@ static void obc_tick(long now) {
  * at most. The block and the function's number are checked in every message before it goes.
  * The track: with CPLSET/tracklist.on, for KL_TRACK_MS after a steering-wheel or panel key has sent the phone a
  * media action (next, previous, play, pause), the cluster shows the phone's playing title between BMW's two arrows,
- * and follows it while it shows. Titles are not logged. Read in B1107-501-1123S only. */
+ * and follows it while it shows. Titles are not logged.
+ * Calls: with CPLSET/calllist.on libcicplay keeps who a call is with and follows the phone's list of recent calls
+ * (cicplay_phone_view). A call that rings or is being set up is shown with who it is with, one that ended is said for
+ * a moment. The telephone key without a call opens the phone's list in the cluster (and does what it did besides);
+ * while it is open the scroll wheel is the list's (down: the next entry), and a push or the telephone key again has
+ * the phone call the entry in focus (CICPLAY_IN_DIAL). Which of them shows when is kl_decide's (kombi_list.h, with
+ * its host test). Names and numbers go to the cluster only and are never logged.
+ * Read in B1107-501-1123S only. */
 static const HudCode kKlCode1123S[] = {
     {0x089ed408UL, 0x78, 0x81e45002u},    /* CPeerICWindow's stub of the cluster's lists, made at the first call */
     {0x08d1c150UL, 0x6a, 0xa8e8aacdu},    /* a stub's function: address a message (function, message, operation) */
@@ -5046,18 +5062,25 @@ static const HudCode kKlCode1123S[] = {
     {0x08d1f540UL, 0x22, 0x3c8bc97du},    /* add a text in the stub's coding (message, characters, the most) */
 };
 enum { KL_CODE_STUB, KL_CODE_ADDRESS, KL_CODE_SEND, KL_CODE_ASKED, KL_CODE_TEXT };
-enum { KL_TICK_MS = 150, KL_TRACK_MS = 8000, KL_AGAIN_MOST = 2, KL_INFO_ID = 0x38 };
-static int g_kl_ok = 0, g_kl_track = 0;
+enum { KL_TICK_MS = 150, KL_AGAIN_MOST = 2, KL_INFO_ID = 0x38 };
+typedef char kl_words_in_i18n_order[CPL_LANG_EN == 0 && CPL_LANG_DE == 1 && CPL_LANG_FR == 2 && CPL_LANG_IT == 3 && CPL_LANG_ES == 4 &&
+                                    CPL_LANG_NL == 5 && CPL_LANG_PT == 6 ? 1 : -1];
+static int g_kl_ok = 0, g_kl_track = 0, g_kl_calls = 0;
+static KlState g_kl_st;                                /* .bss */
+static struct cpl_phone_view g_kl_pv;
+static const char* g_kl_rec[CPL_VIEW_RECENTS];
+static int g_kl_shown = KL_SHOW_NONE;
 static unsigned long g_kl_vptr[3] = {0, 0, 0};         /* KIListInfo, KIListContent, KIListPosition */
 static int g_kl_up = 0, g_kl_again = 0, g_kl_fail = 0, g_kl_why = 0;
 static unsigned g_kl_id = 0, g_kl_hmi_id = 0;          /* our last list number; HmiMain's when ours went */
 static KlList g_kl_sent;
-static long g_kl_at = 0, g_kl_track_until = 0;
+static long g_kl_at = 0;
 static struct cpl_now_playing g_kl_np;                 /* .bss: zeroed, as cpl_meta_get_now_playing wants it first */
 static void klist_install(void* self) {
-    g_kl_ok = 0; g_kl_up = 0; g_kl_again = 0; g_kl_fail = 0; g_kl_why = 0; g_kl_at = 0; g_kl_track_until = 0;
-    g_kl_track = file_exists(CPL_TRACKLIST_ON);
-    if (!g_kl_track) { clog("cluster lists: off (no tracklist.on)"); return; }
+    g_kl_ok = 0; g_kl_up = 0; g_kl_again = 0; g_kl_fail = 0; g_kl_why = 0; g_kl_at = 0; g_kl_shown = KL_SHOW_NONE;
+    kl_state_clear(&g_kl_st);
+    g_kl_track = file_exists(CPL_TRACKLIST_ON); g_kl_calls = file_exists(CPL_CALLLIST_ON);
+    if (!g_kl_track && !g_kl_calls) { clog("cluster lists: off (no tracklist.on, no calllist.on)"); return; }
     unsigned long lo = self ? (unsigned long)dlsym(self, "_btext") : 0, hi = self ? (unsigned long)dlsym(self, "_fini") : 0;
     static const char* const name[3] = {"_ZTVN17CStbKombiMiscFkts11CKIListInfoE", "_ZTVN17CStbKombiMiscFkts14CKIListContentE",
                                         "_ZTVN17CStbKombiMiscFkts15CKIListPositionE"};
@@ -5077,7 +5100,11 @@ static void klist_install(void* self) {
     }
     g_kl_ok = ok;
     if (!ok) clog("cluster lists: off: they need the HmiMain their code was read in (B1107-501-1123S)");
-    else clog("cluster lists: ready; the playing track with the steering wheel's media keys (tracklist.on)");
+    else {
+        clog("cluster lists: ready");
+        if (g_kl_track) clog("  the playing track with the media keys (tracklist.on)");
+        if (g_kl_calls) clog("  calls and the phone's call list (calllist.on)");
+    }
 }
 static void klist_say(int why) {
     static const char* const t[] = {"", "cluster lists: no stub of the cluster's lists in HmiMain", "cluster lists: no connection to the cluster",
@@ -5137,9 +5164,40 @@ static int klist_owes() { return g_kl_ok && g_kl_up; }
 /* A media key of ours went to the phone: the track shows for a while. */
 static void klist_poke() {
     if (!g_kl_ok || !g_kl_track) return;
-    long now = mono_ms();
-    g_kl_track_until = now + KL_TRACK_MS;
-    if (!g_kl_track_until) g_kl_track_until = 1;
+    kl_ev_media(&g_kl_st, mono_ms());
+    g_kl_at = 0;
+}
+/* The phone's calls and list as libcicplay has them now; 0 without calllist.on or a session. */
+static const KlPhone* klist_phone(KlPhone* ph) {
+    if (!g_kl_calls || !g_cp_busy || !g_cp_busy()) return 0;
+    cicplay_phone_view(&g_kl_pv);
+    for (int i = 0; i < CPL_VIEW_RECENTS; ++i) g_kl_rec[i] = g_kl_pv.recent[i];
+    ph->call = g_kl_pv.call; ph->direction = g_kl_pv.direction; ph->who = g_kl_pv.who;
+    ph->ended = g_kl_pv.ended; ph->ended_who = g_kl_pv.ended_who;
+    ph->recents = g_kl_pv.recents; ph->recent = g_kl_rec;
+    return ph;
+}
+static void klist_dial() {
+    int rc = g_cp_input ? g_cp_input(CICPLAY_IN_DIAL, kl_dial_place(&g_kl_st), 0) : -1;
+    clog_val("cluster lists: the phone asked to call the entry in focus, rc", rc);
+}
+/* The telephone key, pressed without a call the car knows of. 1: it called an entry, nothing else is to happen. */
+static int klist_tel() {
+    if (!g_kl_ok || !g_kl_calls) return 0;
+    KlPhone ph;
+    int ev = kl_ev_tel(&g_kl_st, mono_ms(), klist_phone(&ph));
+    g_kl_at = 0;
+    if (ev == KL_EV_OPENED) clog("cluster lists: the telephone key opens the phone's call list");
+    if (ev == KL_EV_DIAL) klist_dial();
+    return ev == KL_EV_DIAL;
+}
+/* While the call list is open the scroll wheel is its. */
+static int klist_wheel_open() { return g_kl_ok && g_kl_calls && kl_list_open(&g_kl_st) && g_cp_busy && g_cp_busy(); }
+static void klist_wheel(int step, int push) {
+    KlPhone ph;
+    int ev = kl_ev_wheel(&g_kl_st, mono_ms(), step, push, klist_phone(&ph));
+    g_kl_at = 0;
+    if (ev == KL_EV_DIAL) klist_dial();
 }
 static void klist_tick(long now) {
     if (!g_kl_ok) return;
@@ -5147,16 +5205,16 @@ static void klist_tick(long now) {
     if (g_kl_at && now - g_kl_at < KL_TICK_MS && (busy || !g_kl_up)) return;      /* at once when the session is over */
     g_kl_at = now ? now : 1;
     KlList want;
-    int have = 0;
-    if (busy && g_kl_track && g_kl_track_until) {
-        if (now - g_kl_track_until >= 0) g_kl_track_until = 0;
-        else {
-            cpl_meta_get_now_playing(&g_kl_np);            /* -1: the writer holds it; what was read last stays */
-            have = g_kl_np.valid && kl_track(&want, g_kl_np.title, g_kl_np.artist, g_kl_np.state == CPL_PLAY_PAUSED);
-        }
-    }
-    if (!busy) g_kl_track_until = 0;
-    if (!have) {
+    KlPhone ph;
+    int show = KL_SHOW_NONE;
+    if (busy) {
+        if (g_kl_track) cpl_meta_get_now_playing(&g_kl_np);    /* -1: the writer holds it; what was read last stays */
+        int np = g_kl_track && g_kl_np.valid;
+        show = kl_decide(&g_kl_st, now, g_lang, klist_phone(&ph), np ? g_kl_np.title : "", np ? g_kl_np.artist : "",
+                         np && g_kl_np.state == CPL_PLAY_PAUSED, &want);
+    } else kl_state_clear(&g_kl_st);
+    if (show == KL_SHOW_NONE) {
+        g_kl_shown = KL_SHOW_NONE;
         if (!g_kl_up) return;
         kl_closed(&want);
         if (klist_replaced()) { g_kl_up = 0; clog("cluster lists: over; HmiMain's own list is there"); return; }   /* nothing of ours left to take away */
@@ -5167,8 +5225,12 @@ static void klist_tick(long now) {
     if (g_kl_up && kl_same(&want, &g_kl_sent) && !again) return;
     if (!klist_send(&want)) return;
     if (again) { ++g_kl_again; clog("cluster lists: sent again after a list of HmiMain's"); }
-    else if (!g_kl_up) { g_kl_again = 0; clog("cluster lists: the playing track shown"); }
-    g_kl_up = 1; kl_copy(&g_kl_sent, &want);
+    if (!g_kl_up || show != g_kl_shown) {
+        if (!again) g_kl_again = 0;
+        clog(show == KL_SHOW_TRACK ? "cluster lists: the playing track shown" : show == KL_SHOW_CALL ? "cluster lists: a call shown"
+             : show == KL_SHOW_ENDED ? "cluster lists: a call's end shown" : "cluster lists: the phone's call list shown");
+    }
+    g_kl_up = 1; g_kl_shown = show; kl_copy(&g_kl_sent, &want);
 }
 
 /* ---- every value of HmiMain's CarData service, for the status page's /cardata ---- */
@@ -5453,6 +5515,8 @@ static void btn_press_act(MflBtnState* st, int act, const char* tag) {
         } else if (cs == CPL_CALL_RINGING) {
             st->ring_ms = (unsigned long)mono_ms() | 1UL;
             clog_btn_action(tag, "call ringing", "down (let go: accept, held: decline)", 0);
+        } else if (klist_tel()) {                          /* the cluster's call list was open: its entry is called */
+            clog_btn_action(tag, "call list entry", "", 0);
         } else if (act == CPL_ACT_CALL) {
             int rc = g_cp_input(CICPLAY_IN_REQUEST_UI, CPL_UI_PHONE, 0);
             clog_btn_action(tag, "phone", "", rc);

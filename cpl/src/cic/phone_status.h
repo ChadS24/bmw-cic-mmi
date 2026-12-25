@@ -44,19 +44,52 @@ struct cpl_route {
 /* The phone's calls, for the call commands that go as iAP2 messages (hold and mute are told as a state, not as a
  * press). 0x4155 CallStateUpdate: 4 CallUUID (text), 2 Status (u8: 0 disconnected, 1 sending, 2 ringing,
  * 3 connecting, 4 active, 5 held, 6 disconnecting); 0x4158 CommunicationsUpdate: 9 MuteStatus (bool). As
- * mib2q-carplay-rgi's IAP2_COMMUNICATIONS.md has them from iOS. A call's name and number are never taken. */
+ * mib2q-carplay-rgi's IAP2_COMMUNICATIONS.md has them from iOS. Who a call is with (1 DisplayName, without one
+ * 0 RemoteID, the number) is taken only with keep_who, for the cluster's call screen (CPLSET/calllist.on): it stays
+ * in memory, and is never logged or written anywhere. 3 Direction: 1 incoming, 2 outgoing. */
 #define CPL_CALLS 4
 #define CPL_CALL_UUID_BYTES 40
+#define CPL_WHO_BYTES 64
+#define CPL_NUMBER_BYTES 40
 enum { CPL_CALL_ST_RINGING = 2, CPL_CALL_ST_ACTIVE = 4, CPL_CALL_ST_HELD = 5 };
 struct cpl_calls {
     struct {
         char uuid[CPL_CALL_UUID_BYTES];
         int status;                   /* 0: the place is free */
+        int direction;                /* 1 incoming, 2 outgoing, 0 not told */
+        char who[CPL_WHO_BYTES];      /* "" not told, or not kept */
     } call[CPL_CALLS];
     int muted;                        /* 1 / 0 as the phone tells it, -1 not told */
+    int keep_who;                     /* set by the caller after cpl_calls_clear, which takes it back */
+    unsigned ended;                   /* counts the calls that ended */
+    char ended_who[CPL_WHO_BYTES];    /* who the last of them was with */
 };
 
 void cpl_calls_clear(struct cpl_calls *c);
+/* The call in front: the ringing one, else the one being set up, else the active one, else a held one. Its place,
+ * or -1 without a call. */
+int cpl_calls_front(const struct cpl_calls *c);
+
+/* The phone's list of recent calls, for the cluster's call list. 0x4171 ListUpdate, as the same document has it:
+ * 0 recents available (bool), 2 their count (u16), 1 one entry (a group: 0 its place from 0 (u16), 1 RemoteID, the
+ * number, 2 DisplayName, the contact's name or the number as the phone writes it, 6 Type (u8: 1 incoming,
+ * 2 outgoing, 3 missed)); 5 to 7 are the favourites, which are not taken. Only the first message of a list has the
+ * head; the entries follow in as many messages as it takes, each at its place. Nothing of it is logged. */
+#define CPL_RECENTS 12                /* iOS gives a CarPlay accessory twelve at most */
+struct cpl_recents {
+    int available;                    /* 1 / 0 as told, -1 not told */
+    int count;                        /* as told (CPL_RECENTS at most), -1 not told */
+    struct {
+        char who[CPL_WHO_BYTES];
+        char number[CPL_NUMBER_BYTES];    /* "": the place is empty */
+        int type;
+    } e[CPL_RECENTS];
+};
+void cpl_recents_clear(struct cpl_recents *r);
+/* A 0x4171 body into r. 1: something of r changed; 0: nothing; -1: malformed (r as it was). */
+int cpl_recents_merge(struct cpl_recents *r, const uint8_t *body, size_t len);
+/* How many entries from the first on can be shown and called: up to the count, and up to the first empty place. */
+int cpl_recents_usable(const struct cpl_recents *r);
 /* A 0x4155 or 0x4158 body into c (another id: nothing). 1: something of c changed; 0: nothing; -1: malformed. */
 int cpl_calls_merge(struct cpl_calls *c, uint16_t id, const uint8_t *body, size_t len);
 /* How many calls have this status. */

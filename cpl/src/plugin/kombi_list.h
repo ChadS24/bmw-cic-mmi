@@ -187,4 +187,102 @@ static unsigned kl_bytes(const KlItem* it, unsigned n, unsigned char* out, unsig
     }
     return at;
 }
+
+/* ---- what the cluster shows when ---- */
+/* A call goes over everything: while it rings or is being set up it is shown, while it is talked on nothing is;
+ * for KL_ENDED_MS after one ended that is said. Then the phone's call list, while it is open: the telephone key opens
+ * it, the wheel moves the focus (down is the next row), a push or the telephone key again calls the row in focus,
+ * and KL_LIST_MS after its last use it closes. Then the track, for KL_TRACK_MS after a media key. */
+enum { KL_TRACK_MS = 8000, KL_ENDED_MS = 3000, KL_LIST_MS = 8000 };
+enum { KL_SHOW_NONE = 0, KL_SHOW_TRACK = 1, KL_SHOW_CALL = 2, KL_SHOW_ENDED = 3, KL_SHOW_LIST = 4 };
+enum { KL_EV_NOT_OURS = 0, KL_EV_TAKEN = 1, KL_EV_OPENED = 2, KL_EV_DIAL = 3 };
+/* The phone's calls and list as libcicplay tells them (cpl_phone_view, cpl_paths.h). */
+struct KlPhone {
+    int call, direction;
+    const char* who;
+    unsigned ended;
+    const char* ended_who;
+    int recents;
+    const char* const* recent;
+};
+struct KlState {
+    long track_until, ended_until, list_until;         /* a time in ms; meant only with its flag below */
+    unsigned char track, ended, list, ended_known;
+    unsigned ended_seen;
+    int focus, dial;
+};
+static void kl_state_clear(KlState* st) { unsigned char* p = (unsigned char*)st; for (unsigned i = 0; i < sizeof *st; ++i) p[i] = 0; }
+static int kl_list_open(const KlState* st) { return st->list; }
+static int kl_dial_place(const KlState* st) { return st->dial; }
+/* The words of a call's screen, in the languages whose letters the cluster is known to have (Latin-1); the plugin's
+ * language numbers (cpl_i18n.h: 0 English, 1 German, 2 French, 3 Italian, 4 Spanish, 5 Dutch, 6 Portuguese). */
+enum { KL_WORD_INCOMING, KL_WORD_DIALLING, KL_WORD_ENDED, KL_WORDS, KL_WORD_LANGS = 7 };
+static const char* kl_word(int lang, int word) {
+    static const char* const t[KL_WORD_LANGS][KL_WORDS] = {
+        {"Incoming call", "Calling...", "Call ended"},
+        {"Eingehender Anruf", "Rufaufbau...", "Anruf beendet"},
+        {"Appel entrant", "Appel en cours...", "Appel termin\xc3\xa9"},
+        {"Chiamata in arrivo", "Chiamata in corso...", "Chiamata terminata"},
+        {"Llamada entrante", "Llamando...", "Llamada finalizada"},
+        {"Inkomende oproep", "Bellen...", "Oproep be\xc3\xabindigd"},
+        {"Chamada recebida", "A chamar...", "Chamada terminada"},
+    };
+    return t[lang >= 0 && lang < KL_WORD_LANGS ? lang : 0][word >= 0 && word < KL_WORDS ? word : 0];
+}
+/* A media key of ours went to the phone. */
+static void kl_ev_media(KlState* st, long now) { st->track = 1; st->track_until = now + KL_TRACK_MS; }
+static int kl_idle_list(const KlPhone* ph) { return ph && !ph->call && ph->recents > 0 && ph->recent; }
+static int kl_focus(const KlState* st, const KlPhone* ph) {
+    int n = ph->recents > KL_ROWS_MOST ? KL_ROWS_MOST : ph->recents;
+    return st->focus < 0 ? 0 : st->focus >= n ? n - 1 : st->focus;
+}
+/* The telephone key, pressed. KL_EV_NOT_OURS: as ever (a call, or no list from the phone); KL_EV_OPENED: the list is
+ * open now, and the key does what it did besides; KL_EV_DIAL: call the entry at kl_dial_place(), nothing else. */
+static int kl_ev_tel(KlState* st, long now, const KlPhone* ph) {
+    if (!kl_idle_list(ph)) { st->list = 0; return KL_EV_NOT_OURS; }
+    if (st->list) { st->dial = kl_focus(st, ph); st->list = 0; return KL_EV_DIAL; }
+    st->list = 1; st->focus = 0; st->list_until = now + KL_LIST_MS;
+    return KL_EV_OPENED;
+}
+/* The scroll wheel: a message with its step (1 up, -1 down, 0 none), or a short push. KL_EV_NOT_OURS without an
+ * open list; KL_EV_TAKEN: it was the list's; KL_EV_DIAL: call the entry at kl_dial_place(). */
+static int kl_ev_wheel(KlState* st, long now, int step, int push, const KlPhone* ph) {
+    if (!st->list) return KL_EV_NOT_OURS;
+    if (!kl_idle_list(ph)) { st->list = 0; return KL_EV_NOT_OURS; }
+    st->focus = kl_focus(st, ph);
+    if (push) { st->dial = st->focus; st->list = 0; return KL_EV_DIAL; }
+    if (step) { st->focus += step < 0 ? 1 : -1; st->focus = kl_focus(st, ph); }
+    st->list_until = now + KL_LIST_MS;
+    return KL_EV_TAKEN;
+}
+/* The list to show now, into out, and which it is (KL_SHOW_*; KL_SHOW_NONE: none, out is the closed one). ph: 0
+ * without the phone's calls (no calllist.on). lang: as kl_word. */
+static int kl_decide(KlState* st, long now, int lang, const KlPhone* ph, const char* title, const char* artist, int paused, KlList* out) {
+    if (st->track && now - st->track_until >= 0) st->track = 0;
+    if (st->ended && now - st->ended_until >= 0) st->ended = 0;
+    if (st->list && now - st->list_until >= 0) st->list = 0;
+    if (ph) {
+        if (!st->ended_known) { st->ended_known = 1; st->ended_seen = ph->ended; }
+        if (ph->ended != st->ended_seen) { st->ended_seen = ph->ended; st->ended = 1; st->ended_until = now + KL_ENDED_MS; }
+        if (ph->call) {
+            st->list = 0; st->ended = 0;
+            int kind = ph->call == 2 ? KL_CALL_INCOMING : ph->call == 1 || ph->call == 3 ? KL_CALL_DIALLING : 0;
+            if (kind && kl_call(out, kind, ph->who, kl_word(lang, kind == KL_CALL_INCOMING ? KL_WORD_INCOMING : KL_WORD_DIALLING)))
+                return KL_SHOW_CALL;
+            kl_closed(out);
+            return KL_SHOW_NONE;
+        }
+        if (st->ended && kl_call(out, KL_CALL_ENDED, ph->ended_who, kl_word(lang, KL_WORD_ENDED))) return KL_SHOW_ENDED;
+        if (st->list) {
+            if (!kl_idle_list(ph)) st->list = 0;
+            else {
+                st->focus = kl_focus(st, ph);
+                if (kl_phone_list(out, ph->recent, ph->recents, st->focus)) return KL_SHOW_LIST;
+            }
+        }
+    } else { st->list = 0; st->ended = 0; }
+    if (st->track && kl_track(out, title, artist, paused)) return KL_SHOW_TRACK;
+    kl_closed(out);
+    return KL_SHOW_NONE;
+}
 #endif

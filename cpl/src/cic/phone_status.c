@@ -131,6 +131,18 @@ void cpl_calls_clear(struct cpl_calls *c)
     c->muted = -1;
 }
 
+int cpl_calls_front(const struct cpl_calls *c)
+{
+    static const int order[] = {CPL_CALL_ST_RINGING, 1, 3, CPL_CALL_ST_ACTIVE, CPL_CALL_ST_HELD, 6};
+    size_t k;
+    int i;
+    for (k = 0; k < sizeof(order) / sizeof(order[0]); k++)
+        for (i = 0; i < CPL_CALLS; i++)
+            if (c->call[i].status == order[k])
+                return i;
+    return -1;
+}
+
 int cpl_calls_count(const struct cpl_calls *c, int status)
 {
     int i, n = 0;
@@ -177,11 +189,30 @@ int cpl_calls_merge(struct cpl_calls *c, uint16_t id, const uint8_t *body, size_
         at = free_at;
         memcpy(c->call[at].uuid, uuid, sizeof(uuid));
         c->call[at].status = 0;
+        c->call[at].direction = 0;
+        c->call[at].who[0] = '\0';
+    }
+    if (v != 0) {                               /* who it is with, and which way it goes */
+        uint64_t d;
+        struct iap2_param name;
+        if (iap2_param_find(body, len, 3, &q) == 1 && number(&q, &d) == 0 && (d == 1 || d == 2))
+            changed |= put_int(&c->call[at].direction, (int)d);
+        if (c->keep_who) {
+            int named = iap2_param_find(body, len, 1, &name) == 1 && name.len > 0 && name.data[0] != 0;
+            if (named)
+                changed |= text(&name, c->call[at].who, sizeof(c->call[at].who));
+            else if (!c->call[at].who[0] && iap2_param_find(body, len, 0, &q) == 1)
+                changed |= text(&q, c->call[at].who, sizeof(c->call[at].who));
+        }
     }
     if (c->call[at].status == (int)v)
-        return 0;
+        return changed;
     c->call[at].status = (int)v;                /* 0, disconnected: the place is free again */
     if (v == 0) {
+        c->ended++;
+        memcpy(c->ended_who, c->call[at].who, sizeof(c->ended_who));
+        c->call[at].who[0] = '\0';
+        c->call[at].direction = 0;
         c->call[at].uuid[0] = '\0';
         if (!cpl_calls_count(c, CPL_CALL_ST_ACTIVE) && !cpl_calls_count(c, CPL_CALL_ST_HELD) &&
             !cpl_calls_count(c, CPL_CALL_ST_RINGING) && !cpl_calls_count(c, 1) && !cpl_calls_count(c, 3) &&
@@ -189,4 +220,87 @@ int cpl_calls_merge(struct cpl_calls *c, uint16_t id, const uint8_t *body, size_
             c->muted = -1;                      /* no call left: the next one starts unmuted, until told */
     }
     return 1;
+}
+
+void cpl_recents_clear(struct cpl_recents *r)
+{
+    memset(r, 0, sizeof(*r));
+    r->available = -1;
+    r->count = -1;
+}
+
+int cpl_recents_usable(const struct cpl_recents *r)
+{
+    int n = 0;
+    if (r->available != 1)
+        return 0;
+    while (n < CPL_RECENTS && (r->count < 0 || n < r->count) && r->e[n].number[0])
+        n++;
+    return n;
+}
+
+/* One entry (the group's content) into its place. 1: the place changed. */
+static int recents_entry(struct cpl_recents *r, const uint8_t *g, size_t len)
+{
+    struct iap2_param q;
+    uint64_t v;
+    char num[CPL_NUMBER_BYTES], who[CPL_WHO_BYTES];
+    int at, type = 0, changed = 0;
+    if (iap2_param_find(g, len, 0, &q) != 1 || number(&q, &v) != 0 || v >= CPL_RECENTS)
+        return 0;                               /* no place told, or one there is no room for */
+    at = (int)v;
+    num[0] = who[0] = '\0';
+    if (iap2_param_find(g, len, 1, &q) == 1)
+        text(&q, num, sizeof(num));
+    if (!num[0])
+        return 0;                               /* nothing to call */
+    if (iap2_param_find(g, len, 2, &q) == 1)
+        text(&q, who, sizeof(who));
+    if (!who[0])
+        memcpy(who, num, sizeof(num));          /* no name told: the number stands for it (who is the longer) */
+    if (iap2_param_find(g, len, 6, &q) == 1 && number(&q, &v) == 0 && v <= 3)
+        type = (int)v;
+    if (strcmp(r->e[at].number, num) != 0 || strcmp(r->e[at].who, who) != 0) {
+        memset(&r->e[at], 0, sizeof(r->e[at]));
+        memcpy(r->e[at].number, num, sizeof(num));
+        memcpy(r->e[at].who, who, sizeof(who));
+        changed = 1;
+    }
+    changed |= put_int(&r->e[at].type, type);
+    return changed;
+}
+
+int cpl_recents_merge(struct cpl_recents *r, const uint8_t *body, size_t len)
+{
+    struct iap2_param q;
+    uint64_t v;
+    size_t at = 0;
+    int changed = 0, i;
+    if (!body || iap2_params_validate(body, len) != 0)
+        return -1;
+    while (iap2_param_next(body, len, &at, &q) == 1)    /* the entries are lists themselves: all or nothing */
+        if (q.id == 1 && iap2_params_validate(q.data, q.len) != 0)
+            return -1;
+    if (iap2_param_find(body, len, 0, &q) == 1 && number(&q, &v) == 0 && v <= 1) {
+        if (v == 0 && r->available != 0) {
+            cpl_recents_clear(r);
+            r->available = 0;
+            return 1;
+        }
+        changed |= put_int(&r->available, (int)v);
+    }
+    if (iap2_param_find(body, len, 2, &q) == 1 && number(&q, &v) == 0) {
+        int n = v > CPL_RECENTS ? CPL_RECENTS : (int)v;
+        changed |= put_int(&r->count, n);
+        for (i = n; i < CPL_RECENTS; i++)       /* what is past the list's end is gone */
+            if (r->e[i].number[0]) {
+                memset(&r->e[i], 0, sizeof(r->e[i]));
+                changed = 1;
+            }
+    }
+    at = 0;
+    while (iap2_param_next(body, len, &at, &q) == 1)
+        if (q.id == 1)
+            changed |= recents_entry(r, q.data, q.len);
+    return changed;
 }

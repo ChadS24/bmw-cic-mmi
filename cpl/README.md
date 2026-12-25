@@ -342,6 +342,30 @@ has not asked HmiMain for lists`). Titles are not logged. Read in `B1107-501-112
 **Not seen in a car yet.** What the list's format numbers mean is not in HmiMain's code (its screens take them from
 layout data); they are the ones the NBT Android Auto project's notes give for an NBT's own skip list.
 
+### Calls and the phone's call list in the cluster (`CPLSET/calllist.on`)
+
+With the switch `calllist.on` (an empty file) the cluster shows the phone's calls, the way it shows those of a
+telephone paired with the car:
+
+- a call that rings or is being set up: who it is with (the name the phone shows, else the number) and "Incoming
+  call" or "Calling..." (in the car's language where the cluster has the letters: English, German, French, Italian,
+  Spanish, Dutch, Portuguese; else English). While the call is talked on nothing is shown; when it has ended, that
+  is said for 3 s. Accepting and ending stay with the telephone key, as before.
+- the phone's list of recent calls: the telephone key, pressed without a call while it is CarPlay's (`mfl_tel=call`
+  and CarPlay on the screen), opens the list in the cluster, besides opening CarPlay's Phone as before. While the list
+  is open the scroll wheel is the list's (down: the next entry) and the cluster follows it; a push of the wheel or the
+  telephone key again has the phone call the entry in focus. The list closes 8 s after its last use.
+
+For the list the plugin asks the phone for its recent calls over iAP2 (StartListUpdates, twelve entries at most, one
+entry a number) and calls with InitiateCall; both are declared in the identification only with this switch. Should
+the phone reject the identification with them, it is sent again without, as with the other additions, and the log
+says so; the calls are then still shown, the list is not. Names and numbers are kept in memory for the cluster only
+and are never logged: `cicplay.log` has `call list: available=1 entries=N` and `call list: call to the entry at
+place N sent`, `plugin.log` has `cluster lists: a call shown`, `... the phone's call list shown`.
+**Not seen in a car yet**, and no iPhone has been asked for its list by this build. The message numbers are as
+`luka-dev/mib2q-carplay-rgi`'s `IAP2_COMMUNICATIONS.md` has them from iOS; that document also says iOS gives the
+list only to a car it is paired with for CarPlay, and that some iOS versions gave empty lists.
+
 ### The junction's other roads (`CPLSET/junction.on`)
 
 BMW's navigation draws the junction ahead as its map has it. The phone does not tell that much, but it tells the

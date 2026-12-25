@@ -368,6 +368,8 @@
 /* Wireless: calling the phone back over Bluetooth after it left CarPlay (the session waits for it). Taken at once, not
  * queued; -1 without a session or for another a. b = 0. */
 #define CICPLAY_IN_RECALL 11
+/* Call an entry of the phone's list of recent calls: a = its place in cicplay_phone_view()'s list, b = 0. Queued. */
+#define CICPLAY_IN_DIAL 12
 #define CPL_RECALL_HOLD 0  /* the car is being switched off (Clamp R): no call until CPL_RECALL_ALLOW */
 #define CPL_RECALL_ALLOW 1 /* calls allowed again (the state each session starts in) */
 #define CPL_RECALL_NOW 2   /* Connect pressed while waiting: call now, also a phone disconnected by hand */
@@ -396,6 +398,23 @@
 #define CPL_CALL_RINGING                                                       \
   1 /* incoming call ringing (modesChanged phoneCall=true or alert audio) */
 #define CPL_CALL_ACTIVE 2 /* active call (stream 100 "telephony" open) */
+
+/* The phone's calls and its list of recent calls, for the cluster (CPLSET/calllist.on): cicplay_phone_view().
+ * call: 0 none, else the iAP2 status of the call in front (1 sending, 2 ringing, 3 connecting, 4 active, 5 held,
+ * 6 disconnecting); direction: 1 incoming, 2 outgoing, 0 not told. who: the name the phone shows for it, else its
+ * number. ended counts the calls that ended, ended_who is who the last of them was with. recents: how many entries
+ * of the phone's list can be shown and called (cicplay_input CICPLAY_IN_DIAL), newest first (0: none, or none yet;
+ * -1: the phone gives no list). Names and numbers are for the cluster's screen only: never log them. */
+#define CPL_VIEW_WHO_BYTES 64
+#define CPL_VIEW_RECENTS 12
+struct cpl_phone_view {
+  int call, direction;
+  char who[CPL_VIEW_WHO_BYTES];
+  unsigned ended;
+  char ended_who[CPL_VIEW_WHO_BYTES];
+  int recents;
+  char recent[CPL_VIEW_RECENTS][CPL_VIEW_WHO_BYTES];
+};
 
 /* Extended GPS fix passed from CPPlugin to libcicplay via cicplay_location().
  * lat / lon are in CIC units (signed 32-bit, 2^32 = 360 deg), from RHMI
