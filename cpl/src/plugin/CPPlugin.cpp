@@ -136,7 +136,7 @@ enum {
     MODEL_GAP = 386,         /* the blank line between the buttons and the status */
     MODEL_BTN_FIRST = 440,   /* 440..442: button labels, in CPL_W_BTN_* order */
     ACTION_SET_FIRST = 520, ACTION_SET_ROWS = 3,   /* 520..522: Settings and its rows (cicplay_hmi_settings 0..2) */
-    ACTION_SET_DARK = 525, ACTION_SET_COUNT = 4,   /* Settings' Dark mode row: cicplay_hmi_settings 3 */
+    ACTION_SET_MORE = 525, ACTION_SET_COUNT = 5,   /* 525 Dark mode, 526 CIC messages: cicplay_hmi_settings 3, 4 */
     PAGE_MAIN = 20, PAGE_MAIN_FIRST = 21,
     CP_SCREEN = 410, CP_KEYS = 411,
     CP_EVENT_VISIBLE = 11, CP_PARAM_VISIBLE = 23,
@@ -817,7 +817,7 @@ static bool onDark(void* obj, const bmw::Parcel&) {
 }
 
 /* ---------------- the CIC's language ---------------- */
-/* Two sources, with the same numbers. First what HmiMain shows its own menus in, read from its text database
+/* Two sources, both in mmi.language's numbers. First what HmiMain shows its own menus in, read from its text database
  * (sh_lang_menus). If that cannot be found, the RHMI request model 431 (mmi.language), registered and read like
  * vehicle.location: its answer can be late or never come, and it is asked for from the page only. Both are logged. */
 static unsigned long* const* sh_textdb = 0;   /* HmiMain's TextDatabaseSubsystem::m_pInstance */
@@ -830,7 +830,10 @@ static void sh_textdb_init(void* self) {
     sh_textdb_vptr[0] = sh_textdb_vptr[1] = sh_textdb_vptr[2] = 0;
     unsigned long v0 = (unsigned long)dlsym(self, "_ZTV21TextDatabaseSubsystem");
     if (!v0) return;
-    /* Older builds (B1003-500-0947B) export CHmiTextDatabase without CHmiZipTextDatabase. */
+    /* The language byte at +4 is IHmiResourceDatabase's (0xff, its INVALID_LANGUAGE, while none is set). Older builds
+     * (B1003-500-0947B, B0909-0920E) have no IHmiResourceDatabase: their database holds a pointer at +4 and the
+     * language further on, so there mmi.language alone gives the number. */
+    if (!dlsym(self, "_ZN20IHmiResourceDatabase16INVALID_LANGUAGEE")) return;
     unsigned long v1 = (unsigned long)dlsym(self, "_ZTV16CHmiTextDatabase");
     unsigned long v2 = (unsigned long)dlsym(self, "_ZTV19CHmiZipTextDatabase");
     if (!v1 && !v2) return;
@@ -839,8 +842,8 @@ static void sh_textdb_init(void* self) {
     sh_textdb_vptr[2] = v2 ? v2 + 8 : 0;
     sh_textdb = (unsigned long* const*)dlsym(self, "_ZN21TextDatabaseSubsystem11m_pInstanceE");
 }
-/* The language number of HmiMain's menu texts: subsystem {vptr, database}, database {vptr, language byte}. 0 if an
- * object is not there (yet) or is not of the class expected. */
+/* The language of HmiMain's menu texts as mmi.language's number: subsystem {vptr, database}, database {vptr, language
+ * byte}. 0 if an object is not there (yet), is not of the class expected or holds no language. */
 static int sh_lang_menus() {
     const unsigned long* s = sh_textdb ? *(unsigned long* const volatile*)sh_textdb : 0;
     if (!s || ((unsigned long)s & 3) || s[0] != sh_textdb_vptr[0]) return 0;
@@ -848,12 +851,12 @@ static int sh_lang_menus() {
     if (!db || ((unsigned long)db & 3) ||
         !((sh_textdb_vptr[1] && db[0] == sh_textdb_vptr[1]) || (sh_textdb_vptr[2] && db[0] == sh_textdb_vptr[2]))) return 0;
     int n = *((const volatile unsigned char*)db + 4);
-    return n == 0xff ? 0 : n;
+    return cpl_lang_from_textdb(n, sh_textdb_vptr[2] && db[0] == sh_textdb_vptr[2]);
 }
 static void sh_lang_set(void* app, int cic) {
     sh_cic_lang = cic;
     sh_lang = cpl_lang_from_cic(cic);
-    sh_clog_val("page language (0 en, 1 de, 2 fr, 3 it, 4 es, 5 nl, 6 pt, 7 pl)", sh_lang);
+    sh_clog_val("page language (0 en, 1 de, 2 fr, 3 it, 4 es, 5 nl, 6 pt, 7 pl, 8 ru, 9 zh)", sh_lang);
     if (!app) return;
     sh_buttons(app);
     if (!sh_hmi) sh_status_pre(app);
@@ -965,7 +968,7 @@ static void sh_logs_toggle(void* obj) {
     }
     if (sh_hmi) sh_hmi->on_logs(obj, sh_logs);   /* redraws the settings list */
 }
-/* The Settings button and its rows (CPPlugin.xml 520..522, 525): all of it in libcicplay (cicplay_hmi_settings), loaded
+/* The Settings button and its rows (CPPlugin.xml 520..522, 525, 526): all of it in libcicplay (cicplay_hmi_settings), loaded
  * here as Connect does. Each action's handler object is its own byte of sh_set_obj, so one stub tells them apart. */
 static unsigned char sh_set_obj[ACTION_SET_COUNT];
 static bool onSetting(void* obj, const bmw::Parcel&) {
@@ -1311,7 +1314,7 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     sh_add(app, ACTION_DISCONNECT, &onDisconnect);
     for (int i = 0; i < ACTION_SET_COUNT; ++i) {
         Handler h; h.object = &sh_set_obj[i]; h.stub = &onSetting;
-        app->addHandler(i < ACTION_SET_ROWS ? ACTION_SET_FIRST + i : ACTION_SET_DARK, h);
+        app->addHandler(i < ACTION_SET_ROWS ? ACTION_SET_FIRST + i : ACTION_SET_MORE + i - ACTION_SET_ROWS, h);
     }
     for (int m = 0; m < DARK_MODES; ++m) { Handler h; h.object = &sh_dark_obj[m]; h.stub = &onDark; app->addHandler(ACTION_DARK_FIRST + m, h); }
     sh_add(app, ACTION_PHONES, &onPhones<CPL_PHONES_OPEN>);
