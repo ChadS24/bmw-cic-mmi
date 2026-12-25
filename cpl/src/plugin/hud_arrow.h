@@ -441,26 +441,39 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, in
     return next;
 }
 /* ---- lanes ---- */
-/* The lanes before a maneuver, into BMW's lane areas ("1.LaneGuidance", "2.LaneGuidance": HUDR_LANE1, HUDR_LANE2). BMW's
- * navigation fills them through the same drawer as its arrows (CPLrHUDRenderer, 0x089c5320: the colour, then drawPolygon
- * 0x089db440 for each outline, into the area that is not on show), so with the commands above: 220, 21B, 21D, 204.
- * BMW's own lane pictures come from its map as vector graphics and are not copied: each lane here is an arrow of our own,
- * from the lane's foot up and then the way the lane goes, thick for a preferred lane, thinner for a good one, thin for
- * the others; a lane with no direction told is a short stem. The other directions of a lane are thin arms.
- * Where: not read from BMW's code, which moves its graphic by 40 or 150 and -43 (0x089c589c ..) and tells its lane drawer
- * the same display of 226 x 160 as its arrows' (0x089c62e0). A photo of BMW's own guidance in a 6WA cluster (24 Dec 2026)
- * shows its lanes as a flat strip right under the arrow, as wide as the picture and under a fifth of its height. The
- * box here is that strip in a display of 226 x 160: HUD_LANE_BOX. It is right only if the area's points count from the
- * display's corner, as that shared size suggests; if they count from the area's own corner the lanes are out of
- * sight. CPLSET/lanes.txt sets another box ("x y width height"), and the test (arrowtest.on) draws a ruler beside its
- * three lanes that tells which it is at one look: a square every 10 from 0,0 to 160,160, the larger ones every 50. */
-#define HUD_LANE_BOX {5, 130, 216, 30}
+/* The lanes before a maneuver, into BMW's lane areas ("1.LaneGuidance", "2.LaneGuidance": HUDR_LANE1, HUDR_LANE2).
+ * Read in CicHighEceUsaSecond (CPLrHUDRenderer):
+ *  - The commands are those of the arrows (220 clear, 21B colour, 21D polygon, 204 show): the lanes' drawPolygon
+ *    0x089db440 and the arrows' 0x089db89c end in the same sender (0x089e6464), the colour is 0x089d563c for both.
+ *  - Both lane areas are on show for as long as a guidance shows its distance (setDistance 0x089cbb18 shows lane
+ *    area 1 and 2 together, and hides them together); the lanes are drawn into one of them, then into the other
+ *    (the renderer's area number at +4456 goes from one to the other, 0x089c4978). Not one shown and one hidden, as
+ *    this file had it before, and nothing was seen of that in a 6WA cluster (24 Dec 2026).
+ *  - The colours: the road's surface under the lanes in 3 (drawBackground 0x089c5120), what is on it in 7, 5 or 3
+ *    (drawLRVectorGraphic 0x089c590c). The arrows' 4 is not among them. Here: the surface in 3, the lanes in 7.
+ *  - The points: BMW's lane drawer is told a display of 226 x 160 (0x089c62e0), whatever the cluster says of its own,
+ *    and a point is x = middle + 15 + x' / 2, y = middle + 80 - y' / 2 (0x089d5994, "XY_LG"), the middle being a
+ *    quarter of that display (0x089d5538, kind 2: 56, 40) and x', y' the map's lane graphic moved by 40 and -43.
+ *    So the lanes count from the corner of an area of 226 x 160 and are low in it.
+ * Where in it BMW's lanes are is measured, the map's graphics not being at hand: in a photo of a 6WA cluster they
+ * are a strip about 196 wide, in the middle, from about 130 down to the lower edge: HUD_LANE_BOX.
+ * CPLSET/lanes.txt sets another box ("x y width height").
+ * BMW's own lane pictures come from its map and are not copied: here a strip for the road's surface, as BMW's, and on
+ * it an arrow for each lane, from the lane's foot up and then the way the lane goes, thick for a preferred lane,
+ * thinner for a good one, thin for the others; a lane with no direction told is a short stem. The other directions of
+ * a lane are thin arms.
+ * The test (arrowtest.on) draws, beside three lanes, what tells the area's place and its colours at one look: the
+ * area's edges (the upper and the left one in the arrows' colour 4, the lower and the right one in 7) and six blocks
+ * down its right side in the colours 2, 3, 4, 5, 6, 7 from the top. */
+#define HUD_LANE_BOX {15, 130, 196, 30}
+enum { HUD_LANE_W = 226, HUD_LANE_H = 160, HUD_LANE_SURFACE = 3, HUD_LANE_MARK = 7 };
 struct HudLane { signed char status; unsigned char more; short angle, other[2]; };
 struct HudLaneBox { short x, y, w, h; };
 enum { HUD_LANES_MAX = 6, HUD_LANE_POLYS = 30, HUD_LANE_NONE = 1000, HUD_LANE_CELL = 30 };
-struct HudLanePicture { int n; HudPoly p[HUD_LANE_POLYS]; };
+struct HudLanePicture { int n; unsigned char now; HudPoly p[HUD_LANE_POLYS]; unsigned char c[HUD_LANE_POLYS]; };   /* now: the colour of what is added next */
 static HudPoly* hud_lane_add(HudLanePicture* d) {
     if (d->n >= HUD_LANE_POLYS) return 0;
+    d->c[d->n] = d->now;
     HudPoly* p = &d->p[d->n++]; p->n = 0; return p;
 }
 static void hud_lane_bar(HudLanePicture* d, int cx, int cy, int deg, int from, int to, int half) {
@@ -473,6 +486,14 @@ static void hud_lane_head(HudLanePicture* d, int cx, int cy, int deg, int from, 
     HudPoly* p = hud_lane_add(d);
     if (!p) return;
     hud_pt(p, cx, cy, deg, from, -half); hud_pt(p, cx, cy, deg, to, 0); hud_pt(p, cx, cy, deg, from, half);
+}
+static void hud_lane_rect(HudLanePicture* d, int colour, int x0, int y0, int x1, int y1) {
+    d->now = (unsigned char)colour;
+    HudPoly* p = hud_lane_add(d);
+    if (!p) return;
+    p->xy[0] = (short)x0; p->xy[1] = (short)y0; p->xy[2] = (short)x1; p->xy[3] = (short)y0;
+    p->xy[4] = (short)x1; p->xy[5] = (short)y1; p->xy[6] = (short)x0; p->xy[7] = (short)y1;
+    p->n = 4;
 }
 /* A direction as it is drawn: a step of 15 degrees, and not back down the stem. */
 static int hud_lane_deg(int a) {
@@ -492,23 +513,42 @@ static int hud_lanes_from(const HudLane* l, int n) {
     if (from > n - HUD_LANES_MAX) from = n - HUD_LANES_MAX;
     return from;
 }
-/* The picture of n lanes, from the left, in the box. ruler: the test's squares too, whatever the box: one every 10
- * along the line from 0,0 to 160,160, 3 wide, every fifth 5 wide. Returns how many lanes are in it. */
-enum { HUD_RULER_STEP = 10, HUD_RULER_N = 17 };
-static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudLaneBox* b, int ruler) {
-    d->n = 0;
-    for (int k = 0; ruler && k < HUD_RULER_N; ++k) {
-        HudPoly* p = hud_lane_add(d);
-        if (!p) break;
-        short at = (short)(k * HUD_RULER_STEP), to = (short)(at + (k % 5 ? 3 : 5));
-        p->xy[0] = at; p->xy[1] = at; p->xy[2] = to; p->xy[3] = at; p->xy[4] = to; p->xy[5] = to; p->xy[6] = at; p->xy[7] = to;
-        p->n = 4;
-    }
-    if (n <= 0 || b->w < 12 || b->h < 16) return 0;
-    int from = hud_lanes_from(l, n), m = n < HUD_LANES_MAX ? n : HUD_LANES_MAX;
-    int cell = b->w / m < HUD_LANE_CELL ? b->w / m : HUD_LANE_CELL;
+enum { HUD_TEST_BLOCKS = 6, HUD_TEST_POLYS = 4 + HUD_TEST_BLOCKS };
+/* The picture of n lanes, from the left, in the box. test: the area's edges and the colour blocks too, whatever the
+ * box. The colours come in an order that changes them seldom, the surface before what is on it. Returns how many
+ * lanes are in it. */
+static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudLaneBox* b, int test) {
+    const int W = HUD_LANE_W, H = HUD_LANE_H;
+    int lanes = n > 0 && b->w >= 12 && b->h >= 16;
+    int from = lanes ? hud_lanes_from(l, n) : 0, m = !lanes ? 0 : n < HUD_LANES_MAX ? n : HUD_LANES_MAX;
+    int cell = !m ? 0 : b->w / m < HUD_LANE_CELL ? b->w / m : HUD_LANE_CELL;
     int x0 = b->x + (b->w - cell * m) / 2, foot = b->y + b->h - 2, high = b->h - 4;
     int stem = high * 45 / 100, arm = high * 30 / 100;
+    d->n = 0; d->now = HUD_LANE_MARK;
+    if (test) {
+        hud_lane_rect(d, 4, 0, 0, W - 1, 2); hud_lane_rect(d, 4, 0, 0, 2, H - 1);
+        hud_lane_rect(d, 4, W - 42, 8 + 18 * 2, W - 12, 22 + 18 * 2);
+        hud_lane_rect(d, 2, W - 42, 8, W - 12, 22);
+        hud_lane_rect(d, 3, W - 42, 8 + 18, W - 12, 22 + 18);
+    }
+    if (m) {                                               /* the road's surface: wider below, as BMW's */
+        d->now = HUD_LANE_SURFACE;
+        HudPoly* p = hud_lane_add(d);
+        if (p) {
+            int left = x0 - 3 > b->x ? x0 - 3 : b->x, right = x0 + cell * m + 3 < b->x + b->w ? x0 + cell * m + 3 : b->x + b->w;
+            int in = b->h / 4 < (right - left) / 4 ? b->h / 4 : (right - left) / 4;
+            p->xy[0] = (short)(left + in); p->xy[1] = b->y; p->xy[2] = (short)(right - in); p->xy[3] = b->y;
+            p->xy[4] = (short)right; p->xy[5] = (short)(b->y + b->h); p->xy[6] = (short)left; p->xy[7] = (short)(b->y + b->h);
+            p->n = 4;
+        }
+    }
+    if (test) {
+        hud_lane_rect(d, 5, W - 42, 8 + 18 * 3, W - 12, 22 + 18 * 3);
+        hud_lane_rect(d, 6, W - 42, 8 + 18 * 4, W - 12, 22 + 18 * 4);
+        hud_lane_rect(d, 7, W - 42, 8 + 18 * 5, W - 12, 22 + 18 * 5);
+        hud_lane_rect(d, 7, 0, H - 3, W - 1, H - 1); hud_lane_rect(d, 7, W - 3, 0, W - 1, H - 1);
+    }
+    d->now = HUD_LANE_MARK;
     for (int i = 0; i < m; ++i) {
         const HudLane& s = l[from + i];
         int cx = x0 + cell * i + cell / 2, t = s.status == 2 ? 3 : s.status == 1 ? 2 : 1;
@@ -537,22 +577,30 @@ static unsigned hud_lanes_sig(const HudLane* l, int n, const HudLaneBox* b, int 
 #undef HUD_SIG
     return h ? h : 1;
 }
-/* Into the lane area that is not on show, then that one on show instead (b 0: there is only one, drawn in place).
- * Returns the area on show. A point left or above the area is put on its edge. */
-static unsigned hud_lanes_send(HudQueue* q, unsigned shown, unsigned a, unsigned b, int colour, const HudLanePicture* d) {
-    unsigned next = b && shown == a ? b : a;
+/* The lanes into the lane area that does not hold them, then the other one emptied (b 0: there is only one, drawn in
+ * place). Both areas come on show with the first lanes and stay so, as BMW has them. Returns the area that holds the
+ * lanes. A point left or above the area is put on its edge. */
+static unsigned hud_lanes_send(HudQueue* q, unsigned holds, unsigned a, unsigned b, const HudLanePicture* d) {
+    unsigned next = b && holds == a ? b : a;
+    int colour = -1;
+    if (!holds) { hud_show(q, a, 1); hud_show(q, b, 1); }
     hud_clear(q, next);
-    hud_u8(hud_cmd(q, 0x21b, next), colour);
     for (int i = 0; i < d->n; ++i) {
+        if (d->c[i] != colour) { colour = d->c[i]; hud_u8(hud_cmd(q, 0x21b, next), colour); }
         HudCmd* c = hud_cmd(q, 0x21d, next);
         hud_u16(c, i + 1); hud_u8(c, 3); hud_u8(c, d->p[i].n);
         for (int k = 0; k < 2 * d->p[i].n; ++k) hud_u16(c, d->p[i].xy[k] > 0 ? d->p[i].xy[k] : 0);
     }
-    hud_show(q, next, 1);
-    if (shown && shown != next) { hud_show(q, shown, 0); hud_clear(q, shown); }
+    if (holds && holds != next) hud_clear(q, holds);
     return next;
 }
-static void hud_lanes_off(HudQueue* q, unsigned shown) { if (shown) { hud_clear(q, shown); hud_show(q, shown, 0); } }
+/* No lanes any more: both areas emptied and off show. */
+static void hud_lanes_off(HudQueue* q, unsigned holds, unsigned a, unsigned b) {
+    if (!holds) return;
+    hud_clear(q, a);
+    if (b) hud_clear(q, b);
+    hud_show(q, a, 0); hud_show(q, b, 0);
+}
 /* "x y width height" out of a text. 1: a box that can hold lanes. */
 static int hud_lane_box_from(const char* s, HudLaneBox* to) {
     int v[4];

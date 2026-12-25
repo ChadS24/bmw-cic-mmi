@@ -4463,9 +4463,9 @@ static void hud_lanes_tick(const struct cpl_guidance* g, int test) {
     unsigned sig = n ? hud_lanes_sig(l, n, &g_hud_lane_box, test) : 0;
     if (sig == g_hud_lane_sig) return;
     g_hud_lane_sig = sig;
-    if (!sig) { hud_lanes_off(&g_hud_q, g_hud_lane_on); g_hud_lane_on = 0; if (g_logs) clog("cluster lanes: none now"); return; }
+    if (!sig) { hud_lanes_off(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1]); g_hud_lane_on = 0; if (g_logs) clog("cluster lanes: none now"); return; }
     int m = hud_lanes_draw(&d, l, n, &g_hud_lane_box, test);
-    g_hud_lane_on = hud_lanes_send(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1], g_hud_at.colour, &d);
+    g_hud_lane_on = hud_lanes_send(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1], &d);
     static int told = 0;
     if (g_logs && told < 60) {
         ++told;
@@ -4566,7 +4566,7 @@ static void hud_tick(long now) {
             }
             if (g_hud_lane_id[0] && !g_hud_q.n && g_hud_at.area == g_hud_frames[0].area) hud_lanes_tick(&g, g_hud_test == 2);
         } else {
-            hud_lanes_off(&g_hud_q, g_hud_lane_on); g_hud_lane_on = 0; g_hud_lane_sig = 0;
+            hud_lanes_off(&g_hud_q, g_hud_lane_on, g_hud_lane_id[0], g_hud_lane_id[1]); g_hud_lane_on = 0; g_hud_lane_sig = 0;
             hud_end(&g_hud_q); g_hud_ending = 1;
             g_hud_shown = 0; g_hud_kind = -1; g_hud_dist[0] = g_hud_unit[0] = 1; g_hud_dist[1] = g_hud_unit[1] = 0; g_hud_road_n = -1;
             hud_log(1);
