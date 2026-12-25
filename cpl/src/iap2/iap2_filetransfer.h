@@ -52,6 +52,7 @@ struct iap2_ft_outcome {
     int completed;
     int id;
     int type;
+    int failed;     /* it ended without having gone through: cancelled, refused or broken (data is NULL) */
     uint8_t *data;
     size_t len;
 };

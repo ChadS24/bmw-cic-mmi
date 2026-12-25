@@ -231,8 +231,8 @@ struct KlSongs {
 };
 struct KlState {
     long track_until, ended_until, list_until, songs_until;    /* a time in ms; meant only with its flag below */
-    unsigned char track, ended, list, ended_known, songs, moved, want;
-    unsigned ended_seen;
+    unsigned char track, ended, list, ended_known, songs, moved, want, asked;
+    unsigned ended_seen, asked_gen;                    /* asked_gen: the list a window was asked for from */
     int focus, dial;
     long song_focus, want_start;                       /* places in the queue */
 };
@@ -293,9 +293,12 @@ static int kl_ev_wheel(KlState* st, long now, int step, int push, const KlPhone*
  * As with a CD or an iPhone at the car's own USB: a turn of the scroll wheel opens the list on the playing entry and
  * moves the focus (down: the next entry), a push plays the entry in focus, and KL_LIST_MS after its last use the list
  * closes. The phone sends a window of the queue; when the focus leaves it, another window is asked for (round the
- * focus), and until it comes the focus stays at the edge and a push plays nothing: only an entry that is on show is
- * played. When the list closes after its window was moved, the phone is told to keep the window round the playing
- * entry again (kl_songs_release). */
+ * focus), once, and until it comes the focus waits one step outside, the cluster's at the edge, and a push plays
+ * nothing: only an entry that is on show is played. When the list closes after its window was moved, the phone is
+ * told to keep the window round the playing entry again (kl_songs_release). */
+/* A list whose content has only just come to the cluster has not been read yet: a push does not choose from it. */
+enum { KL_SEEN_MS = 500 };
+static int kl_fresh(long now, long content_at) { return now - content_at < KL_SEEN_MS; }
 static int kl_songs_ready(const KlSongs* q) { return q && q->available == 1 && q->n > 0 && q->index >= 0 && q->title; }
 static int kl_songs_open(const KlState* st, long now) { return st->songs && now - st->songs_until < 0; }
 static void kl_songs_close(KlState* st) { st->songs = 0; }
@@ -322,7 +325,7 @@ static int kl_ev_songs(KlState* st, long now, int step, int push, const KlSongs*
     int opened = 0;
     if (!st->songs) {
         if (push || !step) return KL_EV_NOT_OURS;
-        st->songs = 1; st->song_focus = q->index; opened = 1;
+        st->songs = 1; st->song_focus = q->index; st->asked = 0; opened = 1;
     }
     long first = (long)q->start, last = first + q->n - 1, count = q->count > last + 1 ? q->count : last + 1;
     st->songs_until = now + KL_LIST_MS;
@@ -333,14 +336,17 @@ static int kl_ev_songs(KlState* st, long now, int step, int push, const KlSongs*
     }
     if (step) {
         st->song_focus += step < 0 ? 1 : -1;
+        if (st->song_focus > last + 1) st->song_focus = last + 1;      /* one step outside the window at most */
+        if (st->song_focus < first - 1) st->song_focus = first - 1;
         if (st->song_focus > count - 1) st->song_focus = count - 1;
         if (st->song_focus < 0) st->song_focus = 0;
     }
-    if (st->song_focus < first || st->song_focus > last) {
-        long want = st->song_focus - q->n / 2;
+    if ((st->song_focus < first || st->song_focus > last) && !(st->asked && st->asked_gen == q->gen)) {
+        long want = st->song_focus - q->n / 2;                         /* once for a list: until another one has come */
         if (want > count - q->n) want = count - q->n;
         if (want < 0) want = 0;
         st->want = 1; st->want_start = want; st->moved = 1;
+        st->asked = 1; st->asked_gen = q->gen;
     }
     return opened ? KL_EV_OPENED : KL_EV_TAKEN;
 }

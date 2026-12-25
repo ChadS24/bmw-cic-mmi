@@ -302,6 +302,7 @@ static struct outcome identify(struct link_run *run)
             run->calls = extras & EXTRA_CALLS ? (extras & EXTRA_DTMF ? 3 : 1) : 0;
             run->lists = (extras & EXTRA_LISTS) != 0;
             run->queue = extras & EXTRA_QUEUE ? run->queue_wanted : 0;
+            iap2_channel_accept_lists(run->channel, run->queue > 0);
             pthread_mutex_unlock(&run->client->lock);
             return CONTINUE;
         case IAP2_MSG_IDENTIFICATION_REJECTED:

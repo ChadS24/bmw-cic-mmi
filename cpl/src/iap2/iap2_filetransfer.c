@@ -56,6 +56,7 @@ static void rejected(struct iap2_ft_outcome *out, int id, int type)
 {
     reply(out, id, OPCODE_CANCEL);
     complete_empty(out, id, type);
+    out->failed = 1;
 }
 
 static void setup(struct iap2_ft_receiver *r, int id, const uint8_t *d, size_t len,
@@ -169,6 +170,7 @@ void iap2_ft_accept(struct iap2_ft_receiver *r, const uint8_t *d, size_t len,
             int type = p->type;
             pending_drop(p);
             complete_empty(out, id, type);
+            out->failed = 1;
         }
         break;
     }

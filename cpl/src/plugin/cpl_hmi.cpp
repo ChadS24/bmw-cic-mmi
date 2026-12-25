@@ -786,7 +786,7 @@ static int klist_tel();
 static int klist_wheel_open();
 static void klist_wheel(int step, int push);
 static int klist_songs_take(int push, int src);
-static void klist_songs_wheel(int step, int push);
+static int klist_songs_wheel(int step, int push);
 static void cds_tick(long);
 static int auto_is_shutdown();
 static void auto_fail_control(const char*);
@@ -3790,8 +3790,9 @@ static int roller_hook(int push, void* self, void* msg) {
     int src = roller_source_ok();
     int list = klist_wheel_open();                         /* the cluster's call list is open: the wheel is its */
     int songs = !list && klist_songs_take(push, src);      /* the song list: a turn opens it, a push is its while open */
-    int ok = list || songs || (push ? act_ready(roller_push_act(0), src) && act_ready(roller_push_act(1), src)
-                                    : dir_ready(CPL_BTN_MFL_WHEEL, src));
+    int stock_ok = push ? act_ready(roller_push_act(0), src) && act_ready(roller_push_act(1), src)
+                        : dir_ready(CPL_BTN_MFL_WHEEL, src);
+    int ok = list || songs || stock_ok;
     QuietInst* in = op == 12 ? key_quiet_inst(&g_rol_q[push], self) : 0;
     int ours = key_quiet_take(&g_rol_q[push], in, ok);
     int rc = ours ? key_quiet_decode(&g_rol_q[push], self, msg) : ((MsgHandler)g_rol_orig[push])(self, msg);
@@ -3807,8 +3808,10 @@ static int roller_hook(int push, void* self, void* msg) {
         return rc;
     }
     if (songs) {
-        if (ok && (push ? act == ROLLER_SHORT_PUSH : g_rol.step != 0)) klist_songs_wheel(push ? 0 : g_rol.step, push);
-        return rc;
+        if (push) { if (ok && act == ROLLER_SHORT_PUSH) klist_songs_wheel(0, 1); return rc; }
+        if (!ok || !g_rol.step) return rc;
+        if (klist_songs_wheel(g_rol.step, 0)) return rc;
+        ok = stock_ok;                                     /* not the list's after all: this turn is what it was */
     }
     int send = CPL_ACT_STOCK;
     if (push) { if (act) send = roller_push_act(act == ROLLER_LONG_PUSH); }
@@ -5107,6 +5110,9 @@ static int g_kl_ok = 0, g_kl_track = 0, g_kl_calls = 0, g_kl_songs = 0;
 static struct cpl_queue_view g_kl_qv;                  /* .bss */
 static const char* g_kl_song[CPL_VIEW_SONGS];
 static unsigned g_kl_songs_gen = 0;                    /* the phone's song list as the cluster has it (cpl_queue_view.gen) */
+static long g_kl_songs_gen_at = 0, g_kl_list_gen_at = 0;   /* since when the cluster has that content (kl_fresh) */
+static int g_kl_songs_off = 0, g_kl_no_songs_told = 0, g_kl_window_told = 0;
+typedef char kl_songs_fit_the_rows[CPL_VIEW_SONGS <= KL_ROWS_MOST && CPL_VIEW_RECENTS <= KL_ROWS_MOST ? 1 : -1];
 static KlState g_kl_st;                                /* .bss */
 static KlOut g_kl_out;                                 /* .bss; kept over a Connect: a list still on the cluster is still to go */
 static struct cpl_phone_view g_kl_pv;
@@ -5119,6 +5125,7 @@ static long g_kl_at = 0;
 static struct cpl_now_playing g_kl_np;                 /* .bss: zeroed, as cpl_meta_get_now_playing wants it first */
 static void klist_install(void* self) {
     g_kl_ok = 0; g_kl_why = 0; g_kl_at = 0; g_kl_no_list_told = 0;
+    g_kl_songs_off = 0; g_kl_no_songs_told = 0; g_kl_window_told = 0;
     kl_state_clear(&g_kl_st);
     g_kl_track = file_exists(CPL_TRACKLIST_ON); g_kl_calls = file_exists(CPL_CALLLIST_ON); g_kl_songs = file_exists(CPL_SONGLIST_ON);
     if (!g_kl_track && !g_kl_calls && !g_kl_songs) { clog("cluster lists: off (no tracklist.on, no calllist.on, no songlist.on)"); return; }
@@ -5146,6 +5153,8 @@ static void klist_install(void* self) {
         if (g_kl_track) clog("  the playing track with the media keys (tracklist.on)");
         if (g_kl_calls) clog("  calls and the phone's call list (calllist.on)");
         if (g_kl_songs) clog("  the songs of the playing album or playlist with the scroll wheel (songlist.on)");
+        if (g_kl_songs && !g_rol_slot[0]) clog("  but the scroll wheel's turn is not CarPlay's (mfl_wheel stock, or its hook is off): the list cannot be opened");
+        if (g_kl_songs && !g_rol_slot[1]) clog("  but the scroll wheel's push is not CarPlay's (mfl_wheel_press stock, or its hook is off): no entry can be played");
     }
 }
 /* Why a list does not go: said when it changes, so once for as long as it lasts. */
@@ -5257,10 +5266,25 @@ static void klist_run(long now) {
         /* The song list is closed and its window was moved for it: the phone places the window again. */
         if (kl_songs_release(&g_kl_st, now) && g_cp_input) g_cp_input(CICPLAY_IN_QUEUE_WINDOW, -1, 0);
     } else kl_state_clear(&g_kl_st);
+    int had_list = kl_out_list_seen(&g_kl_out), had_songs = kl_out_songs_seen(&g_kl_out);
     int plan = kl_out_plan(&g_kl_out, show, &want, g_kl_out.up && klist_replaced());
+    /* The same rows from another list of the phone's (texts that differ past what a row shows): sent again, so that
+     * what the cluster has is known to be that list. */
+    if (plan == KL_DO_NOTHING && ((show == KL_SHOW_SONGS && had_songs && g_kl_qv.gen != g_kl_songs_gen) ||
+                                  (show == KL_SHOW_LIST && had_list && g_kl_pv.recents_gen != g_kl_list_gen))) plan = KL_DO_SEND;
     int ok = plan == KL_DO_SEND || plan == KL_DO_CLOSE ? klist_send(&want) : 1;     /* without a list to show, want is the closed one */
-    if (plan == KL_DO_SEND && ok && show == KL_SHOW_LIST) g_kl_list_gen = g_kl_pv.recents_gen;
-    if (plan == KL_DO_SEND && ok && show == KL_SHOW_SONGS) g_kl_songs_gen = g_kl_qv.gen;
+    /* Which of the phone's lists the cluster has, and since when: a list that has only just come there is not chosen
+     * from (kl_fresh). A list sent again with another focus alone is the same content. */
+    if (plan == KL_DO_SEND && ok && show == KL_SHOW_LIST && (!had_list || g_kl_pv.recents_gen != g_kl_list_gen)) {
+        g_kl_list_gen = g_kl_pv.recents_gen; g_kl_list_gen_at = now;
+    }
+    if (plan == KL_DO_SEND && ok && show == KL_SHOW_SONGS && (!had_songs || g_kl_qv.gen != g_kl_songs_gen)) {
+        g_kl_songs_gen = g_kl_qv.gen; g_kl_songs_gen_at = now;
+    }
+    if (plan == KL_DO_SEND && !ok && show == KL_SHOW_SONGS && !g_kl_songs_off) {
+        g_kl_songs_off = 1;                                /* the wheel is not taken for a list that does not go */
+        clog("cluster lists: the song list does not go to the cluster: off until the next Connect, the wheel is as it was");
+    }
     switch (kl_out_done(&g_kl_out, plan, ok, show, &want, &g_kl_st)) {
     case KL_SAY_SHOWN:
         clog(show == KL_SHOW_TRACK ? "cluster lists: the playing track shown" : show == KL_SHOW_CALL ? "cluster lists: a call shown"
@@ -5288,6 +5312,7 @@ static int klist_tel() {
     long now = mono_ms();
     klist_run(now);                                        /* the cluster as it is meant to be, before the key counts */
     if (!klist_list_seen(now)) kl_list_close(&g_kl_st);    /* a list that is not on the cluster is not open */
+    else if (kl_fresh(now, g_kl_list_gen_at)) return 1;    /* it has only just come there: this press chooses nothing */
     KlPhone ph;
     const KlPhone* p = klist_phone(&ph);
     int ev = kl_ev_tel(&g_kl_st, now, p);
@@ -5308,34 +5333,56 @@ static void klist_wheel(int step, int push) {
     long now = mono_ms();
     klist_run(now);
     if (!klist_list_seen(now)) return;
+    if (push && kl_fresh(now, g_kl_list_gen_at)) return;   /* it has only just come there: this push chooses nothing */
     KlPhone ph;
     if (kl_ev_wheel(&g_kl_st, now, step, push, klist_phone(&ph)) == KL_EV_DIAL) klist_dial();
     klist_run(now);
 }
 /* The song list and the scroll wheel. A turn is the list's while the list is open and on the cluster, and also to
  * open it: when the phone has a list and CarPlay's sound is the source (src: roller_source_ok). A push is the list's
- * only while it is open and on the cluster. */
+ * only while it is open and on the cluster. With another source, or a call or Siri, an open list is closed. */
 static int klist_songs_take(int push, int src) {
-    if (!g_kl_ok || !g_kl_songs || !g_cp_busy || !g_cp_busy()) return 0;
+    if (!g_kl_ok || !g_kl_songs || g_kl_songs_off || !g_cp_busy || !g_cp_busy()) return 0;
     long now = mono_ms();
-    if (kl_songs_open(&g_kl_st, now) && kl_out_songs_seen(&g_kl_out)) return 1;
+    int seen = kl_songs_open(&g_kl_st, now) && kl_out_songs_seen(&g_kl_out);
+    if (seen && !src) { kl_songs_close(&g_kl_st); g_kl_at = 0; return 0; }
+    if (seen) return 1;
     if (push || !src) return 0;
     KlSongs q;
-    return kl_songs_ready(klist_queue(&q));
+    const KlSongs* p = klist_queue(&q);
+    if (kl_songs_ready(p)) return 1;
+    if (!g_kl_no_songs_told) {                             /* said once: why the wheel still skips */
+        g_kl_no_songs_told = 1;
+        clog_val("cluster lists: no song list from the phone, the wheel is as it was; the phone's \"a list is there\"", p ? p->available : -1);
+        clog_val("  entries it sent", p ? p->n : 0); clog_val("  the playing entry's place told", p && p->index >= 0);
+    }
+    return 0;
 }
-static void klist_songs_wheel(int step, int push) {
+/* A turn's step or a short push for the song list. 1: it was the list's; 0: it was not (the list is not on the
+ * cluster, or cannot be): the wheel is as it was. */
+static int klist_songs_wheel(int step, int push) {
     long now = mono_ms();
     klist_run(now);                                        /* the cluster as it is meant to be, before the wheel counts */
-    if (kl_songs_open(&g_kl_st, now) && !kl_out_songs_seen(&g_kl_out)) kl_songs_close(&g_kl_st);   /* not on the cluster: not open */
+    if (!(kl_songs_open(&g_kl_st, now) && kl_out_songs_seen(&g_kl_out))) kl_songs_close(&g_kl_st);   /* not on the cluster: not open */
+    else if (push && kl_fresh(now, g_kl_songs_gen_at)) return 1;   /* its entries have only just come there: this push plays nothing */
     KlSongs q;
     int ev = kl_ev_songs(&g_kl_st, now, step, push, klist_queue(&q));
+    if (ev == KL_EV_NOT_OURS) return 0;
     if (ev == KL_EV_DIAL) {
         int rc = g_cp_input ? g_cp_input(CICPLAY_IN_QUEUE_JUMP, kl_dial_place(&g_kl_st), (int)g_kl_songs_gen) : -1;
         clog_val("cluster lists: the phone asked to play the entry in focus, rc", rc);
+        klist_run(now);
+        return 1;
     }
     long window = kl_take_window(&g_kl_st);
-    if (window >= 0 && g_cp_input) g_cp_input(CICPLAY_IN_QUEUE_WINDOW, (int)window, 0);
+    if (window >= 0) {
+        int rc = g_cp_input ? g_cp_input(CICPLAY_IN_QUEUE_WINDOW, (int)window, 0) : -1;
+        if (rc != 0 && !g_kl_window_told) { g_kl_window_told = 1; clog_val("cluster lists: the next part of the song list could not be asked for, rc", rc); }
+    }
     klist_run(now);                                        /* a list that does not go is closed there, and said */
+    if (kl_songs_open(&g_kl_st, now) && kl_out_songs_seen(&g_kl_out)) return 1;
+    kl_songs_close(&g_kl_st);                              /* something else shows, or it did not go: not the list's */
+    return 0;
 }
 static void klist_tick(long now) {
     if (!g_kl_ok) return;

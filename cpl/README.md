@@ -354,13 +354,16 @@ the album or playlist that is playing:
 - the list closes 8 s after its last use.
 
 The phone sends twelve entries round the playing one. When the focus reaches the edge, the plugin asks for the next
-part of the queue; until it has come the focus waits at the edge, and a push plays nothing: only an entry that is on
-the cluster is played. When the list closes, the phone keeps its window round the playing entry again.
+part of the queue, once; until it has come the focus waits at the edge, and a push plays nothing: only an entry that
+is on the cluster is played, and not in the first half second after its entries came there. When the list closes,
+the phone keeps its window round the playing entry again.
 
 This needs the phone to give a list of what plays. Apple's own daemon has it for queues of its Music app; an app
 that gives none (the phone then says so) leaves the wheel as it was: a turn skips, and with `tracklist.on` the title
-shows between the arrows. The wheel is the list's only while CarPlay's sound is the source and no call or Siri is on,
-and while the list is on the cluster: if it could not be sent, it is closed and the log says so.
+shows between the arrows; `plugin.log` says once why (`no song list from the phone, the wheel is as it was`). The
+wheel is the list's only while CarPlay's sound is the source and no call or Siri is on, and while the list is on the
+cluster: a turn that cannot show the list (a call's screen is up, or the list does not go) skips as before, and if
+the list cannot be sent at all it is off until the next Connect, which the log says too.
 
 How it is done: with the now playing updates the plugin asks for the play queue's list (iAP2 StartNowPlayingUpdates,
 playback attributes 2, 3, 14 and 17, and a third group with the title and the artist of an entry); the phone sends

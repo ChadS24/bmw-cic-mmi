@@ -334,6 +334,11 @@ int cpl_recents_merge(struct cpl_recents *r, const uint8_t *body, size_t len)
 
 /* Every list has another number (the callers hold one lock for all of it). */
 static unsigned g_queue_gen;
+/* text() takes nothing that is longer than its own buffer: what is read with it has to fit there. */
+typedef char cpl_texts_fit_text[CPL_QUEUE_TEXT <= CPL_DEST_BYTES && CPL_WHO_BYTES <= CPL_DEST_BYTES &&
+                                CPL_NUMBER_BYTES <= CPL_DEST_BYTES ? 1 : -1];
+/* No queue is this long: a place beyond it is none (and nothing is ever counted on from one that could overflow). */
+#define CPL_QUEUE_PLACE_MOST 1000000
 
 void cpl_queue_clear(struct cpl_queue *q)
 {
@@ -367,10 +372,16 @@ int cpl_queue_merge_playing(struct cpl_queue *q, const uint8_t *body, size_t len
         return 0;                               /* no playback attributes in it */
     if (iap2_params_validate(g.data, g.len) != 0)
         return -1;
-    if (iap2_param_find(g.data, g.len, 2, &p) == 1 && number(&p, &v) == 0 && v <= 0x7fffffff)
+    if (iap2_param_find(g.data, g.len, 2, &p) == 1 && number(&p, &v) == 0 && v <= CPL_QUEUE_PLACE_MOST)
         changed |= put_long(&q->index, (long)v);
-    if (iap2_param_find(g.data, g.len, 3, &p) == 1 && number(&p, &v) == 0 && v <= 0x7fffffff)
-        changed |= put_long(&q->count, (long)v);
+    if (iap2_param_find(g.data, g.len, 3, &p) == 1 && number(&p, &v) == 0 && v <= CPL_QUEUE_PLACE_MOST) {
+        int was_told = q->count >= 0;
+        if (put_long(&q->count, (long)v)) {
+            changed = 1;
+            if (was_told)
+                queue_no_list(q);               /* another queue: the list there was is not its (a new one follows) */
+        }
+    }
     if (iap2_param_find(g.data, g.len, 14, &p) == 1 && number(&p, &v) == 0 && v <= 1) {
         changed |= put_int(&q->available, (int)v);
         if (v == 0)
@@ -390,7 +401,7 @@ int cpl_queue_merge_list(struct cpl_queue *q, const uint8_t *data, size_t len)
     if (!data || len == 0)
         return queue_no_list(q);
     if (iap2_params_validate(data, len) != 0 || iap2_param_find(data, len, 1, &p) != 1 || number(&p, &v) != 0 ||
-        v > 0x7fffffff) {
+        v > CPL_QUEUE_PLACE_MOST) {
         queue_no_list(q);
         q->gen = ++g_queue_gen;                 /* said as a change even if there was none: nothing of it is to be used */
         return -1;

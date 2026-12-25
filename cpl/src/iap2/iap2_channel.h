@@ -36,6 +36,9 @@ typedef void (*iap2_artwork_cb)(void *user, int transfer_id, int type, const uin
 struct iap2_channel *iap2_channel_open(struct cp_stream *stream,
                                        const struct iap2_link_config *config, int initiator,
                                        const char *name, iap2_artwork_cb on_artwork, void *user);
+/* Whether the play queue's list (file type 6) is taken: off until asked for, so that without it a transfer of that
+ * type is cancelled as it always was. */
+void iap2_channel_accept_lists(struct iap2_channel *channel, int on);
 
 /* Waits for link negotiation to finish. 1 ready, 0 timed out, -1 the link
  * ended. */
