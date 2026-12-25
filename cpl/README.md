@@ -339,8 +339,10 @@ there. The list is sent as HmiMain sends its own (three messages of its function
 HmiMain's own lists are not touched, and the cluster shows whichever came last. `plugin.log`: `cluster lists: ready`,
 `... the playing track shown`, `... list taken away`, or why nothing went (`no connection to the cluster`, `the cluster
 has not asked HmiMain for lists`). Titles are not logged. Read in `B1107-501-1123S` only, off in any other build.
-**Not seen in a car yet.** What the list's format numbers mean is not in HmiMain's code (its screens take them from
-layout data); they are the ones the NBT Android Auto project's notes give for an NBT's own skip list.
+**Not seen in a car yet.** The list is BMW's own skip screen for an audio app, number for number: HmiMain's cluster
+screens are widgets of its GUI model (`/usr/Hmi/data/ro/ResDB.model`), which was unpacked and read, and its "PlugIn"
+and "Audio app" screens are list 3, layout 4, colour 3, with an arrow button, a line of text and an arrow button
+(`kombi_list.h` has the model's values and where each stands).
 
 ### The songs of the playing album or playlist in the cluster (`CPLSET/songlist.on`)
 
@@ -369,12 +371,15 @@ How it is done: with the now playing updates the plugin asks for the play queue'
 playback attributes 2, 3, 14 and 17, and a third group with the title and the artist of an entry); the phone sends
 the list as a file over the transfer session the cover art uses (file type 6); an entry is played and the window
 moved with SetNowPlayingInformation (0x5003), which is declared in the identification only with this switch and given
-up, like the other additions, if the phone rejects it. The numbers and the list's format were read in Apple's
+up, like the other additions, if the phone rejects it. The cluster's side is BMW's own list of an external source's
+tracks as HmiMain's GUI model has it (list 3, layout 1, colour 3, rows of content type 1), with the rows numbered by
+their place in the whole queue and the playing one marked, as HmiMain does for a list it sends a part of. The phone's
+side, the numbers and the list's format, was read in Apple's
 accessory daemon as macOS 27.3 has it (the same project the iPhone's comes from).
 `cicplay.log`: `song list: the phone has a list of what plays`, `song list: 12 entries from place 3`, `song list: play
 the entry at place 7 sent`; `plugin.log`: `cluster lists: the songs of what plays shown`. Titles are not logged.
 **Not seen in a car yet, and no iPhone has been asked by this build**: whether an iPhone's iOS answers as that
-daemon does, which apps give a list, and how the cluster draws the list's format on a CIC are all open.
+daemon does and which apps give a list are open.
 
 ### Calls and the phone's call list in the cluster (`CPLSET/calllist.on`)
 
@@ -385,6 +390,9 @@ telephone paired with the car:
   call" or "Calling..." (in the car's language where the cluster has the letters: English, German, French, Italian,
   Spanish, Dutch, Portuguese; else English). While the call is talked on nothing is shown; when it has ended, that
   is said for 3 s. Accepting and ending stay with the telephone key, as before.
+  These are lines of text in the layout of BMW's own "name / Call ended" screen (list 9, layout 1, colour 2 in
+  HmiMain's GUI model); BMW's ringing and dialling screens have Accept / Reject / End call buttons and other layouts,
+  which are not copied, since the telephone key does that here.
 - the phone's list of recent calls: the telephone key, pressed without a call while it is CarPlay's (`mfl_tel=call`
   and CarPlay on the screen), opens the list in the cluster, besides opening CarPlay's Phone as before. While the list
   is open the scroll wheel is the list's (down: the next entry) and the cluster follows it; a push of the wheel or the
