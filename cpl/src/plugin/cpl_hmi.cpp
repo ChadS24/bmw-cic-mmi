@@ -4479,7 +4479,10 @@ static void* hud_look_thread(void*) {
             n = put_str(t, n, " frame 3="); n = put_int(t, n, (int)hud_word(o + HUDR_FRAME3));
             n = put_str(t, n, " views="); n = put_int(t, n, (int)hud_word(o + HUDR_JV1));
             n = put_str(t, n, "/"); n = put_int(t, n, (int)hud_word(o + HUDR_JV2));
-            n = put_str(t, n, " bar="); n = put_int(t, n, (int)hud_word(o + HUDR_BARGRAPH3)); t[n] = 0; clog(t);
+            n = put_str(t, n, " bar="); n = put_int(t, n, (int)hud_word(o + HUDR_BARGRAPH3));
+            n = put_str(t, n, "; display in use="); n = put_int(t, n, o[HUDR_DISPLAY]);
+            n = put_str(t, n, " (2: the cluster's own, 1 or 3: a head-up display)"); t[n] = 0; clog(t);
+            if (o[HUDR_DISPLAY] == 1 || o[HUDR_DISPLAY] == 3) clog("cluster arrows: BMW's guidance is on a head-up display here; the pictures are sized for the cluster's own display");
         }
         n = put_str(t, 0, own ? "cluster arrows: areas from this cluster:" : "cluster arrows: areas not read:");
         n = put_str(t, n, " frame="); n = put_int(t, n, HUD_AREA); n = put_str(t, n, " arrow="); n = put_int(t, n, HUD_BUF_A);
