@@ -315,6 +315,7 @@ const char *iap2_message_name(uint16_t message_id)
     case 0x4E0E: return "device-transport-identifier";
     case 0x5000: return "start-now-playing-updates";
     case 0x5001: return "now-playing-update";
+    case 0x5003: return "set-now-playing-information";
     case 0x5200: return "start-route-guidance-updates";
     case 0x5201: return "route-guidance-update";
     case 0x5202: return "route-guidance-maneuver-update";

@@ -293,8 +293,11 @@ static void handle_file_transfer(struct iap2_channel *ch, struct iap2_link_engin
         iap2_link_send(engine, IAP2_SESSION_FILE_TRANSFER, outcome.replies[i], 2, iap2_now_ms());
     if (outcome.completed) {
         LOGD(ch->tag, "file transfer id=%d complete bytes=%zu", outcome.id, outcome.len);
-        if (ch->on_artwork)
-            ch->on_artwork(ch->user, outcome.id, outcome.data, outcome.len);
+        /* A list that did not go through is not "no list": what there was stays, and it is said. */
+        if (outcome.type == IAP2_FT_TYPE_QUEUE_LIST && outcome.failed)
+            LOGW(ch->tag, "file transfer id=%d: the play queue's list did not go through, the one there was stays", outcome.id);
+        else if (ch->on_artwork)
+            ch->on_artwork(ch->user, outcome.id, outcome.type, outcome.data, outcome.len);
         free(outcome.data);
     }
 }
@@ -404,6 +407,12 @@ out:
     free(chunk);
     iap2_link_engine_free(engine);
     return NULL;
+}
+
+void iap2_channel_accept_lists(struct iap2_channel *ch, int on)
+{
+    if (ch)
+        ch->transfers.accept_lists = on != 0;   /* one aligned store; the pump thread only reads it */
 }
 
 struct iap2_channel *iap2_channel_open(struct cp_stream *stream,

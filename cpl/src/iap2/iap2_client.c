@@ -16,6 +16,7 @@
 #include "cp_log.h"
 #include "iap2_channel.h"
 #include "iap2_messages.h"
+#include "iap2_filetransfer.h"
 #include "iap2_wire.h"
 
 #define DEFAULT_CONTROL_TIMEOUT_MS 300000 /* CarPlayController.controlLoopTimeoutMillis */
@@ -46,6 +47,8 @@ struct link_run {
     int calls;             /* the identification the phone accepted declared the call commands (bit 1: the DTMF
                               too); guarded by client->lock */
     int lists;             /* ... and the phone's call list: it is asked for, and a number can be called */
+    int queue;             /* ... and the play queue's list: the entries of its window (0: not asked for) */
+    int queue_wanted;      /* what the identification that is out declared */
     unsigned periodic_logged; /* bitmask for first-seen periodic rx INFO log */
 };
 
@@ -194,7 +197,7 @@ static void log_rejection(struct link_run *run, const struct iap2_message *msg)
 /* What this build can add to the identification the phone always accepted (callbacks vehicle_caps, call_control).
  * The phone rejected an identification with one of them: that one is not declared again while this process lives
  * (until the CIC restarts), so that the next sessions identify as they always did. */
-enum { EXTRA_VEHICLE = 1, EXTRA_CALLS = 2, EXTRA_DTMF = 4, EXTRA_LANES = 8, EXTRA_LISTS = 16 };
+enum { EXTRA_VEHICLE = 1, EXTRA_CALLS = 2, EXTRA_DTMF = 4, EXTRA_LANES = 8, EXTRA_LISTS = 16, EXTRA_QUEUE = 32 };
 static int g_rejected;
 
 /* 0x1D01, with the extras that are to be declared: *extras says which were. */
@@ -219,8 +222,13 @@ static struct outcome send_identification(struct link_run *run, int64_t deadline
         *extras |= EXTRA_LANES;
     if (here && !(g_rejected & EXTRA_LISTS) && c->callbacks.call_lists && c->callbacks.call_lists(c->user))
         *extras |= EXTRA_LISTS;
+    run->queue_wanted = 0;
+    if (here && !(g_rejected & EXTRA_QUEUE) && c->callbacks.queue_list &&
+        (run->queue_wanted = c->callbacks.queue_list(c->user)) > 0)
+        *extras |= EXTRA_QUEUE;
     calls = (*extras & EXTRA_CALLS ? IAP2_ID_CALLS : 0) | (*extras & EXTRA_DTMF ? IAP2_ID_DTMF : 0) |
-            (*extras & EXTRA_LANES ? IAP2_ID_LANES : 0) | (*extras & EXTRA_LISTS ? IAP2_ID_LISTS : 0);
+            (*extras & EXTRA_LANES ? IAP2_ID_LANES : 0) | (*extras & EXTRA_LISTS ? IAP2_ID_LISTS : 0) |
+            (*extras & EXTRA_QUEUE ? IAP2_ID_QUEUE : 0);
     iap2_buf_init(&body);
     if (c->wired)
         iap2_build_identification_wired(&body, &c->wired_config, c->wired_config.location,
@@ -238,10 +246,10 @@ static struct outcome send_identification(struct link_run *run, int64_t deadline
     struct outcome sent = send_message(run, IAP2_MSG_IDENTIFICATION_INFORMATION, &body, left);
     if (sent.done)
         return sent;
-    LOGI(run->tag, "iap2 tx=0x1d01 identification-information bytes=%zu%s%s%s%s%s", bytes,
+    LOGI(run->tag, "iap2 tx=0x1d01 identification-information bytes=%zu%s%s%s%s%s%s", bytes,
          *extras & EXTRA_VEHICLE ? " +vehicle status" : "", *extras & EXTRA_CALLS ? " +call commands" : "",
          *extras & EXTRA_DTMF ? " +DTMF" : "", *extras & EXTRA_LANES ? " +lane guidance" : "",
-         *extras & EXTRA_LISTS ? " +call list" : "");
+         *extras & EXTRA_LISTS ? " +call list" : "", *extras & EXTRA_QUEUE ? " +play queue" : "");
     return CONTINUE;
 }
 
@@ -293,6 +301,8 @@ static struct outcome identify(struct link_run *run)
             pthread_mutex_lock(&run->client->lock);
             run->calls = extras & EXTRA_CALLS ? (extras & EXTRA_DTMF ? 3 : 1) : 0;
             run->lists = (extras & EXTRA_LISTS) != 0;
+            run->queue = extras & EXTRA_QUEUE ? run->queue_wanted : 0;
+            iap2_channel_accept_lists(run->channel, run->queue > 0);
             pthread_mutex_unlock(&run->client->lock);
             return CONTINUE;
         case IAP2_MSG_IDENTIFICATION_REJECTED:
@@ -301,6 +311,7 @@ static struct outcome identify(struct link_run *run)
                  * of them. The one whose component the phone names; else the least sure first. */
                 int drop = names_vehicle && (extras & EXTRA_VEHICLE) ? EXTRA_VEHICLE
                            : names_guidance && (extras & EXTRA_LANES) ? EXTRA_LANES
+                           : extras & EXTRA_QUEUE ? EXTRA_QUEUE
                            : extras & EXTRA_LISTS ? EXTRA_LISTS
                            : extras & EXTRA_DTMF ? EXTRA_DTMF
                            : extras & EXTRA_LANES ? EXTRA_LANES
@@ -310,7 +321,7 @@ static struct outcome identify(struct link_run *run)
                                "again until the CIC restarts",
                      drop == EXTRA_VEHICLE ? "the vehicle's status" : drop == EXTRA_DTMF ? "the DTMF"
                      : drop == EXTRA_LANES ? "the lane guidance" : drop == EXTRA_LISTS ? "the call list"
-                     : "the call commands");
+                     : drop == EXTRA_QUEUE ? "the play queue" : "the call commands");
                 struct outcome sent = send_identification(run, deadline, &extras);
                 if (sent.done)
                     return sent;
@@ -443,7 +454,7 @@ static struct outcome send_subscriptions(struct link_run *run)
             return ended(IAP2_CLOSE_TIMED_OUT, "Timed out during wireless iAP2 control bring-up");
         struct iap2_buf body;
         iap2_buf_init(&body);
-        uint16_t id = iap2_build_subscription(&body, i, run->calls != 0);
+        uint16_t id = iap2_build_subscription(&body, i, run->calls != 0, run->queue);
         struct outcome sent = send_message(run, id, &body, left);
         if (sent.done)
             return sent;
@@ -710,25 +721,33 @@ static void *control_main(void *arg)
 
 /* --- artwork plumbing --- */
 
-static void on_bt_artwork(void *user, int transfer_id, const uint8_t *data, size_t len)
+/* A file the phone sent: the play queue's list, else the artwork (which a transfer of no known kind clears, as ever). */
+static void on_transfer(struct iap2_client *c, enum iap2_link link, int type, const uint8_t *data, size_t len)
 {
-    struct iap2_client *c = user;
-    if (c->callbacks.on_artwork)
-        c->callbacks.on_artwork(c->user, IAP2_LINK_BLUETOOTH, data, len);
+    if (type == IAP2_FT_TYPE_QUEUE_LIST) {
+        if (c->callbacks.on_queue_list)
+            c->callbacks.on_queue_list(c->user, link, data, len);
+    } else if (c->callbacks.on_artwork) {
+        c->callbacks.on_artwork(c->user, link, data, len);
+    }
 }
 
-static void on_tunnel_artwork(void *user, int transfer_id, const uint8_t *data, size_t len)
+static void on_bt_artwork(void *user, int transfer_id, int type, const uint8_t *data, size_t len)
 {
-    struct iap2_client *c = user;
-    if (c->callbacks.on_artwork)
-        c->callbacks.on_artwork(c->user, IAP2_LINK_TUNNEL, data, len);
+    (void)transfer_id;
+    on_transfer(user, IAP2_LINK_BLUETOOTH, type, data, len);
 }
 
-static void on_usb_artwork(void *user, int transfer_id, const uint8_t *data, size_t len)
+static void on_tunnel_artwork(void *user, int transfer_id, int type, const uint8_t *data, size_t len)
 {
-    struct iap2_client *c = user;
-    if (c->callbacks.on_artwork)
-        c->callbacks.on_artwork(c->user, IAP2_LINK_USB, data, len);
+    (void)transfer_id;
+    on_transfer(user, IAP2_LINK_TUNNEL, type, data, len);
+}
+
+static void on_usb_artwork(void *user, int transfer_id, int type, const uint8_t *data, size_t len)
+{
+    (void)transfer_id;
+    on_transfer(user, IAP2_LINK_USB, type, data, len);
 }
 
 /* --- lifecycle --- */
@@ -1143,6 +1162,26 @@ int iap2_send_dial(struct iap2_client *c, const char *number)
         iap2_build_initiate_call(&body, number);
         if (!body.failed)
             rc = iap2_channel_send(run->channel, IAP2_MSG_INITIATE_CALL, body.data, body.len, 1000);
+        iap2_buf_free(&body);
+    }
+    pthread_mutex_unlock(&c->lock);
+    return rc;
+}
+
+int iap2_send_now_playing(struct iap2_client *c, int which, uint32_t value)
+{
+    if (!c || (which != 1 && which != 2))
+        return -1;
+    int rc = -1;
+    /* The lock keeps the run alive for the duration of the send. */
+    pthread_mutex_lock(&c->lock);
+    struct link_run *run = c->wired ? c->usb : c->tunnel;
+    if (run && run->queue > 0) {
+        struct iap2_buf body;
+        iap2_buf_init(&body);
+        iap2_build_set_now_playing(&body, which, value);
+        if (!body.failed)
+            rc = iap2_channel_send(run->channel, IAP2_MSG_SET_NOW_PLAYING_INFORMATION, body.data, body.len, 1000);
         iap2_buf_free(&body);
     }
     pthread_mutex_unlock(&c->lock);

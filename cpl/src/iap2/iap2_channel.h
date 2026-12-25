@@ -25,8 +25,10 @@ struct iap2_message {
 void iap2_message_free(struct iap2_message *m);
 
 /* Called on the pump thread when a file transfer ends. data/len are only valid
- * during the call; len 0 means the artwork was cleared. */
-typedef void (*iap2_artwork_cb)(void *user, int transfer_id, const uint8_t *data, size_t len);
+ * during the call; len 0 means the artwork was cleared. type is the transfer's
+ * file type (iap2_filetransfer.h): 2 the artwork, 6 the play queue's list, for
+ * which len 0 means there is none. */
+typedef void (*iap2_artwork_cb)(void *user, int transfer_id, int type, const uint8_t *data, size_t len);
 
 /* Starts the pump thread. `name` tags the log lines ("bt", "tunnel"). The
  * channel calls stream->close() when it ends, for whatever reason, but never
@@ -34,6 +36,9 @@ typedef void (*iap2_artwork_cb)(void *user, int transfer_id, const uint8_t *data
 struct iap2_channel *iap2_channel_open(struct cp_stream *stream,
                                        const struct iap2_link_config *config, int initiator,
                                        const char *name, iap2_artwork_cb on_artwork, void *user);
+/* Whether the play queue's list (file type 6) is taken: off until asked for, so that without it a transfer of that
+ * type is cancelled as it always was. */
+void iap2_channel_accept_lists(struct iap2_channel *channel, int on);
 
 /* Waits for link negotiation to finish. 1 ready, 0 timed out, -1 the link
  * ended. */

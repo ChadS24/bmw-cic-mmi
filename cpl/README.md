@@ -342,6 +342,40 @@ has not asked HmiMain for lists`). Titles are not logged. Read in `B1107-501-112
 **Not seen in a car yet.** What the list's format numbers mean is not in HmiMain's code (its screens take them from
 layout data); they are the ones the NBT Android Auto project's notes give for an NBT's own skip list.
 
+### The songs of the playing album or playlist in the cluster (`CPLSET/songlist.on`)
+
+With a CD or an iPhone at the car's own USB the scroll wheel opens the track list in the cluster and a push plays the
+entry in focus. With the switch `songlist.on` (an empty file) the plugin does the same with the phone's play queue,
+the album or playlist that is playing:
+
+- a turn of the scroll wheel does not skip: it opens the list on the playing entry (which is marked) and moves the
+  focus, down to the next entry; each further turn moves on;
+- a push plays the entry in focus; without an open list the push is what it was (play / pause by default);
+- the list closes 8 s after its last use.
+
+The phone sends twelve entries round the playing one. When the focus reaches the edge, the plugin asks for the next
+part of the queue, once; until it has come the focus waits at the edge, and a push plays nothing: only an entry that
+is on the cluster is played, and not in the first half second after its entries came there. When the list closes,
+the phone keeps its window round the playing entry again.
+
+This needs the phone to give a list of what plays. Apple's own daemon has it for queues of its Music app; an app
+that gives none (the phone then says so) leaves the wheel as it was: a turn skips, and with `tracklist.on` the title
+shows between the arrows; `plugin.log` says once why (`no song list from the phone, the wheel is as it was`). The
+wheel is the list's only while CarPlay's sound is the source and no call or Siri is on, and while the list is on the
+cluster: a turn that cannot show the list (a call's screen is up, or the list does not go) skips as before, and if
+the list cannot be sent at all it is off until the next Connect, which the log says too.
+
+How it is done: with the now playing updates the plugin asks for the play queue's list (iAP2 StartNowPlayingUpdates,
+playback attributes 2, 3, 14 and 17, and a third group with the title and the artist of an entry); the phone sends
+the list as a file over the transfer session the cover art uses (file type 6); an entry is played and the window
+moved with SetNowPlayingInformation (0x5003), which is declared in the identification only with this switch and given
+up, like the other additions, if the phone rejects it. The numbers and the list's format were read in Apple's
+accessory daemon as macOS 27.3 has it (the same project the iPhone's comes from).
+`cicplay.log`: `song list: the phone has a list of what plays`, `song list: 12 entries from place 3`, `song list: play
+the entry at place 7 sent`; `plugin.log`: `cluster lists: the songs of what plays shown`. Titles are not logged.
+**Not seen in a car yet, and no iPhone has been asked by this build**: whether an iPhone's iOS answers as that
+daemon does, which apps give a list, and how the cluster draws the list's format on a CIC are all open.
+
 ### Calls and the phone's call list in the cluster (`CPLSET/calllist.on`)
 
 With the switch `calllist.on` (an empty file) the cluster shows the phone's calls, the way it shows those of a

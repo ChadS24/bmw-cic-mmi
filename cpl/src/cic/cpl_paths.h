@@ -371,6 +371,11 @@
 /* Call a row of the phone's list of recent calls: a = the row in cicplay_phone_view()'s list, b = that view's
  * recents_gen (a list that has changed since is not called from). Queued. */
 #define CICPLAY_IN_DIAL 12
+/* The play queue (cicplay_queue_view): play the entry at place a of the queue, b = that view's gen (an entry of a
+ * list that has changed since, or one that is not in the list, is not played); and put the list's window at place a
+ * (a < 0: the phone keeps it round the playing entry), b = 0. Queued. */
+#define CICPLAY_IN_QUEUE_JUMP 13
+#define CICPLAY_IN_QUEUE_WINDOW 14
 #define CPL_RECALL_HOLD 0  /* the car is being switched off (Clamp R): no call until CPL_RECALL_ALLOW */
 #define CPL_RECALL_ALLOW 1 /* calls allowed again (the state each session starts in) */
 #define CPL_RECALL_NOW 2   /* Connect pressed while waiting: call now, also a phone disconnected by hand */
@@ -418,6 +423,21 @@ struct cpl_phone_view {
   int recents;
   unsigned recents_gen;
   char recent[CPL_VIEW_RECENTS][CPL_VIEW_WHO_BYTES];
+};
+
+/* The phone's play queue, for the cluster's song list (CPLSET/songlist.on): cicplay_queue_view(). available: 1 the
+ * phone has a list of it, 0 none, -1 not told (or no songlist.on). index, count: the playing entry's place in the
+ * queue and the queue's length, -1 not told. The list is a window of the queue: n entries from place start, each
+ * with its title (without one, its artist; "" neither). gen is another number for every list. */
+#define CPL_VIEW_SONGS 12
+#define CPL_VIEW_SONG_BYTES 64
+struct cpl_queue_view {
+  int available;
+  long index, count;
+  unsigned start;
+  int n;
+  unsigned gen;
+  char title[CPL_VIEW_SONGS][CPL_VIEW_SONG_BYTES];
 };
 
 /* Extended GPS fix passed from CPPlugin to libcicplay via cicplay_location().
@@ -476,6 +496,9 @@ struct cpl_location {
 #define CPL_TRACKLIST_ON CPL_DIR "/tracklist.on"
 /* exists = the cluster shows the phone's calls and its call list (kombi_list.h); the phone is asked for its list */
 #define CPL_CALLLIST_ON CPL_DIR "/calllist.on"
+/* exists = the scroll wheel opens the songs of the playing album or playlist in the cluster and a push plays one
+ * (kombi_list.h); the phone is asked for its play queue's list */
+#define CPL_SONGLIST_ON CPL_DIR "/songlist.on"
 /* Where the lanes are drawn in the cluster's lane area, if not where they are by default: "x y width height". */
 #define CPL_LANES_TXT CPL_DIR "/lanes.txt"
 /* HmiMain's CarData properties as libcicplay keeps them for the page (cicplay_car_text): their numbers are below

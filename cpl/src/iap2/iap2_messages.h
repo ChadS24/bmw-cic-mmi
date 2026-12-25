@@ -43,6 +43,7 @@ enum {
     IAP2_MSG_START_NOW_PLAYING_UPDATES = 0x5000,
     IAP2_MSG_NOW_PLAYING_UPDATE = 0x5001,
     IAP2_MSG_STOP_NOW_PLAYING_UPDATES = 0x5002,
+    IAP2_MSG_SET_NOW_PLAYING_INFORMATION = 0x5003,
     IAP2_MSG_START_ROUTE_GUIDANCE_UPDATES = 0x5200,
     IAP2_MSG_ROUTE_GUIDANCE_UPDATE = 0x5201,
     IAP2_MSG_ROUTE_GUIDANCE_MANEUVER_UPDATE = 0x5202,
@@ -117,6 +118,9 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
 #define IAP2_ID_DTMF 2
 #define IAP2_ID_LANES 4
 #define IAP2_ID_LISTS 8
+/* bit 4 the play queue's list: 0x5003 SetNowPlayingInformation among the messages sent (the phone drops one it was
+ * not told of). */
+#define IAP2_ID_QUEUE 16
 void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired_config *config,
                                      int with_location, const struct iap2_vehicle_caps *vehicle, int calls);
 /* A call command's body: parameter 0, one byte. 0x415B AcceptCall and 0x415C EndCall: the action, 0 (accept, or hold
@@ -156,7 +160,16 @@ void iap2_build_power_source_update(struct iap2_buf *b, int available_current_ma
 
 /* The five Start*Updates messages sent after authentication, in order. */
 #define IAP2_SUBSCRIPTION_COUNT 5
-uint16_t iap2_build_subscription(struct iap2_buf *b, int index, int call_control);
+/* queue_rows above 0 (with index 0, the now playing updates) also asks for the play queue's list, as Apple's
+ * accessoryd reads the request (macOS 27.3, __startNowPlayingUpdatesHandler 0x100147d59): among the playback
+ * attributes 2 QueueIndex and 3 QueueCount (the window is placed by them), 14 (is there a list) and 17, a u32 that
+ * must be four bytes, the list with its entries' texts and how many entries its window has; and a third group,
+ * parameter 2, with what to tell of each entry: 1 its title, 12 its artist. */
+uint16_t iap2_build_subscription(struct iap2_buf *b, int index, int call_control, int queue_rows);
+/* 0x5003 SetNowPlayingInformation, one u32 (the same binary, __setNowPlayingInfoHandler 0x10014931b): which 1 = the
+ * playback queue index, the phone plays that entry; which 2 = the start of the queue list's window, 0xFFFFFFFF for
+ * the phone to keep it round the playing entry. (0, the elapsed time, is not used.) */
+void iap2_build_set_now_playing(struct iap2_buf *b, int which, uint32_t value);
 
 /* 0x4300 CarPlayAvailability: each transport is a group with a u8 "available"
  * (parameter 0). Fields are 1 available, 0 unavailable, -1 not stated. */
