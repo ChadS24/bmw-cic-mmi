@@ -221,6 +221,10 @@ struct iap2_callbacks {
    * and asks for the mute status with the communications updates. A rejected identification is sent again without
    * them, as with the vehicle's status: first without the DTMF, then without all. */
   int (*call_control)(void *user);
+  /* Asked the same way: non-zero declares the phone's call list (0x4170 StartListUpdates sent, 0x4171 ListUpdate
+   * received) and the call to a number (0x415A InitiateCall), and asks for the list once the phone has accepted
+   * that. Given up the same way if the phone rejects it, before anything else is. */
+  int (*call_lists)(void *user);
   /* Asked the same way: non-zero has the route guidance component declare what the phone wants before it sends its
    * lane guidance (0x5204, among the messages received), and is given up the same way if the phone rejects it. */
   int (*lane_guidance)(void *user);
@@ -280,6 +284,9 @@ int iap2_send_vehicle_status(struct iap2_client *client, int range_km, int range
  * call_control, or the phone rejected it), or there is no such link. */
 enum iap2_call_cmd { IAP2_CALL_ACCEPT, IAP2_CALL_END, IAP2_CALL_HOLD, IAP2_CALL_MUTE, IAP2_CALL_DTMF };
 int iap2_send_call(struct iap2_client *client, enum iap2_call_cmd cmd, int value);
+/* 0x415A InitiateCall to a number, on the link in use. 0: sent; -1: not (no link, or the phone has not accepted an
+ * identification with call_lists). The number is not logged. */
+int iap2_send_dial(struct iap2_client *client, const char *number);
 
 /* Drops the Bluetooth link once the tunnel has taken over. Does not wait;
  * on_closed(IAP2_LINK_BLUETOOTH, IAP2_CLOSE_STOPPED) follows. */

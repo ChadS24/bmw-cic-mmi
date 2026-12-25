@@ -25,11 +25,14 @@ enum {
     IAP2_MSG_START_COMMUNICATIONS_UPDATES = 0x4157,
     IAP2_MSG_COMMUNICATIONS_UPDATE = 0x4158,
     IAP2_MSG_STOP_COMMUNICATIONS_UPDATES = 0x4159,
+    IAP2_MSG_INITIATE_CALL = 0x415A,
     IAP2_MSG_ACCEPT_CALL = 0x415B,
     IAP2_MSG_END_CALL = 0x415C,
     IAP2_MSG_HOLD_STATUS_UPDATE = 0x415F,
     IAP2_MSG_MUTE_STATUS_UPDATE = 0x4160,
     IAP2_MSG_SEND_DTMF = 0x4161,
+    IAP2_MSG_START_LIST_UPDATES = 0x4170,
+    IAP2_MSG_LIST_UPDATE = 0x4171,
 
     IAP2_MSG_CARPLAY_AVAILABILITY = 0x4300,
     IAP2_MSG_CARPLAY_START_SESSION = 0x4301,
@@ -107,10 +110,13 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
 /* 0x1D01 IdentificationInformation, wired variant. calls (both variants): bit 0 declares the call commands among
  * the messages sent, with bit 1 the DTMF too; bit 2 the lane guidance: 0x5204 among the messages received and, in
  * the route guidance component, 7 MaxLaneGuidanceDescriptionLength and 8 MaxLaneGuidanceStorageCapacity, without
- * which the phone sends none. */
+ * which the phone sends none; bit 3 the phone's call list: 0x4170 StartListUpdates and 0x415A InitiateCall among
+ * the messages sent, 0x4171 ListUpdate among those received (the list's two go together, and InitiateCall is of the
+ * call commands' group, which needs the call state updates both lists always have: IAP2_COMMUNICATIONS.md). */
 #define IAP2_ID_CALLS 1
 #define IAP2_ID_DTMF 2
 #define IAP2_ID_LANES 4
+#define IAP2_ID_LISTS 8
 void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired_config *config,
                                      int with_location, const struct iap2_vehicle_caps *vehicle, int calls);
 /* A call command's body: parameter 0, one byte. 0x415B AcceptCall and 0x415C EndCall: the action, 0 (accept, or hold
@@ -119,6 +125,13 @@ void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired
  * in front. 0x4161 SendDTMF: the tone, 0..9 the digits, 10 the star, 11 the hash: Apple's specification as
  * remembered, in no source at hand. */
 void iap2_build_call_command(struct iap2_buf *b, int value);
+/* 0x4170 StartListUpdates: 1 what to tell of each recent call (a group of the properties 0..9, no values),
+ * 3 RecentsListMax (u16; iOS gives a CarPlay accessory 12 at most), 4 RecentsListCombine (1: one entry a number),
+ * 6 what to tell of each favourite (0..5), 8 FavoritesListMax. These five parameters are the ones of the request
+ * mib2q-carplay-rgi's IAP2_COMMUNICATIONS.md says a car's iPhone answered; the favourites that come are not used. */
+void iap2_build_list_subscription(struct iap2_buf *b);
+/* 0x415A InitiateCall to a number: 0 Type (0: a destination), 1 DestinationID, 2 Service (1: a telephone call). */
+void iap2_build_initiate_call(struct iap2_buf *b, const char *number);
 /* 0xA101 VehicleStatusUpdate: 3 the range in km (u16), 6 the range warning (u8, 0 / 1). A negative one, or a range
  * that is no u16, is left out. */
 void iap2_build_vehicle_status(struct iap2_buf *b, int range_km, int range_warning);

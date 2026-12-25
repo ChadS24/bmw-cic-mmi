@@ -45,6 +45,7 @@ struct link_run {
     int vehicle_wanted;    /* phone sent 0xA100; guarded by client->lock */
     int calls;             /* the identification the phone accepted declared the call commands (bit 1: the DTMF
                               too); guarded by client->lock */
+    int lists;             /* ... and the phone's call list: it is asked for, and a number can be called */
     unsigned periodic_logged; /* bitmask for first-seen periodic rx INFO log */
 };
 
@@ -193,7 +194,7 @@ static void log_rejection(struct link_run *run, const struct iap2_message *msg)
 /* What this build can add to the identification the phone always accepted (callbacks vehicle_caps, call_control).
  * The phone rejected an identification with one of them: that one is not declared again while this process lives
  * (until the CIC restarts), so that the next sessions identify as they always did. */
-enum { EXTRA_VEHICLE = 1, EXTRA_CALLS = 2, EXTRA_DTMF = 4, EXTRA_LANES = 8 };
+enum { EXTRA_VEHICLE = 1, EXTRA_CALLS = 2, EXTRA_DTMF = 4, EXTRA_LANES = 8, EXTRA_LISTS = 16 };
 static int g_rejected;
 
 /* 0x1D01, with the extras that are to be declared: *extras says which were. */
@@ -216,8 +217,10 @@ static struct outcome send_identification(struct link_run *run, int64_t deadline
     }
     if (here && !(g_rejected & EXTRA_LANES) && c->callbacks.lane_guidance && c->callbacks.lane_guidance(c->user))
         *extras |= EXTRA_LANES;
+    if (here && !(g_rejected & EXTRA_LISTS) && c->callbacks.call_lists && c->callbacks.call_lists(c->user))
+        *extras |= EXTRA_LISTS;
     calls = (*extras & EXTRA_CALLS ? IAP2_ID_CALLS : 0) | (*extras & EXTRA_DTMF ? IAP2_ID_DTMF : 0) |
-            (*extras & EXTRA_LANES ? IAP2_ID_LANES : 0);
+            (*extras & EXTRA_LANES ? IAP2_ID_LANES : 0) | (*extras & EXTRA_LISTS ? IAP2_ID_LISTS : 0);
     iap2_buf_init(&body);
     if (c->wired)
         iap2_build_identification_wired(&body, &c->wired_config, c->wired_config.location,
@@ -235,9 +238,10 @@ static struct outcome send_identification(struct link_run *run, int64_t deadline
     struct outcome sent = send_message(run, IAP2_MSG_IDENTIFICATION_INFORMATION, &body, left);
     if (sent.done)
         return sent;
-    LOGI(run->tag, "iap2 tx=0x1d01 identification-information bytes=%zu%s%s%s%s", bytes,
+    LOGI(run->tag, "iap2 tx=0x1d01 identification-information bytes=%zu%s%s%s%s%s", bytes,
          *extras & EXTRA_VEHICLE ? " +vehicle status" : "", *extras & EXTRA_CALLS ? " +call commands" : "",
-         *extras & EXTRA_DTMF ? " +DTMF" : "", *extras & EXTRA_LANES ? " +lane guidance" : "");
+         *extras & EXTRA_DTMF ? " +DTMF" : "", *extras & EXTRA_LANES ? " +lane guidance" : "",
+         *extras & EXTRA_LISTS ? " +call list" : "");
     return CONTINUE;
 }
 
@@ -288,6 +292,7 @@ static struct outcome identify(struct link_run *run)
             LOGI(run->tag, "iap2 rx=0x1d02 identification-accepted");
             pthread_mutex_lock(&run->client->lock);
             run->calls = extras & EXTRA_CALLS ? (extras & EXTRA_DTMF ? 3 : 1) : 0;
+            run->lists = (extras & EXTRA_LISTS) != 0;
             pthread_mutex_unlock(&run->client->lock);
             return CONTINUE;
         case IAP2_MSG_IDENTIFICATION_REJECTED:
@@ -296,6 +301,7 @@ static struct outcome identify(struct link_run *run)
                  * of them. The one whose component the phone names; else the least sure first. */
                 int drop = names_vehicle && (extras & EXTRA_VEHICLE) ? EXTRA_VEHICLE
                            : names_guidance && (extras & EXTRA_LANES) ? EXTRA_LANES
+                           : extras & EXTRA_LISTS ? EXTRA_LISTS
                            : extras & EXTRA_DTMF ? EXTRA_DTMF
                            : extras & EXTRA_LANES ? EXTRA_LANES
                            : extras & EXTRA_CALLS ? EXTRA_CALLS : EXTRA_VEHICLE;
@@ -303,7 +309,8 @@ static struct outcome identify(struct link_run *run)
                 LOGW(run->tag, "identification rejected with %s declared: sent again without it, and not declared "
                                "again until the CIC restarts",
                      drop == EXTRA_VEHICLE ? "the vehicle's status" : drop == EXTRA_DTMF ? "the DTMF"
-                     : drop == EXTRA_LANES ? "the lane guidance" : "the call commands");
+                     : drop == EXTRA_LANES ? "the lane guidance" : drop == EXTRA_LISTS ? "the call list"
+                     : "the call commands");
                 struct outcome sent = send_identification(run, deadline, &extras);
                 if (sent.done)
                     return sent;
@@ -441,6 +448,18 @@ static struct outcome send_subscriptions(struct link_run *run)
         if (sent.done)
             return sent;
         LOGI(run->tag, "iap2 tx=0x%04x %s", id, iap2_message_name(id));
+    }
+    if (run->lists) {                               /* the phone's call list, where it accepted that we ask */
+        int64_t left = remaining_ms(run, 0);
+        if (left == 0)
+            return ended(IAP2_CLOSE_TIMED_OUT, "Timed out during wireless iAP2 control bring-up");
+        struct iap2_buf body;
+        iap2_buf_init(&body);
+        iap2_build_list_subscription(&body);
+        struct outcome sent = send_message(run, IAP2_MSG_START_LIST_UPDATES, &body, left);
+        if (sent.done)
+            return sent;
+        LOGI(run->tag, "iap2 tx=0x4170 start-list-updates");
     }
     return CONTINUE;
 }
@@ -1104,6 +1123,26 @@ int iap2_send_call(struct iap2_client *c, enum iap2_call_cmd cmd, int value)
         iap2_build_call_command(&body, value);
         if (!body.failed)
             rc = iap2_channel_send(run->channel, kId[cmd], body.data, body.len, 1000);
+        iap2_buf_free(&body);
+    }
+    pthread_mutex_unlock(&c->lock);
+    return rc;
+}
+
+int iap2_send_dial(struct iap2_client *c, const char *number)
+{
+    if (!c || !number || !number[0])
+        return -1;
+    int rc = -1;
+    /* The lock keeps the run alive for the duration of the send. */
+    pthread_mutex_lock(&c->lock);
+    struct link_run *run = c->wired ? c->usb : c->tunnel;
+    if (run && run->lists) {
+        struct iap2_buf body;
+        iap2_buf_init(&body);
+        iap2_build_initiate_call(&body, number);
+        if (!body.failed)
+            rc = iap2_channel_send(run->channel, IAP2_MSG_INITIATE_CALL, body.data, body.len, 1000);
         iap2_buf_free(&body);
     }
     pthread_mutex_unlock(&c->lock);

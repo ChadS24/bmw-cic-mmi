@@ -314,6 +314,64 @@ code and are the same in that capture; over which distance the CIC's navigation 
 NBT's: 320 m). `plugin.log`: `cluster bar: area 22` (or why not), `cluster bar: value of 255 ...`. Not seen in a car
 yet.
 
+### Arrival time and distance in the on-board computer (`CPLSET/arrival.on`)
+
+BMW's navigation gives the cluster's on-board computer the arrival time and the distance to the destination. With the
+switch `arrival.on` (an empty file, and `arrows.on` for the way to the cluster) the plugin gives it the phone's: the
+arrival is the cluster's own clock plus the time the phone says is left, the distance the phone's in whole kilometres
+(the cluster shows it in the car's unit). They are sent as BMW's navigation sends them, through HmiMain's own
+connection to the cluster, and only when they change. When the phone's route ends the distance is taken back the way
+BMW's code does it; BMW's own navigation goes first, as with the arrows. Read in `B1107-501-1123S` only, and off in
+any other build. `plugin.log`: `on-board computer: arrival time and distance ready 1`, `... distance to the destination
+sent`, `... arrival time sent`, `... route over, distance taken back`; the route's numbers themselves are not logged.
+The cluster's clock as the plugin reads it is logged once (`... the cluster's clock as read, hour` / `minute`): it should
+be the time the cluster shows. Without a clock after 10 s of a route there is no arrival time, and the log says so.
+**Not seen in a car yet.** Not known: what the cluster does with the last arrival time once the distance is taken
+back (BMW's code sends nothing for that).
+
+### The playing track in the cluster (`CPLSET/tracklist.on`)
+
+With BMW's own sources the cluster shows a short list when a steering-wheel key skips a track. With the switch
+`tracklist.on` (an empty file) the plugin shows the phone's playing title the same way: for 8 s after one of its media
+keys (next, previous, play, pause; steering wheel or panel) went to the phone, the title stands between BMW's two
+arrows, with `|| ` before it while paused, and follows the phone while it shows. Without a title the artist stands
+there. The list is sent as HmiMain sends its own (three messages of its function block for the cluster's lists);
+HmiMain's own lists are not touched, and the cluster shows whichever came last. `plugin.log`: `cluster lists: ready`,
+`... the playing track shown`, `... list taken away`, or why nothing went (`no connection to the cluster`, `the cluster
+has not asked HmiMain for lists`). Titles are not logged. Read in `B1107-501-1123S` only, off in any other build.
+**Not seen in a car yet.** What the list's format numbers mean is not in HmiMain's code (its screens take them from
+layout data); they are the ones the NBT Android Auto project's notes give for an NBT's own skip list.
+
+### Calls and the phone's call list in the cluster (`CPLSET/calllist.on`)
+
+With the switch `calllist.on` (an empty file) the cluster shows the phone's calls, the way it shows those of a
+telephone paired with the car:
+
+- a call that rings or is being set up: who it is with (the name the phone shows, else the number) and "Incoming
+  call" or "Calling..." (in the car's language where the cluster has the letters: English, German, French, Italian,
+  Spanish, Dutch, Portuguese; else English). While the call is talked on nothing is shown; when it has ended, that
+  is said for 3 s. Accepting and ending stay with the telephone key, as before.
+- the phone's list of recent calls: the telephone key, pressed without a call while it is CarPlay's (`mfl_tel=call`
+  and CarPlay on the screen), opens the list in the cluster, besides opening CarPlay's Phone as before. While the list
+  is open the scroll wheel is the list's (down: the next entry) and the cluster follows it; a push of the wheel or the
+  telephone key again has the phone call the entry in focus. The list closes 8 s after its last use. The wheel and
+  the key are the list's only while the list is on the cluster: if it could not be sent, or HmiMain keeps sending a
+  list of its own over it, it is closed and the log says so. Only telephone entries are listed (no FaceTime), and
+  an entry is called only from the list as the cluster shows it: if the phone has changed its list in that moment,
+  nothing is called and the new list shows.
+
+For the list the plugin asks the phone for its recent calls over iAP2 (StartListUpdates, twelve entries at most, one
+entry a number; the favourites are asked for with them, as in the request an iPhone is known to answer, and not
+used) and calls with InitiateCall; both are declared in the identification only with this switch. Should
+the phone reject the identification with them, it is sent again without, as with the other additions, and the log
+says so; the calls are then still shown, the list is not. Names and numbers are kept in memory for the cluster only
+and are never logged: `cicplay.log` has `call list: available=1 rows=N` and `call list: call to row N sent`,
+`plugin.log` has `cluster lists: a call shown`, `... the phone's call list shown`, and, when the telephone key finds
+nothing to open, `... the telephone key: no call list from the phone to open; rows -1` (or `0`).
+**Not seen in a car yet**, and no iPhone has been asked for its list by this build. The message numbers are as
+`luka-dev/mib2q-carplay-rgi`'s `IAP2_COMMUNICATIONS.md` has them from iOS; that document also says iOS gives the
+list only to a car it is paired with for CarPlay, and that some iOS versions gave empty lists.
+
 ### The junction's other roads (`CPLSET/junction.on`)
 
 BMW's navigation draws the junction ahead as its map has it. The phone does not tell that much, but it tells the

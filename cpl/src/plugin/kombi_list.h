@@ -1,0 +1,361 @@
+/* The instrument cluster's lists: the playing track, a call, the phone's call list.
+ *
+ * The cluster draws the lists the head unit sends it. HmiMain serves them as MOST function block 0xCA
+ * ("KombiMiscFkts", its stub CStbKombiMiscFkts) and sends a list as three Status messages. Read in HmiMain
+ * B1107-501-1123S: the stub's constructor (0x089ee748) makes KIListInfo (function 0xC01) at +920, KIListContent
+ * (0xC02) at +1016 and KIListPosition (0xC03) at +1092, and CPeerICWindow::updateKombiMiscFkts (0x089ed4ac) sends
+ * content, position, info, in that order, with one new list number in all three.
+ *  - content (0x089efd00, a row: 0x089ef4a4): 0 (two bytes), 0; then for each row its number from 1 (two bytes), the
+ *    list number, the content type, text format 1, text format 2, the text (25 characters at most), the symbol; then
+ *    an end row: 0xffff, the list number, 255, 255, 255, an empty text, 255.
+ *  - position (0x089f00b0): the list number, the rows, the marked row, the row in focus (two bytes each; rows count
+ *    from 1, 0 is none).
+ *  - info (0x089eed28): the list number, the format, the telephone gauge, its value (two bytes), two texts, and
+ *    three choices (the last one 5 at most).
+ * A text goes in the coding the stub is set to; coding 0 is a 0, the characters as two bytes each, and two 0 bytes.
+ * Without a list HmiMain sends no row, the format 0 and the three choices 0: kl_closed().
+ *
+ * What the numbers mean is NOT in HmiMain's code: its screens take them from their layout data, which was not read.
+ * Its code only shows that text format 1 is 1 for a line that cannot be chosen (0x089eb210) and that the first choice
+ * is 4 for lines without a list. The rest is as the notes of the NBT Android Auto project have it from traces of an
+ * NBT's own lists on the same function block (docs/CLUSTER-LISTS.md there; the numbers only):
+ *    content type 2 a text row, 3 a symbol alone; text format 2 is 1 (2 on the skip list's top row);
+ *    format 3 the skip list, 8 the telephone's list, 9 a call; first choice 3 a list to choose from, 4 a few lines;
+ *    second choice 1, on the skip list 4, on a call 3 dialling / 2 incoming / 1 ended; third choice 2 telephone,
+ *    3 entertainment (the symbol at the top).
+ * Not seen in a car with a CIC. The telephone gauge is left off (0): its scale was not read. */
+#ifndef CPL_KOMBI_LIST_H
+#define CPL_KOMBI_LIST_H
+
+/* No C library here: the plugin's car build has none of its headers. */
+enum { KL_ROWS_MOST = 12, KL_TEXT_MOST = 25,
+       KL_FBLOCK = 0xCA, KL_FKT_INFO = 0xC01, KL_FKT_CONTENT = 0xC02, KL_FKT_POSITION = 0xC03, KL_OP_STATUS = 0x0C,
+       KL_AT_INFO = 920, KL_AT_CONTENT = 1016, KL_AT_POSITION = 1092 };
+enum { KL_TYPE_TEXT = 2, KL_TYPE_SYMBOL = 3 };
+enum { KL_FORMAT_CLOSED = 0, KL_FORMAT_SKIP = 3, KL_FORMAT_PHONE_LIST = 8, KL_FORMAT_CALL = 9 };
+enum { KL_CALL_ENDED = 1, KL_CALL_INCOMING = 2, KL_CALL_DIALLING = 3 };
+enum { KL_ID_FIRST = 0x80, KL_ID_LAST = 0xfe };        /* our list numbers; HmiMain counts its own up from where it is */
+
+struct KlRow { unsigned char type, fmt1, fmt2, symbol; unsigned short text[KL_TEXT_MOST + 1]; };
+struct KlList {
+    unsigned char format, gauge;
+    unsigned short gauge_value;
+    unsigned char e3, e4, e5;
+    unsigned char rows, marked, focus;                 /* marked, focus: a row from 1, 0 none */
+    KlRow row[KL_ROWS_MOST];
+};
+/* What goes into a message, in order: a byte, two bytes, or a text (0-ended, for HmiMain's own writer). */
+enum { KL_BYTE = 1, KL_WORD = 2, KL_TEXT = 3 };
+struct KlItem { unsigned char kind; unsigned short v; const unsigned short* text; };
+enum { KL_ITEMS_MOST = 2 + (KL_ROWS_MOST + 1) * 7 };
+
+/* UTF-8 into at most 25 characters, 0-ended. What the cluster cannot be given (beyond the basic plane, half pairs,
+ * broken bytes) is a '?', a control character a space. The count. */
+static unsigned kl_text(unsigned short* out, const char* utf8) {
+    unsigned n = 0;
+    const unsigned char* s = (const unsigned char*)utf8;
+    while (s && *s && n < KL_TEXT_MOST) {
+        unsigned c = *s++, more = 0, cp = c, low = 0;
+        if (c < 0x80) {}
+        else if ((c & 0xe0) == 0xc0) { more = 1; cp = c & 0x1f; low = 0x80; }
+        else if ((c & 0xf0) == 0xe0) { more = 2; cp = c & 0x0f; low = 0x800; }
+        else if ((c & 0xf8) == 0xf0) { more = 3; cp = c & 0x07; low = 0x10000; }
+        else cp = 0xffffffffu;                         /* a byte that starts nothing */
+        for (; more && cp != 0xffffffffu; --more) {
+            if ((*s & 0xc0) != 0x80) { cp = 0xffffffffu; break; }
+            cp = cp << 6 | (*s++ & 0x3f);
+        }
+        if (cp == 0xffffffffu || cp < low || cp > 0xffff || (cp >= 0xd800 && cp <= 0xdfff)) cp = '?';
+        if (cp < 0x20 || cp == 0x7f) cp = ' ';
+        out[n++] = (unsigned short)cp;
+    }
+    out[n] = 0;
+    return n;
+}
+/* A list is always made from all zeros (kl_closed), so two that would send the same bytes are the same bytes. */
+static void kl_closed(KlList* l) { unsigned char* p = (unsigned char*)l; for (unsigned i = 0; i < sizeof *l; ++i) p[i] = 0; }
+static void kl_copy(KlList* to, const KlList* from) {
+    unsigned char* p = (unsigned char*)to; const unsigned char* q = (const unsigned char*)from;
+    for (unsigned i = 0; i < sizeof *to; ++i) p[i] = q[i];
+}
+static int kl_same(const KlList* a, const KlList* b) {
+    const unsigned char* p = (const unsigned char*)a; const unsigned char* q = (const unsigned char*)b;
+    for (unsigned i = 0; i < sizeof *a; ++i) if (p[i] != q[i]) return 0;
+    return 1;
+}
+static unsigned char kl_next_id(unsigned id) { return (unsigned char)(id >= KL_ID_FIRST && id < KL_ID_LAST ? id + 1 : KL_ID_FIRST); }
+
+static KlRow* kl_row(KlList* l, int type, int cannot_choose, int fmt2, int symbol) {
+    if (l->rows >= KL_ROWS_MOST) return 0;
+    KlRow* r = &l->row[l->rows++];
+    r->type = (unsigned char)type; r->fmt1 = (unsigned char)(cannot_choose ? 1 : 0);
+    r->fmt2 = (unsigned char)fmt2; r->symbol = (unsigned char)symbol;
+    return r;
+}
+static void kl_head(KlList* l, int format, int e3, int e4, int e5) {
+    kl_closed(l);
+    l->format = (unsigned char)format; l->e3 = (unsigned char)e3; l->e4 = (unsigned char)e4; l->e5 = (unsigned char)e5;
+}
+/* The playing track as BMW's skip list: the title (without one, the artist) between the two arrows, in focus;
+ * "|| " before it while paused. 0: nothing to show. */
+static int kl_track(KlList* l, const char* title, const char* artist, int paused) {
+    const char* t = title && *title ? title : artist && *artist ? artist : 0;
+    kl_head(l, KL_FORMAT_SKIP, 4, 4, 3);
+    if (!t) { kl_closed(l); return 0; }
+    kl_row(l, KL_TYPE_SYMBOL, 0, 2, 1);
+    KlRow* r = kl_row(l, KL_TYPE_TEXT, 0, 1, 0);
+    if (paused) {
+        static const unsigned short mark[3] = {'|', '|', ' '};
+        unsigned short rest[KL_TEXT_MOST + 1];
+        unsigned n = kl_text(rest, t), keep = n > KL_TEXT_MOST - 3 ? KL_TEXT_MOST - 3 : n;
+        for (unsigned i = 0; i < 3; ++i) r->text[i] = mark[i];
+        for (unsigned i = 0; i < keep; ++i) r->text[3 + i] = rest[i];
+        r->text[3 + keep] = 0;
+    } else kl_text(r->text, t);
+    kl_row(l, KL_TYPE_SYMBOL, 0, 1, 2);
+    l->focus = 2;
+    return 1;
+}
+/* A call: who, and what is happening, as lines that cannot be chosen. kind: KL_CALL_*. 0: nothing to show. */
+static int kl_call(KlList* l, int kind, const char* who, const char* what) {
+    kl_head(l, KL_FORMAT_CALL, 4, kind, 2);
+    if (who && *who) kl_text(kl_row(l, KL_TYPE_TEXT, 1, 1, 0)->text, who);
+    if (what && *what) kl_text(kl_row(l, KL_TYPE_TEXT, 1, 1, 0)->text, what);
+    if (!l->rows) { kl_closed(l); return 0; }
+    return 1;
+}
+/* The phone's call list: a row for each entry, one of them in focus (from 0; kept inside the list). An entry
+ * without a text keeps its row, as "-", so that a row's number stays the entry's. 0: no entry. */
+static int kl_phone_list(KlList* l, const char* const* who, int n, int focus) {
+    kl_head(l, KL_FORMAT_PHONE_LIST, 3, 1, 2);
+    if (n <= 0) { kl_closed(l); return 0; }
+    if (n > KL_ROWS_MOST) n = KL_ROWS_MOST;
+    for (int i = 0; i < n; ++i) kl_text(kl_row(l, KL_TYPE_TEXT, 0, 1, 0)->text, who[i] && *who[i] ? who[i] : "-");
+    l->focus = (unsigned char)((focus < 0 ? 0 : focus >= n ? n - 1 : focus) + 1);
+    return 1;
+}
+
+static KlItem* kl_put(KlItem* it, int kind, unsigned v, const unsigned short* text) {
+    it->kind = (unsigned char)kind; it->v = (unsigned short)v; it->text = text;
+    return it + 1;
+}
+/* The three messages' contents for a list and its number. The count of items (KL_ITEMS_MOST at most). */
+static unsigned kl_content(const KlList* l, unsigned id, KlItem* out) {
+    static const unsigned short none[1] = {0};
+    KlItem* it = out;
+    it = kl_put(it, KL_WORD, 0, 0); it = kl_put(it, KL_BYTE, 0, 0);
+    for (unsigned i = 0; i < l->rows && i < KL_ROWS_MOST; ++i) {
+        const KlRow* r = &l->row[i];
+        it = kl_put(it, KL_WORD, i + 1, 0); it = kl_put(it, KL_BYTE, id, 0);
+        it = kl_put(it, KL_BYTE, r->type, 0); it = kl_put(it, KL_BYTE, r->fmt1, 0); it = kl_put(it, KL_BYTE, r->fmt2, 0);
+        it = kl_put(it, KL_TEXT, 0, r->text); it = kl_put(it, KL_BYTE, r->symbol, 0);
+    }
+    it = kl_put(it, KL_WORD, 0xffff, 0); it = kl_put(it, KL_BYTE, id, 0);
+    it = kl_put(it, KL_BYTE, 255, 0); it = kl_put(it, KL_BYTE, 255, 0); it = kl_put(it, KL_BYTE, 255, 0);
+    it = kl_put(it, KL_TEXT, 0, none); it = kl_put(it, KL_BYTE, 255, 0);
+    return (unsigned)(it - out);
+}
+static unsigned kl_position(const KlList* l, unsigned id, KlItem* out) {
+    KlItem* it = out;
+    it = kl_put(it, KL_BYTE, id, 0); it = kl_put(it, KL_WORD, l->rows, 0);
+    it = kl_put(it, KL_WORD, l->marked, 0); it = kl_put(it, KL_WORD, l->focus, 0);
+    return (unsigned)(it - out);
+}
+static unsigned kl_info(const KlList* l, unsigned id, KlItem* out) {
+    static const unsigned short none[1] = {0};
+    KlItem* it = out;
+    it = kl_put(it, KL_BYTE, id, 0); it = kl_put(it, KL_BYTE, l->format, 0);
+    it = kl_put(it, KL_BYTE, l->gauge, 0); it = kl_put(it, KL_WORD, l->gauge_value, 0);
+    it = kl_put(it, KL_TEXT, 0, none); it = kl_put(it, KL_TEXT, 0, none);
+    it = kl_put(it, KL_BYTE, l->e3, 0); it = kl_put(it, KL_BYTE, l->e4, 0); it = kl_put(it, KL_BYTE, l->e5, 0);
+    return (unsigned)(it - out);
+}
+/* The items as the bytes they make with text coding 0 (for the tests and for comparing with a trace). 0: no room. */
+static unsigned kl_bytes(const KlItem* it, unsigned n, unsigned char* out, unsigned cap) {
+    unsigned at = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned need = it[i].kind == KL_BYTE ? 1 : 2;
+        if (it[i].kind == KL_TEXT) { need = 3; for (const unsigned short* s = it[i].text; *s; ++s) need += 2; }
+        if (at + need > cap) return 0;
+        if (it[i].kind == KL_BYTE) out[at++] = (unsigned char)it[i].v;
+        else if (it[i].kind == KL_WORD) { out[at++] = (unsigned char)(it[i].v >> 8); out[at++] = (unsigned char)it[i].v; }
+        else {
+            out[at++] = 0;
+            for (const unsigned short* s = it[i].text; *s; ++s) { out[at++] = (unsigned char)(*s >> 8); out[at++] = (unsigned char)*s; }
+            out[at++] = 0; out[at++] = 0;
+        }
+    }
+    return at;
+}
+
+/* ---- what the cluster shows when ---- */
+/* A call goes over everything: while it rings or is being set up it is shown, while it is talked on nothing is;
+ * for KL_ENDED_MS after one ended that is said. Then the phone's call list, while it is open: the telephone key opens
+ * it, the wheel moves the focus (down is the next row), a push or the telephone key again calls the row in focus,
+ * and KL_LIST_MS after its last use it closes. Then the track, for KL_TRACK_MS after a media key. */
+enum { KL_TRACK_MS = 8000, KL_ENDED_MS = 3000, KL_LIST_MS = 8000 };
+enum { KL_SHOW_NONE = 0, KL_SHOW_TRACK = 1, KL_SHOW_CALL = 2, KL_SHOW_ENDED = 3, KL_SHOW_LIST = 4 };
+enum { KL_EV_NOT_OURS = 0, KL_EV_TAKEN = 1, KL_EV_OPENED = 2, KL_EV_DIAL = 3 };
+/* The phone's calls and list as libcicplay tells them (cpl_phone_view, cpl_paths.h). */
+struct KlPhone {
+    int call, direction;
+    const char* who;
+    unsigned ended;
+    const char* ended_who;
+    int recents;
+    const char* const* recent;
+    unsigned gen;                                      /* changes with the list: what a call's place is counted in */
+};
+struct KlState {
+    long track_until, ended_until, list_until;         /* a time in ms; meant only with its flag below */
+    unsigned char track, ended, list, ended_known;
+    unsigned ended_seen;
+    int focus, dial;
+};
+static void kl_state_clear(KlState* st) { unsigned char* p = (unsigned char*)st; for (unsigned i = 0; i < sizeof *st; ++i) p[i] = 0; }
+/* A time that has come ends its flag wherever it is looked at, not only in kl_decide: nothing may be the list's
+ * after its time because nobody happened to look. */
+static int kl_list_open(const KlState* st, long now) { return st->list && now - st->list_until < 0; }
+static void kl_list_close(KlState* st) { st->list = 0; }
+/* Something of ours has a time running: the cluster has to be looked after until it is over. */
+static int kl_needs_tick(const KlState* st) { return st->track || st->ended || st->list; }
+static int kl_dial_place(const KlState* st) { return st->dial; }
+/* The words of a call's screen, in the languages whose letters the cluster is known to have (Latin-1); the plugin's
+ * language numbers (cpl_i18n.h: 0 English, 1 German, 2 French, 3 Italian, 4 Spanish, 5 Dutch, 6 Portuguese). */
+enum { KL_WORD_INCOMING, KL_WORD_DIALLING, KL_WORD_ENDED, KL_WORDS, KL_WORD_LANGS = 7 };
+static const char* kl_word(int lang, int word) {
+    static const char* const t[KL_WORD_LANGS][KL_WORDS] = {
+        {"Incoming call", "Calling...", "Call ended"},
+        {"Eingehender Anruf", "Rufaufbau...", "Anruf beendet"},
+        {"Appel entrant", "Appel en cours...", "Appel termin\xc3\xa9"},
+        {"Chiamata in arrivo", "Chiamata in corso...", "Chiamata terminata"},
+        {"Llamada entrante", "Llamando...", "Llamada finalizada"},
+        {"Inkomende oproep", "Bellen...", "Oproep be\xc3\xabindigd"},
+        {"Chamada recebida", "A chamar...", "Chamada terminada"},
+    };
+    return t[lang >= 0 && lang < KL_WORD_LANGS ? lang : 0][word >= 0 && word < KL_WORDS ? word : 0];
+}
+/* A media key of ours went to the phone. */
+static void kl_ev_media(KlState* st, long now) { st->track = 1; st->track_until = now + KL_TRACK_MS; }
+static int kl_idle_list(const KlPhone* ph) { return ph && !ph->call && ph->recents > 0 && ph->recent; }
+static int kl_focus(const KlState* st, const KlPhone* ph) {
+    int n = ph->recents > KL_ROWS_MOST ? KL_ROWS_MOST : ph->recents;
+    return st->focus < 0 ? 0 : st->focus >= n ? n - 1 : st->focus;
+}
+/* The telephone key, pressed. KL_EV_NOT_OURS: as ever (a call, or no list from the phone); KL_EV_OPENED: the list is
+ * open now, and the key does what it did besides; KL_EV_DIAL: call the entry at kl_dial_place(), nothing else. */
+static int kl_ev_tel(KlState* st, long now, const KlPhone* ph) {
+    if (!kl_list_open(st, now)) st->list = 0;
+    if (!kl_idle_list(ph)) { st->list = 0; return KL_EV_NOT_OURS; }
+    if (st->list) { st->dial = kl_focus(st, ph); st->list = 0; return KL_EV_DIAL; }
+    st->list = 1; st->focus = 0; st->list_until = now + KL_LIST_MS;
+    st->ended = 0;                                     /* the key goes over a call's end being said */
+    return KL_EV_OPENED;
+}
+/* The scroll wheel: a message with its step (1 up, -1 down, 0 none), or a short push. KL_EV_NOT_OURS without an
+ * open list; KL_EV_TAKEN: it was the list's; KL_EV_DIAL: call the entry at kl_dial_place(). */
+static int kl_ev_wheel(KlState* st, long now, int step, int push, const KlPhone* ph) {
+    if (!kl_list_open(st, now)) st->list = 0;
+    if (!st->list) return KL_EV_NOT_OURS;
+    if (!kl_idle_list(ph)) { st->list = 0; return KL_EV_NOT_OURS; }
+    st->focus = kl_focus(st, ph);
+    if (push) { st->dial = st->focus; st->list = 0; return KL_EV_DIAL; }
+    if (step) { st->focus += step < 0 ? 1 : -1; st->focus = kl_focus(st, ph); }
+    st->list_until = now + KL_LIST_MS;
+    return KL_EV_TAKEN;
+}
+/* The list to show now, into out, and which it is (KL_SHOW_*; KL_SHOW_NONE: none, out is the closed one). ph: 0
+ * without the phone's calls (no calllist.on). lang: as kl_word. */
+static int kl_decide(KlState* st, long now, int lang, const KlPhone* ph, const char* title, const char* artist, int paused, KlList* out) {
+    if (st->track && now - st->track_until >= 0) st->track = 0;
+    if (st->ended && now - st->ended_until >= 0) st->ended = 0;
+    if (st->list && now - st->list_until >= 0) st->list = 0;
+    if (ph) {
+        if (!st->ended_known) { st->ended_known = 1; st->ended_seen = ph->ended; }
+        if (ph->ended != st->ended_seen) {             /* more of them: one ended; fewer: a new link counts anew */
+            if ((int)(ph->ended - st->ended_seen) > 0) { st->ended = 1; st->ended_until = now + KL_ENDED_MS; }
+            st->ended_seen = ph->ended;
+        }
+        if (ph->call) {
+            st->list = 0; st->ended = 0;
+            /* 1: ours is being sent; 3, connecting: ours going out, or one that came in and was accepted (no screen) */
+            int kind = ph->call == 2 ? KL_CALL_INCOMING : ph->call == 1 || (ph->call == 3 && ph->direction != 1) ? KL_CALL_DIALLING : 0;
+            if (kind && kl_call(out, kind, ph->who, kl_word(lang, kind == KL_CALL_INCOMING ? KL_WORD_INCOMING : KL_WORD_DIALLING)))
+                return KL_SHOW_CALL;
+            kl_closed(out);
+            return KL_SHOW_NONE;
+        }
+        if (st->ended && kl_call(out, KL_CALL_ENDED, ph->ended_who, kl_word(lang, KL_WORD_ENDED))) return KL_SHOW_ENDED;
+        if (st->list) {
+            if (!kl_idle_list(ph)) st->list = 0;
+            else {
+                st->focus = kl_focus(st, ph);
+                if (kl_phone_list(out, ph->recent, ph->recents, st->focus)) return KL_SHOW_LIST;
+            }
+        }
+    } else { st->list = 0; st->ended = 0; }
+    if (st->track && kl_track(out, title, artist, paused)) return KL_SHOW_TRACK;
+    kl_closed(out);
+    return KL_SHOW_NONE;
+}
+
+/* ---- what is on the cluster from us, and what to do about it ---- */
+/* The cluster shows the last list it got, ours or HmiMain's. While ours is meant to show and HmiMain has sent one
+ * since, ours goes again, KL_AGAIN_MOST times; then that showing is given up (HmiMain's list stays) until there is
+ * nothing to show or another kind of list is. A call list that is not on the cluster, because it did not go or was
+ * given up, is closed: the wheel and the telephone key are the list's only while it can be seen (kl_out_list_seen).
+ * Taking ours away is tried KL_CLOSE_TRIES times. */
+enum { KL_AGAIN_MOST = 2, KL_CLOSE_TRIES = 5 };
+enum { KL_DO_NOTHING = 0, KL_DO_SEND, KL_DO_CLOSE, KL_DO_FORGET, KL_DO_LOSE };
+enum { KL_SAY_NOTHING = 0, KL_SAY_SHOWN, KL_SAY_AGAIN, KL_SAY_TAKEN_AWAY, KL_SAY_FORGOT, KL_SAY_LOST, KL_SAY_CLOSE_GAVE_UP,
+       KL_SAY_LIST_NOT_SHOWN };
+struct KlOut {
+    unsigned char up, shown, again, close_fails, lost, again_now;
+    KlList sent;
+};
+static void kl_out_clear(KlOut* o) { unsigned char* p = (unsigned char*)o; for (unsigned i = 0; i < sizeof *o; ++i) p[i] = 0; }
+static int kl_out_list_seen(const KlOut* o) { return o->up && o->shown == KL_SHOW_LIST; }
+/* What to do now. show, want: kl_decide's; replaced: HmiMain has sent a list of its own since ours went. KL_DO_SEND:
+ * send want; KL_DO_CLOSE: send the closed list; KL_DO_FORGET, KL_DO_LOSE: send nothing. Then kl_out_done, always. */
+static int kl_out_plan(KlOut* o, int show, const KlList* want, int replaced) {
+    o->again_now = 0;
+    if (show == KL_SHOW_NONE) return !o->up ? KL_DO_NOTHING : replaced ? KL_DO_FORGET : KL_DO_CLOSE;
+    if (o->lost && o->lost == show) return KL_DO_NOTHING;
+    if (!o->up) return KL_DO_SEND;
+    if (replaced) {
+        if (o->again >= KL_AGAIN_MOST) return KL_DO_LOSE;
+        o->again_now = 1;
+        return KL_DO_SEND;
+    }
+    return kl_same(want, &o->sent) ? KL_DO_NOTHING : KL_DO_SEND;
+}
+/* What came of it (ok: the sending went). What to say about it: KL_SAY_*. */
+static int kl_out_done(KlOut* o, int plan, int ok, int show, const KlList* want, KlState* st) {
+    if (show == KL_SHOW_NONE) o->lost = 0;
+    if (plan == KL_DO_SEND) {
+        if (!ok) {
+            if (show != KL_SHOW_LIST) return KL_SAY_NOTHING;       /* tried again at the next look, while it is meant to show */
+            kl_list_close(st);
+            return KL_SAY_LIST_NOT_SHOWN;
+        }
+        int say = o->again_now ? KL_SAY_AGAIN : !o->up || o->shown != show ? KL_SAY_SHOWN : KL_SAY_NOTHING;
+        if (o->again_now) ++o->again;
+        else if (say == KL_SAY_SHOWN) o->again = 0;
+        o->up = 1; o->shown = (unsigned char)show; o->lost = 0; o->close_fails = 0;
+        kl_copy(&o->sent, want);
+        return say;
+    }
+    if (plan == KL_DO_CLOSE) {
+        if (!ok && ++o->close_fails < KL_CLOSE_TRIES) return KL_SAY_NOTHING;
+        o->up = 0; o->shown = KL_SHOW_NONE; o->close_fails = 0;
+        return ok ? KL_SAY_TAKEN_AWAY : KL_SAY_CLOSE_GAVE_UP;
+    }
+    if (plan == KL_DO_FORGET) { o->up = 0; o->shown = KL_SHOW_NONE; return KL_SAY_FORGOT; }
+    if (plan == KL_DO_LOSE) {
+        o->up = 0; o->shown = KL_SHOW_NONE; o->lost = (unsigned char)show;
+        if (show == KL_SHOW_LIST) kl_list_close(st);
+        return KL_SAY_LOST;
+    }
+    return KL_SAY_NOTHING;
+}
+#endif
