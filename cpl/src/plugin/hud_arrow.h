@@ -40,10 +40,10 @@ enum { HUDR_STREET = 2992, HUDR_STREET_IF_0 = 2820, HUDR_STREET_IF_SET = 2952 };
 /* More of what BMW's navigation creates in the cluster (createHUDInstancesForNavi, 0x089c8c98: "Bargraph",
  * "1.LaneGuidance", "2.LaneGuidance", "1.DecreasingArrow", "2.DecreasingArrow"), where it keeps their numbers
  * (0x089cda3a logs them as mBargraphInstanceID ...): 0 where the cluster made none. The two "DecreasingArrow" areas
- * are only read and logged: nothing is drawn into them. They belong to BMW's junction view (hud_full_frame): the
- * renderer's own log calls them IZ1 and IZ2 as it puts them in the frame (0x089ccb60), and it hides and clears them
- * when it draws a turn symbol (setManeuver 0x089d0cd0). Which part of that view goes into them was not read
- * through. BMW draws its lanes as vector graphics (CPLrHUDRenderer, 0x089c5320 actDrawLG: a background
+ * are only read and logged: nothing is drawn into them. They belong to BMW's junction view (hud_full_frame), which
+ * draws its way and the arrow into them and its roads into the symbols' areas (CPHUDIZRenderer keeps the four numbers
+ * at +3112 .. +3115). The renderer's own log calls them IZ1 and IZ2 as it puts them in the frame (0x089ccb60), and it
+ * hides and clears them when it draws a turn symbol (setManeuver 0x089d0cd0). BMW draws its lanes as vector graphics (CPLrHUDRenderer, 0x089c5320 actDrawLG: a background
  * and paths of points with a stroke and a fill, "drawing LR with %d points to instance %d"), which is not read yet. */
 enum { HUDR_BARGRAPH = 3012, HUDR_LANE1 = 3016, HUDR_LANE2 = 3020, HUDR_SHRINK1 = 3024, HUDR_SHRINK2 = 3028 };
 static unsigned hud_word(const unsigned char* p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
@@ -462,9 +462,8 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, in
  *    Through the above that is the junction at 62, 65 and a box of 1 .. 122, 8 .. 120. Another map's record may
  *    differ; the plugin cannot read it.
  *  - Photos of a 6WA cluster, measured against this file's own test arrow, show BMW's crossroads 121 wide and 114
- *    high, which is that box, but 6 lower (14 .. 128). The numbers of the code are used here. Not known: whether the
- *    photos' measure is off by that much or the cluster puts BMW's view lower (it may be in the "DecreasingArrow"
- *    areas, above; the picture here is in those of the symbols).
+ *    high, which is that box, but 6 lower (14 .. 128). The numbers of the code are used here; why the photos' measure
+ *    is lower by that much is not known. (BMW's roads are in the symbols' areas, as the picture here is.)
  * The picture here is put in the square in that box's middle and made as large as it (grow). */
 enum { HUD_IZ_X0 = 2, HUD_IZ_Y0 = 2, HUD_IZ_X1 = 256, HUD_IZ_Y1 = 238,        /* the map's box for the way and its arrow */
        HUD_IZ_MOVE_X = -65, HUD_IZ_MOVE_Y = -50, HUD_IZ_SCALE = 19, HUD_IZ_SCALE_OF = 40 };      /* 0.95, halved */
