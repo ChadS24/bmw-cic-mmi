@@ -4475,6 +4475,11 @@ static void* hud_look_thread(void*) {
             n = put_str(t, n, " shrinking arrows="); n = put_int(t, n, (int)hud_word(o + HUDR_SHRINK1));
             n = put_str(t, n, "/"); n = put_int(t, n, (int)hud_word(o + HUDR_SHRINK2));
             n = put_str(t, n, " (0: this cluster made none)"); t[n] = 0; clog(t);
+            n = put_str(t, 0, "cluster arrows: BMW's junction views coded="); n = put_int(t, n, (int)hud_word(o + HUDR_JV_CODED));
+            n = put_str(t, n, " frame 3="); n = put_int(t, n, (int)hud_word(o + HUDR_FRAME3));
+            n = put_str(t, n, " views="); n = put_int(t, n, (int)hud_word(o + HUDR_JV1));
+            n = put_str(t, n, "/"); n = put_int(t, n, (int)hud_word(o + HUDR_JV2));
+            n = put_str(t, n, " bar="); n = put_int(t, n, (int)hud_word(o + HUDR_BARGRAPH3)); t[n] = 0; clog(t);
         }
         n = put_str(t, 0, own ? "cluster arrows: areas from this cluster:" : "cluster arrows: areas not read:");
         n = put_str(t, n, " frame="); n = put_int(t, n, HUD_AREA); n = put_str(t, n, " arrow="); n = put_int(t, n, HUD_BUF_A);

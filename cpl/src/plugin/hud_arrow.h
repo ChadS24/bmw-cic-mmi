@@ -46,6 +46,12 @@ enum { HUDR_STREET = 2992, HUDR_STREET_IF_0 = 2820, HUDR_STREET_IF_SET = 2952 };
  * hides and clears them when it draws a turn symbol (setManeuver 0x089d0cd0). BMW draws its lanes as vector graphics (CPLrHUDRenderer, 0x089c5320 actDrawLG: a background
  * and paths of points with a stroke and a fill, "drawing LR with %d points to instance %d"), which is not read yet. */
 enum { HUDR_BARGRAPH = 3012, HUDR_LANE1 = 3016, HUDR_LANE2 = 3020, HUDR_SHRINK1 = 3024, HUDR_SHRINK2 = 3028 };
+/* BMW's third frame, "TopFrame3", with two "JunctionView" areas, a distance, a unit and a bar of its own: made only
+ * if +2964 is 1, which BMW's log calls mbHUDJunctionViewsCodedActive (createHUDInstancesForNavi; setRouteGuideState
+ * 0x089ca224). It takes the frame's place when a view is activated (0x089caa34: setVisibilityTopFrame3 0x089c7640,
+ * JunctionView1 / 2 0x089c718c / 0x089c70fc, Bargraph3 0x089c6fe8). What such a view shows was not read. Only read
+ * and logged here. */
+enum { HUDR_JV_CODED = 2964, HUDR_FRAME3 = 3052, HUDR_JV1 = 3064, HUDR_JV2 = 3068, HUDR_BARGRAPH3 = 3072 };
 static unsigned hud_word(const unsigned char* p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 static int hud_is_renderer(const unsigned char* o) {
     return hud_word(o) == HUDR_VPTR && hud_word(o + 24) == HUDR_VPTR24 && hud_word(o + 76) == HUDR_VPTR76;
