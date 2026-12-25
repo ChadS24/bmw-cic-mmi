@@ -43,28 +43,58 @@ enum { HUDR_STREET = 2992, HUDR_STREET_IF_0 = 2820, HUDR_STREET_IF_SET = 2952 };
  * are only read and logged: nothing is drawn into them. They belong to BMW's junction view (hud_full_frame), which
  * draws its way and the arrow into them and its roads into the symbols' areas (CPHUDIZRenderer keeps the four numbers
  * at +3112 .. +3115). The renderer's own log calls them IZ1 and IZ2 as it puts them in the frame (0x089ccb60), and it
- * hides and clears them when it draws a turn symbol (setManeuver 0x089d0cd0). BMW draws its lanes as vector graphics (CPLrHUDRenderer, 0x089c5320 actDrawLG: a background
- * and paths of points with a stroke and a fill, "drawing LR with %d points to instance %d"), which is not read yet. */
+ * hides and clears them when it draws a turn symbol (setManeuver 0x089d0cd0). BMW draws its lanes as vector graphics
+ * (CPLrHUDRenderer, 0x089c5320 actDrawLG: a background and paths of points with a stroke and a fill, "drawing LR with
+ * %d points to instance %d"); how it places them is read (hud_lane_box_for), the map's lane graphics are not. */
 enum { HUDR_BARGRAPH = 3012, HUDR_LANE1 = 3016, HUDR_LANE2 = 3020, HUDR_SHRINK1 = 3024, HUDR_SHRINK2 = 3028 };
 /* BMW's third frame, "TopFrame3", with two "JunctionView" areas, a distance, a unit and a bar of its own. It is for a
  * head-up display, not for the cluster's own display. Read in CicHighEceUsaSecond:
  *  - It is made only if +2964 is 1: the coding NCoding::gHMI::fJUNCTION_VIEW_HUD ("JUNCTION_VIEW_HUD active",
  *    0x089c69ec; mbHUDJunctionViewsCodedActive in the log of setRouteGuideState 0x089ca224).
- *  - The cluster tells which of its displays is in use (onKombi_DisplaySelectionUpdate 0x089cc790, a byte kept at
- *    +2976): 2 is "Kombi" in BMW's log, any other "HUD". Only with 3, which the code calls FCHUD, is a junction view
- *    shown (0x089cfbc8: "not showing MapviewerJV - FCHUD not selected"; its activation 0x089caa34: "transferred JV to
- *    deactivated FCHUD"), and one on show is taken away when the selection becomes another ("FCHUD de-selected").
+ *  - A junction view is shown only while the display in use (below) is 3, which the code calls FCHUD (0x089cfbc8:
+ *    "not showing MapviewerJV - FCHUD not selected"; its activation 0x089caa34: "transferred JV to deactivated
+ *    FCHUD"), and one on show is taken away when the selection becomes another ("FCHUD de-selected").
  *  - The view is a bitmap: BMW's map viewer makes it for the maneuver, it is compressed and sent to the view's area
  *    in packets ("sent JV packet %d of %d", 0x089cf4a0). The frame then takes the place of the one on show
  *    (setVisibilityTopFrame3 0x089c7640, JunctionView1 / 2 0x089c718c / 0x089c70fc, Bargraph3 0x089c6fe8).
  * So in a cluster's own display BMW never shows this frame, coded or not, and the phone's guidance has no such
- * picture: nothing is drawn into it here. It is read and logged, with the display in use. With a head-up display in
- * use (1 or 3) BMW also draws its turn symbols after another style ("HUDL7_rgs" for "rgs", if +2968 is 1); the sizes
- * in this file are those of the cluster's own display, and how the other differs was not read. */
-enum { HUDR_JV_CODED = 2964, HUDR_DISPLAY = 2976, HUDR_FRAME3 = 3052, HUDR_JV1 = 3064, HUDR_JV2 = 3068, HUDR_BARGRAPH3 = 3072 };
+ * picture: nothing is drawn into it here. It is read and logged. */
+enum { HUDR_JV_CODED = 2964, HUDR_FRAME3 = 3052, HUDR_JV1 = 3064, HUDR_JV2 = 3068, HUDR_BARGRAPH3 = 3072 };
 static unsigned hud_word(const unsigned char* p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 static int hud_is_renderer(const unsigned char* o) {
     return hud_word(o) == HUDR_VPTR && hud_word(o + 24) == HUDR_VPTR24 && hud_word(o + 76) == HUDR_VPTR76;
+}
+/* For which of the cluster's displays BMW's navigation draws. Read in CicHighEceUsaSecond:
+ *  - The cluster tells which of its displays is in use (onKombi_DisplaySelectionUpdate 0x089cc790), kept as a byte at
+ *    +2976: 2 is "Kombi" in BMW's log, any other "HUD". It is 0 from the start (0x089d1b90) until the cluster tells.
+ *  - +2968 is 1 if the car's product line is coded 7, "L7" (fPRODUKTLINIE, 0x089c6b54), else 0.
+ *  - The turn symbols' code tests "not 2" (drawRGS 0x089d2cb0 ..): for the cluster's own display twice as large and
+ *    moved by 63, 58; for another display moved by 52, 58, or with L7 1.18 by 1.1 as large and moved by 72, 28.
+ *  - The junction view and the lanes are told "1 or 3" (0x089cc7e4, by 0x089e7e44 to 0x089e0ffc and 0x089c49ec): so a
+ *    display not told yet (0), or one that is neither, has them as the cluster's own display has.
+ *  - Nothing else goes by the display: not the texts or the bar, and BMW's drawer keeps its size (0x089d5538 is
+ *    called by constructors only). The change between the two frames goes by it in one case only: with 3, while a
+ *    junction view (above) is on show or waiting, the frame stays (0x089cf744, 0x089ca224). 1 and 3 differ in
+ *    nothing else.
+ *  - What makes the cluster tell another display was not read; a driver who switches the head-up display on or off is
+ *    the likely cause.
+ * The pictures here follow it: hud_shape_for (hud_full_frame, hud_small_spot, hud_lane_box_for). */
+enum { HUDR_L7 = 2968, HUDR_DISPLAY = 2976, HUD_DISPLAY_BYTES = HUDR_DISPLAY - HUDR_L7 + 1 };
+enum { HUD_FOR_KOMBI = 0, HUD_FOR_HUD = 1, HUD_FOR_HUD_L7 = 2 };
+enum { HUD_LANES_KOMBI = 0, HUD_LANES_HUD = 1, HUD_LANES_HUD_L7 = 2, HUD_LANES_KOMBI_L7 = 3 };
+struct HudDisplay { unsigned char sel, l7; };
+static HudDisplay hud_display_at(const unsigned char* l7) {          /* the HUD_DISPLAY_BYTES from +2968 on */
+    HudDisplay d = {l7[HUDR_DISPLAY - HUDR_L7], (unsigned char)(hud_word(l7) == 1)};
+    return d;
+}
+static HudDisplay hud_display_from(const unsigned char* o) { return hud_display_at(o + HUDR_L7); }
+static int hud_display_pack(HudDisplay d) { return d.sel | d.l7 << 8; }
+static HudDisplay hud_display_of(int packed) { HudDisplay d = {(unsigned char)(packed & 255), (unsigned char)(packed >> 8 & 1)}; return d; }
+static int hud_symbols_for(HudDisplay d) { return d.sel == 2 ? HUD_FOR_KOMBI : d.l7 ? HUD_FOR_HUD_L7 : HUD_FOR_HUD; }
+static int hud_junction_for(HudDisplay d) { return d.sel != 1 && d.sel != 3 ? HUD_FOR_KOMBI : d.l7 ? HUD_FOR_HUD_L7 : HUD_FOR_HUD; }
+static int hud_lanes_for(HudDisplay d) {
+    if (d.sel != 1 && d.sel != 3) return d.l7 ? HUD_LANES_KOMBI_L7 : HUD_LANES_KOMBI;
+    return d.l7 ? HUD_LANES_HUD_L7 : HUD_LANES_HUD;
 }
 /* How that navigation reaches the terminal: renderer +2824 its device, there +1932 the SetVisibility function (number at +24),
  * there +172 the connection: +16 the block, +84 its instance, +18 the device's address (0x7fff: none yet). */
@@ -77,8 +107,11 @@ static int hud_address_from(const unsigned char* c, HudAddress* to) {
     to->block = c[16]; to->instance = c[84]; to->device = c[18] | (unsigned)c[19] << 8;
     return to->known = to->block == 0x82 && to->device && to->device != 0x7fff;
 }
-/* BMW's drawer (CPHUDRGSDrawer, a static object): the middle its arrows are drawn around, from the display's size (226 x 160
- * at the start: 59, 42). A point of BMW's arrow is the middle plus half its shape's coordinates. */
+/* BMW's drawer (CPHUDRGSDrawer, a static object): the middle its arrows are drawn around, from the display's size. Its
+ * constructor has 160 x 160 and 42, 42 (0x089d58c4); the junction renderer's then tells it 126 x 126 (0x089e550c), and
+ * the middle is a quarter of that, 31, 31, where the coding fGUIDING_KOMBI_HUD is 2, else half of it and 5, halved: 34, 34
+ * (setDisplayResolution 0x089d5538). The 226 x 160 is another drawer's, the lane renderer's own. A point of BMW's arrow
+ * is the middle plus half its shape's coordinates. */
 enum { HUDD_MIDDLE = 0x09feb9a8 + 556, HUDD_SIZE = 0x09feb9a8 + 616 };
 static int hud_middle_from(const unsigned char* m, HudAreas* to) {
     unsigned x = hud_word(m), y = hud_word(m + 4);
@@ -88,9 +121,13 @@ static int hud_middle_from(const unsigned char* m, HudAreas* to) {
     to->half = (unsigned char)(half < 38 ? half : 38);
     return 1;
 }
-/* That "middle" is where BMW's shapes begin: they go from 0 to the display's size, so on a head-up display (kind 2, 126 x 126,
- * 31, 31) they fill the square from 31 to 94 (as its circles, around 60, 65). The distance and its unit are outside of it:
- * ours around 31, 31 was drawn over them (17 Dec 2026). */
+/* A square for a picture where nothing better is known (a cluster of kind 2 whose frames or display were not read):
+ * the display's middle and a quarter of it, 32 .. 94 of 126. Ours around the drawer's "middle" 31, 31 was drawn over
+ * the distance and its unit (17 Dec 2026). BMW's own turn symbols are not in such a square: the map's symbol data
+ * (style record "rgs", the vectors of the archive's first XVP chunk) has them around their own origin, which the
+ * drawer puts at 62.5, 60 of 126 (twice as large, moved by 63, 58, halved, at 31), and a turn's arrow is turned about
+ * that origin in steps of 15 degrees and reaches 54 from it. A cluster with both frames is not drawn by this square:
+ * hud_full_frame and hud_small_spot. */
 static int hud_square_from(const unsigned char* size, HudAreas* to) {
     unsigned w = hud_word(size), h = hud_word(size + 4);
     if (w < 64 || w > 400 || h < 64 || h > 400) return 0;
@@ -425,20 +462,53 @@ static int hud_fit(int v, int mid2, int size, int to, int half) {
 }
 /* Where a picture goes: the square around the middle, or, small, the place of BMW's advance notice.
  * Far from a maneuver BMW's navigation shows two things in the small frame (photos of a 6WA cluster, 44 and 12 miles
- * before a maneuver): the maneuver itself as a small picture to the right of the distance, above the square (its
- * "Vorhinweis": symbols 0x22 .. 0x2c, drawn into the same area as the arrow and moved right by 2 to 7 units,
- * drawRGS 0x089d2be4, "PreAdvice ID %d moved right by %d units"), and in the square a large hollow arrow that points
- * to where the maneuver is. That arrow is not drawn here: the phone tells how far the maneuver is and what it is, not
- * where (0x5201 and 0x5202 have no position and no bearing), and an arrow that always pointed ahead would say
- * something that is not known. So far from the maneuver the square stays empty and the maneuver is the small picture.
- * Its place and size are measured in the photos, not read: with the arrow's square taken as 31 .. 94 of 126, the
- * small picture is about 27 wide around 91, 15: 0.9 of the square's half to the right of the middle, 1.5 above it,
- * 0.43 of its size. BMW shows its own only as its coding says (showVorhinweis); here it is there all the time the
- * small frame is. */
-enum { HUD_SMALL_X = 90, HUD_SMALL_Y = -150, HUD_SMALL_SIZE = 43 };       /* hundredths of the square's half */
+ * before a maneuver): the maneuver itself as a small picture to the right of the distance (its "Vorhinweis"), and
+ * under it a large hollow arrow that points to where the maneuver is. Both are one symbol of the map's data, number
+ * 11 (style record "rgs", read in the map and in the interpreter 0x0948d438): it moves up by 30, draws one of the
+ * small vectors 0x22 .. 0x2c, moves back, and draws a large arrow (vector 1, and vector 3 in a dark colour inside
+ * it) turned about 0, 14 by the direction the symbol carries, in steps of a sixteenth of a turn in the map's data.
+ * That this direction is the bearing to the maneuver is taken from the photos, not read. That arrow is not drawn here: the
+ * phone tells how far the maneuver is and what it is, not where (0x5201 and 0x5202 have no position and no bearing),
+ * and an arrow that always pointed ahead would say something that is not known.
+ * The small picture's place is that of BMW's small arrow "ahead" in frame 2 (vector 0x22, one path of 8 points,
+ * -9.8125 .. 10.25 across and -27.9375 .. 0 down):
+ *  - A symbol's vector is made twice as large, moved by 63, 58 (52, 58 where the display in use is not the cluster's
+ *    own; with L7 there 1.18 by 1.1 and 72, 28), halved and put at the drawer's middle, 31 (drawRGS 0x089d2be4;
+ *    hud_display_from). (The large arrow's two vectors can be moved 5 more for each point: not of concern here.)
+ *  - Frame 2's copy of a small vector is moved right by a number for each of its points, 7 for 0x22 ("PreAdvice ID
+ *    %d moved right by %d units", table 0x089d3388, in the loop over the points 0x089d3298 .. 0x089d3440): 56 here.
+ *  - So of 126 it is 80.7 .. 100.75 by 2.1 .. 30 (75.2 .. 95.25 across for the other display). The photos gave a
+ *    picture about 27 wide around 91, 15 before this was read.
+ *  - With L7 and another display than the cluster's own, BMW draws arrows of its own instead (0x089d6ea0). The one
+ *    for "ahead" has its points as numbers in its code (0x089d6d24), frame 2's 31 further right and 6 higher than
+ *    frame 1's: 91 .. 105 by 2 .. 21.
+ * BMW's other small vectors are other sizes and are moved by other numbers; the picture here is one square for all.
+ * BMW shows its own only as its coding says (showVorhinweis); here it is there all the time the small frame is. */
+enum { HUD_PRE_X0 = -157, HUD_PRE_X1 = 164, HUD_PRE_Y0 = -447, HUD_PRE_Y1 = 0, HUD_PRE_UNIT = 16,     /* vector 0x22, sixteenths */
+       HUD_PRE_UP = 30, HUD_PRE_RIGHT = 7 * 8, HUD_SYM_SCALE = 2, HUD_SYM_X = 63, HUD_SYM_X_HUD = 52, HUD_SYM_Y = 58 };
 struct HudSpot { int cx, cy, half; };
+static int hud_round_div(int n, int d) { return n >= 0 ? (n + d / 2) / d : -((-n + d / 2) / d); }
+static HudSpot hud_small_spot(int display_w, int display_h, int symbols_for) {
+    HudSpot s = {98, 12, 10};                              /* L7 and another display: BMW's own drawing, as sent */
+    if (symbols_for == HUD_FOR_HUD_L7) return s;
+    int move = HUD_PRE_UNIT * ((symbols_for == HUD_FOR_HUD ? HUD_SYM_X_HUD : HUD_SYM_X) + HUD_PRE_RIGHT);
+    int x0 = HUD_SYM_SCALE * HUD_PRE_X0 + move, x1 = HUD_SYM_SCALE * HUD_PRE_X1 + move;          /* sixteenths, not halved yet */
+    int y0 = HUD_SYM_SCALE * (HUD_PRE_Y0 - HUD_PRE_UNIT * HUD_PRE_UP) + HUD_PRE_UNIT * HUD_SYM_Y;
+    int y1 = HUD_SYM_SCALE * (HUD_PRE_Y1 - HUD_PRE_UNIT * HUD_PRE_UP) + HUD_PRE_UNIT * HUD_SYM_Y;
+    int w = x1 - x0, h = y1 - y0, unit = 2 * HUD_PRE_UNIT;                                         /* the halving */
+    s.cx = (display_w >> 2) + hud_round_div(x0 + x1, 2 * unit);
+    s.cy = (display_h >> 2) + hud_round_div(y0 + y1, 2 * unit);
+    s.half = ((w > h ? w : h) + 2 * unit - 1) / (2 * unit);
+    if (s.cy < s.half) s.cy = s.half;                      /* a display lower than BMW's: not above its edge */
+    return s;
+}
+/* That spot once the display was read (half 0: not); else the place measured in the photos from the square: 0.9 of its
+ * half to the right of the middle, 1.5 above it, 0.43 of its size. */
+static HudSpot g_hud_small = {0, 0, 0};
+enum { HUD_SMALL_X = 90, HUD_SMALL_Y = -150, HUD_SMALL_SIZE = 43 };       /* hundredths of the square's half */
 static HudSpot hud_spot(int small) {
     HudSpot s = {g_hud_at.cx, g_hud_at.cy, g_hud_at.half};
+    if (small && g_hud_small.half) return g_hud_small;
     if (small) {
         s.cx += g_hud_at.half * HUD_SMALL_X / 100; s.cy += g_hud_at.half * HUD_SMALL_Y / 100;
         s.half = g_hud_at.half * HUD_SMALL_SIZE / 100;
@@ -467,29 +537,41 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, in
     return next;
 }
 /* The turn picture in the full frame of a cluster with both frames (kind 2): in the box that BMW's own junction view has
- * there, which is larger than the square of its turn symbols (hud_square_from: 31 .. 94 of 126). Read in
- * CicHighEceUsaSecond and in the map:
+ * there, which is larger than the square above. Read in CicHighEceUsaSecond and in the map:
  *  - Near a maneuver BMW's navigation draws the junction and the way through it in place of the symbol (its "IZ":
- *    CPHUDIZRenderer, drawIZ 0x089e2f60, "switching to IZ-mode" 0x089e5a00). Each point is moved by -65, -50 and made
- *    0.95 as large (0x089e2e14 ..), then halved and put at the drawer's middle (0x089d52a8), which is a quarter of
- *    the display (0x089d5538): 31, 31 of 126. Its roundabout's circle is at 61, 65 as sent (0x089e1094).
- *  - The points come from the map: its style record "izview_kombi" (Road Map North America Premium 2023,
- *    MapBMWL6usArchive) has the junction at 130, 121 and keeps the way and its arrow inside 2, 2 .. 256, 238.
- *    Through the above that is the junction at 62, 65 and a box of 1 .. 122, 8 .. 120. Another map's record may
- *    differ; the plugin cannot read it.
- *  - Photos of a 6WA cluster, measured against this file's own test arrow, show BMW's crossroads 121 wide and 114
- *    high, which is that box, but 6 lower (14 .. 128). The numbers of the code are used here; why the photos' measure
- *    is lower by that much is not known. (BMW's roads are in the symbols' areas, as the picture here is.)
- * The picture here is put in the square in that box's middle and made as large as it (grow). */
-enum { HUD_IZ_X0 = 2, HUD_IZ_Y0 = 2, HUD_IZ_X1 = 256, HUD_IZ_Y1 = 238,        /* the map's box for the way and its arrow */
-       HUD_IZ_MOVE_X = -65, HUD_IZ_MOVE_Y = -50, HUD_IZ_SCALE = 19, HUD_IZ_SCALE_OF = 40 };      /* 0.95, halved */
-static int hud_iz(int v, int move, int middle) {
-    int n = (v + move) * HUD_IZ_SCALE, r = HUD_IZ_SCALE_OF / 2;
-    return middle + (n >= 0 ? (n + r) / HUD_IZ_SCALE_OF : -((-n + r) / HUD_IZ_SCALE_OF));
+ *    CPHUDIZRenderer, drawIZ 0x089e2f60, "switching to IZ-mode" 0x089e5a00). Each point is moved and then made
+ *    smaller (roads 0x089e2808, the way 0x089e4368, its arrow 0x089e1e8c, the same numbers in each), then halved and
+ *    put at the drawer's middle (0x089d52a8), which is a quarter of the display (0x089d5538): 31, 31 of 126.
+ *      the cluster's own display: moved by -65, -50, 0.95 as large (a roundabout -65, -45 and 0.9)
+ *      a head-up display:         moved by -68, -65, 0.92 x 0.95 as large (a roundabout -67, -60 and 0.85)
+ *      a head-up display, L7:     moved by 6, -80, 0.5 as wide and 0.56 as high (a roundabout -2, -78, 0.95 x 0.58)
+ *    Its roundabout's circle is sent at 61, 65, at 57, 58 or at 66, 43 (0x089e1094).
+ *  - The points come from the map: its style record "izview_kombi" (Road Map North America Premium 2023) has the
+ *    junction at 130, 121 and keeps the way and its arrow inside 2, 2 .. 256, 238; the record for an L7 head-up
+ *    display, "HUDL7_iz", has the same two. Through the above that is, of 126:
+ *      the cluster's own display: the junction at 62, 65, the box 1 .. 122 by 8 .. 120
+ *      a head-up display:         the junction at 58, 55, the box 2 .. 113 by 3 .. 107
+ *      a head-up display, L7:     the junction at 65, 42, the box 33 .. 97 by 9 .. 75
+ *    Another map's record may differ; the plugin cannot read it.
+ *  - Photos of a 6WA cluster's own display, measured against this file's own test arrow, show BMW's crossroads 121
+ *    wide and 114 high, which is that box, but 6 lower (14 .. 128). The numbers of the code are used here; why the
+ *    photos' measure is lower by that much is not known. (BMW's roads are in the symbols' areas, as the picture here
+ *    is.) BMW's turn symbol, which it shows where it has no junction view for the maneuver ("no IZ found or
+ *    showBargraph=false", 0x089e5a00), reaches about as far: 54 around 62.5, 60 (hud_square_from).
+ * The picture here is put in the square in that box's middle and made as large as it (grow); a roundabout's is not
+ * told apart. */
+enum { HUD_IZ_X0 = 2, HUD_IZ_Y0 = 2, HUD_IZ_X1 = 256, HUD_IZ_Y1 = 238 };       /* the map's box for the way and its arrow */
+struct HudIz { short move_x, move_y, scale_x, scale_y; };                     /* scale: thousandths, the halving in it */
+static const HudIz kHudIz[3] = {{-65, -50, 475, 475}, {-68, -65, 437, 437}, {6, -80, 250, 280}};       /* by HUD_FOR_... */
+/* As BMW's point function rounds (0x089d5268): the whole of middle + half the point, a half away from 0. */
+static int hud_iz(int v, int move, int scale, int middle) {
+    int t = middle * 1000 + (v + move) * scale;
+    return t >= 0 ? (t + 500) / 1000 : -((-t + 500) / 1000);
 }
-static void hud_full_frame(HudAreas* f, int display_w, int display_h) {
-    int x0 = hud_iz(HUD_IZ_X0, HUD_IZ_MOVE_X, display_w >> 2), x1 = hud_iz(HUD_IZ_X1, HUD_IZ_MOVE_X, display_w >> 2);
-    int y0 = hud_iz(HUD_IZ_Y0, HUD_IZ_MOVE_Y, display_h >> 2), y1 = hud_iz(HUD_IZ_Y1, HUD_IZ_MOVE_Y, display_h >> 2);
+static void hud_full_frame(HudAreas* f, int display_w, int display_h, int junction_for) {
+    const HudIz& z = kHudIz[junction_for == HUD_FOR_HUD || junction_for == HUD_FOR_HUD_L7 ? junction_for : HUD_FOR_KOMBI];
+    int x0 = hud_iz(HUD_IZ_X0, z.move_x, z.scale_x, display_w >> 2), x1 = hud_iz(HUD_IZ_X1, z.move_x, z.scale_x, display_w >> 2);
+    int y0 = hud_iz(HUD_IZ_Y0, z.move_y, z.scale_y, display_h >> 2), y1 = hud_iz(HUD_IZ_Y1, z.move_y, z.scale_y, display_h >> 2);
     f->cx = (short)((x0 + x1) / 2); f->cy = (short)((y0 + y1) / 2);
     f->half = (unsigned char)((x1 - x0 < y1 - y0 ? x1 - x0 : y1 - y0) / 2);
     f->grow = 1;
@@ -623,8 +705,9 @@ static void hud_bargraph(HudQueue* q, unsigned area, int value) {
  *    (drawLRVectorGraphic 0x089c590c). The arrows' 4 is not among them. Here: the surface in 3, the lanes in 7.
  *  - The points: BMW's lane drawer is told a display of 226 x 160 (0x089c62e0), whatever the cluster says of its own,
  *    and a point is x = middle + 15 + x' / 2, y = middle + 80 - y' / 2 (0x089d5994, "XY_LG"), the middle being a
- *    quarter of that display (0x089d5538, kind 2: 56, 40) and x', y' the map's lane graphic moved by 40 and -43.
- *    So the lanes count from the corner of an area of 226 x 160 and are low in it.
+ *    quarter of that display (0x089d5538, kind 2: 56, 40) and x', y' the map's lane graphic through the renderer's
+ *    matrix (hud_lane_box_for has it: moved and made larger, twice). So the lanes count from the corner of an area
+ *    of 226 x 160 and are low in it.
  * Where in it BMW's lanes are is measured, the map's graphics not being at hand: in a photo of a 6WA cluster they
  * are a strip about 196 wide, in the middle, from about 130 down to the lower edge: HUD_LANE_BOX.
  * CPLSET/lanes.txt sets another box ("x y width height").
@@ -636,9 +719,68 @@ static void hud_bargraph(HudQueue* q, unsigned area, int value) {
  * area's edges (the upper and the left one in the arrows' colour 4, the lower and the right one in 7) and six blocks
  * down its right side in the colours 2, 3, 4, 5, 6, 7 from the top. */
 #define HUD_LANE_BOX {15, 130, 196, 30}
-enum { HUD_LANE_W = 226, HUD_LANE_H = 160, HUD_LANE_SURFACE = 3, HUD_LANE_MARK = 7 };
+enum { HUD_LANE_W = 226, HUD_LANE_H = 160, HUD_LANE_SURFACE = 3, HUD_LANE_MARK = 7,
+       HUD_LANE_BOX_MIN_W = 12, HUD_LANE_BOX_MIN_H = 16 };         /* the least box that holds lanes (hud_lanes_draw) */
 struct HudLane { signed char status; unsigned char more; short angle, other[2]; };
 struct HudLaneBox { short x, y, w, h; };
+/* The lanes' box by the display BMW draws for. Read in CicHighEceUsaSecond (actDrawLG 0x089c5320, XY_LG 0x089d5994):
+ * BMW's lane renderer moves a point of the map's lane graphic and makes it larger, s (p + t), and does that twice,
+ * once itself and once more in the point function with the height turned over in between; then half of it is put at
+ * the middle 56, 40 with 15 and 80 added:
+ *      the cluster's own display: t = -43, 40 (with L7 -43, 150), s = 1.1
+ *      a head-up display:         t = -45, -45, s = 1
+ *      a head-up display, L7:     t = -45, -45, s = 0.76, and 7 and -47 added
+ * So a point p of the graphic is at a p + (x0, y0), with a = s s / 2, x0 = 56 + s (s + 1) tx / 2 + 15 and
+ * y0 = 40 + s (s - 1) ty / 2 + 80: below a in ten-thousandths and x0, y0 in thousandths, by HUD_LANES_... .
+ * The box measured in a cluster's own display (HUD_LANE_BOX) goes over to the head-up display by that, from the own
+ * display of the same car: of an L7 car to its head-up display, of another to its. Between the two own displays
+ * nothing is moved, though BMW's numbers differ by 6 down: whether the car the box was measured in is L7 is not known
+ * (plugin.log tells: "L7="). On an L7 car's head-up display BMW's lanes come out 14 high; ours need 16
+ * (HUD_LANE_BOX_MIN_H), so the box is that, with its lower edge kept (hud_lane_box_fit). */
+struct HudLaneMap { int a, x0, y0; };
+static const HudLaneMap kHudLaneMap[4] = {{6050, 21335, 122200}, {5000, 26000, 120000}, {2888, 47904, 77104}, {6050, 21335, 128250}};
+static int hud_lane_over(int v, int from0, int to0, int from_a, int to_a) {
+    int milli = (v * 1000 - from0) * to_a;                 /* at most 226000 x 6050: an int holds it */
+    milli = (milli >= 0 ? milli + from_a / 2 : milli - from_a / 2) / from_a + to0;
+    return milli >= 0 ? (milli + 500) / 1000 : -((-milli + 500) / 1000);
+}
+/* A box that holds lanes and is in BMW's lane area: not under the least size (the lower edge and the middle stay), not
+ * larger than the area, and moved into it. */
+static HudLaneBox hud_lane_box_fit(HudLaneBox b) {
+    if (b.w > HUD_LANE_W) b.w = HUD_LANE_W;
+    if (b.h > HUD_LANE_H) b.h = HUD_LANE_H;
+    if (b.h < HUD_LANE_BOX_MIN_H) { b.y = (short)(b.y - (HUD_LANE_BOX_MIN_H - b.h)); b.h = HUD_LANE_BOX_MIN_H; }
+    if (b.w < HUD_LANE_BOX_MIN_W) { b.x = (short)(b.x - (HUD_LANE_BOX_MIN_W - b.w) / 2); b.w = HUD_LANE_BOX_MIN_W; }
+    if (b.x < 0) b.x = 0;
+    if (b.y < 0) b.y = 0;
+    if (b.x + b.w > HUD_LANE_W) b.x = (short)(HUD_LANE_W - b.w);
+    if (b.y + b.h > HUD_LANE_H) b.y = (short)(HUD_LANE_H - b.h);
+    return b;
+}
+static HudLaneBox hud_lane_box_for(HudLaneBox own, int lanes_for) {
+    if (lanes_for != HUD_LANES_HUD && lanes_for != HUD_LANES_HUD_L7) return own;      /* a cluster's own display, or none */
+    const HudLaneMap& k = kHudLaneMap[lanes_for == HUD_LANES_HUD_L7 ? HUD_LANES_KOMBI_L7 : HUD_LANES_KOMBI];
+    const HudLaneMap& m = kHudLaneMap[lanes_for];
+    HudLaneBox b;
+    b.x = (short)hud_lane_over(own.x, k.x0, m.x0, k.a, m.a); b.y = (short)hud_lane_over(own.y, k.y0, m.y0, k.a, m.a);
+    b.w = (short)hud_lane_over(own.w, 0, 0, k.a, m.a); b.h = (short)hud_lane_over(own.h, 0, 0, k.a, m.a);
+    return hud_lane_box_fit(b);
+}
+/* All that goes by the display BMW's navigation draws for, each by BMW's own test for it (hud_display_from): the full
+ * frame's box and the lanes' box by "1 or 3", the small picture's spot by "not 2". half 0, small.half 0: BMW's display
+ * was not read, and neither is known. A box from lanes.txt is used as it is. */
+struct HudShape { short cx, cy; unsigned char half; HudSpot small; HudLaneBox lanes; };
+static HudShape hud_shape_for(HudDisplay d, int display_w, int display_h, HudLaneBox lane_own, int lane_user) {
+    HudShape s; s.cx = s.cy = 0; s.half = 0; s.small.cx = s.small.cy = s.small.half = 0;
+    if (display_w > 0 && display_h > 0) {
+        HudAreas f = g_hud_at;
+        hud_full_frame(&f, display_w, display_h, hud_junction_for(d));
+        s.cx = f.cx; s.cy = f.cy; s.half = f.half;
+        s.small = hud_small_spot(display_w, display_h, hud_symbols_for(d));
+    }
+    s.lanes = lane_user ? lane_own : hud_lane_box_for(lane_own, hud_lanes_for(d));
+    return s;
+}
 enum { HUD_LANES_MAX = 6, HUD_LANE_POLYS = 30, HUD_LANE_NONE = 1000, HUD_LANE_CELL = 30 };
 struct HudLanePicture { int n; unsigned char now; HudPoly p[HUD_LANE_POLYS]; unsigned char c[HUD_LANE_POLYS]; };   /* now: the colour of what is added next */
 static HudPoly* hud_lane_add(HudLanePicture* d) {
@@ -689,7 +831,7 @@ enum { HUD_TEST_BLOCKS = 6, HUD_TEST_POLYS = 4 + HUD_TEST_BLOCKS };
  * lanes are in it. */
 static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudLaneBox* b, int test) {
     const int W = HUD_LANE_W, H = HUD_LANE_H;
-    int lanes = n > 0 && b->w >= 12 && b->h >= 16;
+    int lanes = n > 0 && b->w >= HUD_LANE_BOX_MIN_W && b->h >= HUD_LANE_BOX_MIN_H;
     int from = lanes ? hud_lanes_from(l, n) : 0, m = !lanes ? 0 : n < HUD_LANES_MAX ? n : HUD_LANES_MAX;
     int cell = !m ? 0 : b->w / m < HUD_LANE_CELL ? b->w / m : HUD_LANE_CELL;
     int x0 = b->x + (b->w - cell * m) / 2, foot = b->y + b->h - 2, high = b->h - 4;
@@ -779,7 +921,7 @@ static int hud_lane_box_from(const char* s, HudLaneBox* to) {
         if (*s < '0' || *s > '9') return 0;
         for (v[i] = 0; *s >= '0' && *s <= '9'; ++s) { v[i] = v[i] * 10 + (*s - '0'); if (v[i] > 1000) return 0; }
     }
-    if (v[2] < 12 || v[3] < 16) return 0;
+    if (v[2] < HUD_LANE_BOX_MIN_W || v[3] < HUD_LANE_BOX_MIN_H) return 0;
     to->x = (short)v[0]; to->y = (short)v[1]; to->w = (short)v[2]; to->h = (short)v[3];
     return 1;
 }
