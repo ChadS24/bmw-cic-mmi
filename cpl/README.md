@@ -275,7 +275,10 @@ The feature checks the car before it does anything, and stays off if a check fai
 off, ...`). In practice the checks hold in `B1107-501-1123B` and in a build with the same code at the same places;
 reports and logs from other builds and other instrument clusters are welcome. With `CPLSET/arrowtest.on` a left arrow
 with "2" and then a right arrow with "1" show for 12 seconds each after a Connect, without a route: a test of the
-channel that needs no drive.
+channel that needs no drive. After them, for 20 seconds, the picture is a chart of the cluster's colours: a square
+for each colour number from 0 to 19, five in a row from the upper left (0 to 4, then 5 to 9, 10 to 14, 15 to 19), in
+a thin frame. A number the cluster has no colour for leaves its place empty. A photo of it, one by day and one by
+night, tells what each number looks like in that cluster; the frame is the square the plugin's pictures are put in.
 
 ### The two layouts
 
