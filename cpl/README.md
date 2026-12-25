@@ -298,7 +298,12 @@ there as a small picture to the right of the distance, and under it a large holl
 maneuver is. The plugin draws the small picture: the phone's maneuver, at the place and in the size BMW's has in
 photos of a 6WA cluster (measured there, not read from BMW's code). It does not draw the large arrow: the phone
 tells how far the maneuver is and what it is, not where, and an arrow that always pointed ahead would show something
-nobody knows. Near the maneuver the arrow is large, in the middle, as before. With `arrowtest.on` the test shows
+nobody knows. Near the maneuver the picture is large: in the box BMW's own junction view has in the full layout, 1
+to 122 across and 8 to 120 down of the cluster's 126. That box is read, not measured: BMW's code moves, shrinks and
+halves each point of its view (`CPHUDIZRenderer`), and the map's style data (`izview_kombi`) says where the way and
+its arrow may be. Photos of BMW's guidance show a crossroads of that size, 6 lower; the code's numbers are used.
+`plugin.log`: `cluster arrows: the full frame's picture, its middle across at 61`, `and down at 64`,
+`half its size 56`. With `arrowtest.on` the test shows
 both: a small left arrow beside a `2` in the small layout, then a large right arrow and a `1` in the full one
 (with `junction.on` at a crossroads).
 A cluster with one layout only is as it was: the large arrow all along.
@@ -306,13 +311,20 @@ A cluster with one layout only is as it was: the large arrow all along.
 ### The distance bar (`CPLSET/bar.on`)
 
 BMW's navigation shows a bar beside the turn's picture in the full layout: the cluster draws it, the navigation only
-says how full it is. With the switch `bar.on` (an empty file) the plugin does the same with the phone's distance: the
-bar is full where the full layout begins (450 m before the maneuver) and runs down to empty at the maneuver, as BMW's
-own does: in a photo of BMW's guidance 100 ft before a turn the top tenth of the bar is still white, and in a capture
-of BMW's navigation in an NBT car the value falls as the car drives. The command and its bytes are read from BMW's
-code and are the same in that capture; over which distance the CIC's navigation runs its bar down was not read (the
-NBT's: 320 m). `plugin.log`: `cluster bar: area 22` (or why not), `cluster bar: value of 255 ...`. Not seen in a car
-yet.
+says how full it is. With the switch `bar.on` (an empty file) the plugin does the same with the phone's distance, and
+counts it as BMW's navigation does (read from its code): when a maneuver's bar begins, the distance to it is the
+bar's range (at least 80 m); from then on the bar is filled to (distance - 5) / range, so it is full as it begins,
+falls evenly and is empty 5 m before the maneuver. A distance is taken only as it falls.
+
+Two things are the plugin's own, because the phone does not tell them. BMW's bar begins with its spoken main
+announcement (a table in its code: 400, 320 or 230 m, in its first row 800 or 1000 m); the plugin's begins as the full layout
+comes on show, 450 m before the maneuver or nearer, or with the next maneuver's picture, and there is no bar further
+away than that (BMW's has none before its announcement either). And BMW knows the next
+maneuver by its number; the plugin takes a distance that is 50 m or more further than the last as the next one.
+
+In a photo of BMW's guidance 100 ft before a turn the top tenth of the bar is still white, which fits. `plugin.log`:
+`cluster bar: area 22` (or why not), `cluster bar: begins, its range in metres ...`, `cluster bar: value of 255 ...`.
+Not seen in a car yet.
 
 ### Arrival time and distance in the on-board computer (`CPLSET/arrival.on`)
 
