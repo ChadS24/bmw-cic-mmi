@@ -449,6 +449,10 @@ struct cpl_location {
 #define CPL_JUNCTION_ON CPL_DIR "/junction.on"
 /* exists = the phone's arrival time and distance go to the cluster's on-board computer (kombi_obc.h; with arrows.on) */
 #define CPL_ARRIVAL_ON CPL_DIR "/arrival.on"
+/* exists = the cluster shows the playing track as BMW's skip list when a steering-wheel key skips or pauses (kombi_list.h) */
+#define CPL_TRACKLIST_ON CPL_DIR "/tracklist.on"
+/* exists = the cluster shows the phone's calls and its call list (kombi_list.h); the phone is asked for its list */
+#define CPL_CALLLIST_ON CPL_DIR "/calllist.on"
 /* Where the lanes are drawn in the cluster's lane area, if not where they are by default: "x y width height". */
 #define CPL_LANES_TXT CPL_DIR "/lanes.txt"
 /* HmiMain's CarData properties as libcicplay keeps them for the page (cicplay_car_text): their numbers are below

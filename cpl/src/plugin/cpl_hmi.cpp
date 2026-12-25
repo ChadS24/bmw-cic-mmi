@@ -728,6 +728,7 @@ static void visible_event(int vis) {
 #include "dark_mode.h"
 #include "hud_arrow.h"
 #include "kombi_obc.h"
+#include "kombi_list.h"
 #include "tui_key_scan.h"
 #include "cpl_buttons.h"
 #include "hsct_resolve.h"
@@ -774,6 +775,9 @@ static void* volatile g_nav_obj = 0;               /* HmiMain's CPxyNavigation, 
 static void car_tick(long);
 static void obc_tick(long);
 static int obc_owes();
+static void klist_tick(long);
+static int klist_owes();
+static void klist_poke();
 static void cds_tick(long);
 static int auto_is_shutdown();
 static void auto_fail_control(const char*);
@@ -2615,6 +2619,7 @@ static void auto_tick(void* app) {
         hud_tick(now);
         car_tick(now);
         obc_tick(now);
+        klist_tick(now);
         cds_tick(now);
     }
     {   /* player ended: tell the poll thread */
@@ -4710,7 +4715,7 @@ static void hud_install(void* self) {
 }
 /* Session end: the phone's guidance is over (cicplay), one more tick takes the arrow away. The wrapped entry stays: answers
  * may still come, and it only counts. */
-static void hud_restore() { if (g_hud_shown || g_hud_q.n || g_hud_dirty || obc_owes()) hmi_post(JOB_VOICE); }
+static void hud_restore() { if (g_hud_shown || g_hud_q.n || g_hud_dirty || obc_owes() || klist_owes()) hmi_post(JOB_VOICE); }
 
 /* ---- the car for the status page (net/cp_carstatus.h): fuel, trunk, convertible top ---- */
 /* Only read, every 2 s on the HMI thread, and only in the build whose code was read (fingerprints, vtables); range,
@@ -5018,6 +5023,154 @@ static void obc_tick(long now) {
     }
 }
 
+/* ---- the cluster's lists: the playing track (tracklist.on) ---- */
+/* kombi_list.h has the three messages of a list and where they were read. They are sent here as HmiMain's own code
+ * sends them: its stub of the cluster's lists (CStbKombiMiscFkts, kept by CPeerICWindow and made at the first use,
+ * 0x089ed408) has a function object for each of the three; a message is made with the code the arrows use (make, add,
+ * end), addressed by the stub's function (0x08d1c150, operation 12: Status), given the cluster's address as its
+ * target and sent (0x08d1c1c8), which is what HmiMain's notification does for each device that asked (0x08d1c298).
+ * The cluster's address is the one HmiMain's proxy of the cluster holds, as HmiMain itself takes it there to see
+ * whether the cluster has asked for the lists (0x08d1c558); the same is asked here, and without it nothing is sent.
+ * A text goes through HmiMain's writer (0x08d1f540), which knows the coding the stub is set to.
+ * HmiMain's own lists stay its own: nothing of its state is written, and its next list replaces ours on the cluster,
+ * as ours replaces its last. While ours is meant to show and HmiMain has sent one since, ours is sent again, twice
+ * at most. The block and the function's number are checked in every message before it goes.
+ * The track: with CPLSET/tracklist.on, for KL_TRACK_MS after a steering-wheel or panel key has sent the phone a
+ * media action (next, previous, play, pause), the cluster shows the phone's playing title between BMW's two arrows,
+ * and follows it while it shows. Titles are not logged. Read in B1107-501-1123S only. */
+static const HudCode kKlCode1123S[] = {
+    {0x089ed408UL, 0x78, 0x81e45002u},    /* CPeerICWindow's stub of the cluster's lists, made at the first call */
+    {0x08d1c150UL, 0x6a, 0xa8e8aacdu},    /* a stub's function: address a message (function, message, operation) */
+    {0x08d1c1c8UL, 0x50, 0xadfcf632u},    /* send it to the message's target (function, message) */
+    {0x08d1c558UL, 0x3e, 0x58254a0du},    /* has this device asked to be told of the function? (function, address) */
+    {0x08d1f540UL, 0x22, 0x3c8bc97du},    /* add a text in the stub's coding (message, characters, the most) */
+};
+enum { KL_CODE_STUB, KL_CODE_ADDRESS, KL_CODE_SEND, KL_CODE_ASKED, KL_CODE_TEXT };
+enum { KL_TICK_MS = 150, KL_TRACK_MS = 8000, KL_AGAIN_MOST = 2, KL_INFO_ID = 0x38 };
+static int g_kl_ok = 0, g_kl_track = 0;
+static unsigned long g_kl_vptr[3] = {0, 0, 0};         /* KIListInfo, KIListContent, KIListPosition */
+static int g_kl_up = 0, g_kl_again = 0, g_kl_fail = 0, g_kl_why = 0;
+static unsigned g_kl_id = 0, g_kl_hmi_id = 0;          /* our last list number; HmiMain's when ours went */
+static KlList g_kl_sent;
+static long g_kl_at = 0, g_kl_track_until = 0;
+static struct cpl_now_playing g_kl_np;                 /* .bss: zeroed, as cpl_meta_get_now_playing wants it first */
+static void klist_install(void* self) {
+    g_kl_ok = 0; g_kl_up = 0; g_kl_again = 0; g_kl_fail = 0; g_kl_why = 0; g_kl_at = 0; g_kl_track_until = 0;
+    g_kl_track = file_exists(CPL_TRACKLIST_ON);
+    if (!g_kl_track) { clog("cluster lists: off (no tracklist.on)"); return; }
+    unsigned long lo = self ? (unsigned long)dlsym(self, "_btext") : 0, hi = self ? (unsigned long)dlsym(self, "_fini") : 0;
+    static const char* const name[3] = {"_ZTVN17CStbKombiMiscFkts11CKIListInfoE", "_ZTVN17CStbKombiMiscFkts14CKIListContentE",
+                                        "_ZTVN17CStbKombiMiscFkts15CKIListPositionE"};
+    static const int hud[4] = {1, 3, 4, 6};                /* of kHudCode1123S: make, add two bytes, add a byte, end */
+    int ok = lo && hi > lo && g_car_ok && g_cc == kCarCode1123S;
+    for (unsigned i = 0; ok && i < IBA_N(kKlCode1123S); ++i)
+        ok = hud_code_in(kKlCode1123S[i].at, kKlCode1123S[i].bytes, lo, hi) &&
+             hud_fnv((const unsigned char*)kKlCode1123S[i].at, kKlCode1123S[i].bytes) == kKlCode1123S[i].fnv;
+    for (unsigned i = 0; ok && i < 4; ++i) {
+        const HudCode* c = &kHudCode1123S[hud[i]];
+        ok = hud_code_in(c->at, c->bytes, lo, hi) && hud_fnv((const unsigned char*)c->at, c->bytes) == c->fnv;
+    }
+    for (int i = 0; ok && i < 3; ++i) {
+        unsigned long* st = (unsigned long*)dlsym(self, name[i]);
+        g_kl_vptr[i] = st ? (unsigned long)(st + 2) : 0;
+        ok = st != 0;
+    }
+    g_kl_ok = ok;
+    if (!ok) clog("cluster lists: off: they need the HmiMain their code was read in (B1107-501-1123S)");
+    else clog("cluster lists: ready; the playing track with the steering wheel's media keys (tracklist.on)");
+}
+static void klist_say(int why) {
+    static const char* const t[] = {"", "cluster lists: no stub of the cluster's lists in HmiMain", "cluster lists: no connection to the cluster",
+                                    "cluster lists: the cluster has not asked HmiMain for lists", "cluster lists: a list did not go"};
+    if (why == g_kl_why) return;
+    g_kl_why = why;
+    if (why) clog(t[why]);
+}
+/* One of the three messages. 1: sent. */
+static int klist_msg(char* stub, int at, unsigned long vptr, unsigned fkt, unsigned target, const KlItem* it, unsigned n) {
+    char* fn = stub + at;
+    if (*(unsigned long*)fn != vptr || *(char**)(fn + 20) != stub) return 0;
+    unsigned long m[16] = {0};
+    ((void (*)(void*, int))kHudCode1123S[1].at)(m, -1);
+    int ok = ((int (*)(void*, void*, int))kKlCode1123S[KL_CODE_ADDRESS].at)(fn, m, KL_OP_STATUS);
+    unsigned char* h = (unsigned char*)m;
+    if (ok && (h[4] != KL_FBLOCK || *(unsigned short*)(h + 6) != fkt)) {   /* not the function that was read: nothing goes */
+        clog_val("cluster lists: off: the list's function has another number", *(unsigned short*)(h + 6));
+        clog_val("  expected", (int)fkt); clog_val("  in block", h[4]);
+        g_kl_ok = 0; ok = 0;
+    }
+    if (ok) *(unsigned short*)(h + 2) = (unsigned short)target;
+    for (unsigned i = 0; ok && i < n; ++i)
+        ok = it[i].kind == KL_BYTE ? ((int (*)(void*, unsigned))kHudCode1123S[4].at)(m, it[i].v)
+           : it[i].kind == KL_WORD ? ((int (*)(void*, unsigned))kHudCode1123S[3].at)(m, it[i].v)
+           : ((int (*)(void*, const unsigned short*, unsigned))kKlCode1123S[KL_CODE_TEXT].at)(m, it[i].text, KL_TEXT_MOST);
+    if (ok) ok = ((int (*)(void*, void*))kKlCode1123S[KL_CODE_SEND].at)(fn, m);
+    ((void (*)(void*))kHudCode1123S[6].at)(m);
+    return ok;
+}
+/* A list to the cluster: content, position, info, with a new number, as HmiMain sends its own. 1: all three went. */
+static int klist_send(const KlList* l) {
+    char* stub = (char*)((void* (*)())kKlCode1123S[KL_CODE_STUB].at)();
+    if (!stub) { klist_say(1); return 0; }
+    char* kp = obc_proxy();
+    if (!kp) { klist_say(2); return 0; }
+    unsigned target = *(unsigned short*)(kp + 0x38);
+    char* content = stub + KL_AT_CONTENT;
+    if (*(unsigned long*)content != g_kl_vptr[1] || !((int (*)(void*, unsigned))kKlCode1123S[KL_CODE_ASKED].at)(content, target)) { klist_say(3); return 0; }
+    KlItem it[KL_ITEMS_MOST];
+    unsigned id = kl_next_id(g_kl_id);
+    int ok = klist_msg(stub, KL_AT_CONTENT, g_kl_vptr[1], KL_FKT_CONTENT, target, it, kl_content(l, id, it)) &&
+             klist_msg(stub, KL_AT_POSITION, g_kl_vptr[2], KL_FKT_POSITION, target, it, kl_position(l, id, it)) &&
+             klist_msg(stub, KL_AT_INFO, g_kl_vptr[0], KL_FKT_INFO, target, it, kl_info(l, id, it));
+    g_kl_id = id;
+    g_kl_hmi_id = *(unsigned char*)(stub + KL_AT_INFO + KL_INFO_ID);
+    if (!ok) { if (g_kl_fail < 3) { ++g_kl_fail; klist_say(0); klist_say(4); } return 0; }
+    klist_say(0);
+    return 1;
+}
+/* HmiMain has sent a list of its own since ours went. */
+static int klist_replaced() {
+    char* stub = (char*)((void* (*)())kKlCode1123S[KL_CODE_STUB].at)();
+    return stub && *(unsigned char*)(stub + KL_AT_INFO + KL_INFO_ID) != g_kl_hmi_id;
+}
+static int klist_owes() { return g_kl_ok && g_kl_up; }
+/* A media key of ours went to the phone: the track shows for a while. */
+static void klist_poke() {
+    if (!g_kl_ok || !g_kl_track) return;
+    long now = mono_ms();
+    g_kl_track_until = now + KL_TRACK_MS;
+    if (!g_kl_track_until) g_kl_track_until = 1;
+}
+static void klist_tick(long now) {
+    if (!g_kl_ok) return;
+    int busy = g_cp_busy && g_cp_busy();
+    if (g_kl_at && now - g_kl_at < KL_TICK_MS && (busy || !g_kl_up)) return;      /* at once when the session is over */
+    g_kl_at = now ? now : 1;
+    KlList want;
+    int have = 0;
+    if (busy && g_kl_track && g_kl_track_until) {
+        if (now - g_kl_track_until >= 0) g_kl_track_until = 0;
+        else {
+            cpl_meta_get_now_playing(&g_kl_np);            /* -1: the writer holds it; what was read last stays */
+            have = g_kl_np.valid && kl_track(&want, g_kl_np.title, g_kl_np.artist, g_kl_np.state == CPL_PLAY_PAUSED);
+        }
+    }
+    if (!busy) g_kl_track_until = 0;
+    if (!have) {
+        if (!g_kl_up) return;
+        kl_closed(&want);
+        if (klist_replaced()) { g_kl_up = 0; clog("cluster lists: over; HmiMain's own list is there"); return; }   /* nothing of ours left to take away */
+        if (klist_send(&want) || !obc_proxy()) { g_kl_up = 0; clog("cluster lists: list taken away"); }
+        return;
+    }
+    int again = g_kl_up && klist_replaced() && g_kl_again < KL_AGAIN_MOST;
+    if (g_kl_up && kl_same(&want, &g_kl_sent) && !again) return;
+    if (!klist_send(&want)) return;
+    if (again) { ++g_kl_again; clog("cluster lists: sent again after a list of HmiMain's"); }
+    else if (!g_kl_up) { g_kl_again = 0; clog("cluster lists: the playing track shown"); }
+    g_kl_up = 1; kl_copy(&g_kl_sent, &want);
+}
+
 /* ---- every value of HmiMain's CarData service, for the status page's /cardata ---- */
 /* HmiMain makes what BMW's apps ask for as "CarData properties" (cds/CCarDataProperty.cpp): one object for each number
  * 1..94, made by a creator from a table that is filled once by the car's variant. The object follows its signals and
@@ -5277,8 +5430,10 @@ static void mfl_btn_release_held(MflBtnState* st, const char* tag, const char* w
         n = put_str(b, n, why); n = put_str(b, n, "), rc"); b[n] = 0; clog_val(b, rc);
     }
 }
+static int act_is_media(int act);
 static void btn_press_act(MflBtnState* st, int act, const char* tag) {
     st->swallowed = 1;
+    if (act_is_media(act)) klist_poke();                   /* the cluster shows the track for a while (tracklist.on) */
     if (act == CPL_ACT_KNOB_RIGHT || act == CPL_ACT_KNOB_LEFT) {          /* one step a press */
         int rc = g_cp_input(CICPLAY_IN_KNOB, act == CPL_ACT_KNOB_RIGHT ? 1 : -1, 0);
         clog_btn_action(tag, cpl_action_name(act), "", rc);
@@ -5504,7 +5659,7 @@ static void key_send(int which, int v) {
     }
     if (v != 1 && v != 2) return;
     int act = cpl_button_dir_action(btn_cfg(), which ? CPL_BTN_PANEL_SKIP : CPL_BTN_MFL_SKIP, v == 2);
-    if (act == CPL_ACT_NEXT || act == CPL_ACT_PREV) { key_forward(act == CPL_ACT_NEXT ? 1 : 2); return; }
+    if (act == CPL_ACT_NEXT || act == CPL_ACT_PREV) { key_forward(act == CPL_ACT_NEXT ? 1 : 2); klist_poke(); return; }
     if (act == CPL_ACT_STOCK || st->swallowed || !act_ready(act, cp_is_source())) return;
     btn_press_act(st, act, tag);
 }
@@ -6739,6 +6894,7 @@ static void keys_install() {
     hud_install(self);
     car_install(self);
     obc_install(self);
+    klist_install(self);
     cds_install(self);
     tuiv_install(self);
     gps_install(self);

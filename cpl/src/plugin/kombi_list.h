@@ -1,0 +1,190 @@
+/* The instrument cluster's lists: the playing track, a call, the phone's call list.
+ *
+ * The cluster draws the lists the head unit sends it. HmiMain serves them as MOST function block 0xCA
+ * ("KombiMiscFkts", its stub CStbKombiMiscFkts) and sends a list as three Status messages. Read in HmiMain
+ * B1107-501-1123S: the stub's constructor (0x089ee748) makes KIListInfo (function 0xC01) at +920, KIListContent
+ * (0xC02) at +1016 and KIListPosition (0xC03) at +1092, and CPeerICWindow::updateKombiMiscFkts (0x089ed4ac) sends
+ * content, position, info, in that order, with one new list number in all three.
+ *  - content (0x089efd00, a row: 0x089ef4a4): 0 (two bytes), 0; then for each row its number from 1 (two bytes), the
+ *    list number, the content type, text format 1, text format 2, the text (25 characters at most), the symbol; then
+ *    an end row: 0xffff, the list number, 255, 255, 255, an empty text, 255.
+ *  - position (0x089f00b0): the list number, the rows, the marked row, the row in focus (two bytes each; rows count
+ *    from 1, 0 is none).
+ *  - info (0x089eed28): the list number, the format, the telephone gauge, its value (two bytes), two texts, and
+ *    three choices (the last one 5 at most).
+ * A text goes in the coding the stub is set to; coding 0 is a 0, the characters as two bytes each, and two 0 bytes.
+ * Without a list HmiMain sends no row, the format 0 and the three choices 0: kl_closed().
+ *
+ * What the numbers mean is NOT in HmiMain's code: its screens take them from their layout data, which was not read.
+ * Its code only shows that text format 1 is 1 for a line that cannot be chosen (0x089eb210) and that the first choice
+ * is 4 for lines without a list. The rest is as the notes of the NBT Android Auto project have it from traces of an
+ * NBT's own lists on the same function block (docs/CLUSTER-LISTS.md there; the numbers only):
+ *    content type 2 a text row, 3 a symbol alone; text format 2 is 1 (2 on the skip list's top row);
+ *    format 3 the skip list, 8 the telephone's list, 9 a call; first choice 3 a list to choose from, 4 a few lines;
+ *    second choice 1, on the skip list 4, on a call 3 dialling / 2 incoming / 1 ended; third choice 2 telephone,
+ *    3 entertainment (the symbol at the top).
+ * Not seen in a car with a CIC. The telephone gauge is left off (0): its scale was not read. */
+#ifndef CPL_KOMBI_LIST_H
+#define CPL_KOMBI_LIST_H
+
+/* No C library here: the plugin's car build has none of its headers. */
+enum { KL_ROWS_MOST = 12, KL_TEXT_MOST = 25,
+       KL_FBLOCK = 0xCA, KL_FKT_INFO = 0xC01, KL_FKT_CONTENT = 0xC02, KL_FKT_POSITION = 0xC03, KL_OP_STATUS = 0x0C,
+       KL_AT_INFO = 920, KL_AT_CONTENT = 1016, KL_AT_POSITION = 1092 };
+enum { KL_TYPE_TEXT = 2, KL_TYPE_SYMBOL = 3 };
+enum { KL_FORMAT_CLOSED = 0, KL_FORMAT_SKIP = 3, KL_FORMAT_PHONE_LIST = 8, KL_FORMAT_CALL = 9 };
+enum { KL_CALL_ENDED = 1, KL_CALL_INCOMING = 2, KL_CALL_DIALLING = 3 };
+enum { KL_ID_FIRST = 0x80, KL_ID_LAST = 0xfe };        /* our list numbers; HmiMain counts its own up from where it is */
+
+struct KlRow { unsigned char type, fmt1, fmt2, symbol; unsigned short text[KL_TEXT_MOST + 1]; };
+struct KlList {
+    unsigned char format, gauge;
+    unsigned short gauge_value;
+    unsigned char e3, e4, e5;
+    unsigned char rows, marked, focus;                 /* marked, focus: a row from 1, 0 none */
+    KlRow row[KL_ROWS_MOST];
+};
+/* What goes into a message, in order: a byte, two bytes, or a text (0-ended, for HmiMain's own writer). */
+enum { KL_BYTE = 1, KL_WORD = 2, KL_TEXT = 3 };
+struct KlItem { unsigned char kind; unsigned short v; const unsigned short* text; };
+enum { KL_ITEMS_MOST = 2 + (KL_ROWS_MOST + 1) * 7 };
+
+/* UTF-8 into at most 25 characters, 0-ended. What the cluster cannot be given (beyond the basic plane, half pairs,
+ * broken bytes) is a '?', a control character a space. The count. */
+static unsigned kl_text(unsigned short* out, const char* utf8) {
+    unsigned n = 0;
+    const unsigned char* s = (const unsigned char*)utf8;
+    while (s && *s && n < KL_TEXT_MOST) {
+        unsigned c = *s++, more = 0, cp = c, low = 0;
+        if (c < 0x80) {}
+        else if ((c & 0xe0) == 0xc0) { more = 1; cp = c & 0x1f; low = 0x80; }
+        else if ((c & 0xf0) == 0xe0) { more = 2; cp = c & 0x0f; low = 0x800; }
+        else if ((c & 0xf8) == 0xf0) { more = 3; cp = c & 0x07; low = 0x10000; }
+        else cp = 0xffffffffu;                         /* a byte that starts nothing */
+        for (; more && cp != 0xffffffffu; --more) {
+            if ((*s & 0xc0) != 0x80) { cp = 0xffffffffu; break; }
+            cp = cp << 6 | (*s++ & 0x3f);
+        }
+        if (cp == 0xffffffffu || cp < low || cp > 0xffff || (cp >= 0xd800 && cp <= 0xdfff)) cp = '?';
+        if (cp < 0x20 || cp == 0x7f) cp = ' ';
+        out[n++] = (unsigned short)cp;
+    }
+    out[n] = 0;
+    return n;
+}
+/* A list is always made from all zeros (kl_closed), so two that would send the same bytes are the same bytes. */
+static void kl_closed(KlList* l) { unsigned char* p = (unsigned char*)l; for (unsigned i = 0; i < sizeof *l; ++i) p[i] = 0; }
+static void kl_copy(KlList* to, const KlList* from) {
+    unsigned char* p = (unsigned char*)to; const unsigned char* q = (const unsigned char*)from;
+    for (unsigned i = 0; i < sizeof *to; ++i) p[i] = q[i];
+}
+static int kl_same(const KlList* a, const KlList* b) {
+    const unsigned char* p = (const unsigned char*)a; const unsigned char* q = (const unsigned char*)b;
+    for (unsigned i = 0; i < sizeof *a; ++i) if (p[i] != q[i]) return 0;
+    return 1;
+}
+static unsigned char kl_next_id(unsigned id) { return (unsigned char)(id >= KL_ID_FIRST && id < KL_ID_LAST ? id + 1 : KL_ID_FIRST); }
+
+static KlRow* kl_row(KlList* l, int type, int cannot_choose, int fmt2, int symbol) {
+    if (l->rows >= KL_ROWS_MOST) return 0;
+    KlRow* r = &l->row[l->rows++];
+    r->type = (unsigned char)type; r->fmt1 = (unsigned char)(cannot_choose ? 1 : 0);
+    r->fmt2 = (unsigned char)fmt2; r->symbol = (unsigned char)symbol;
+    return r;
+}
+static void kl_head(KlList* l, int format, int e3, int e4, int e5) {
+    kl_closed(l);
+    l->format = (unsigned char)format; l->e3 = (unsigned char)e3; l->e4 = (unsigned char)e4; l->e5 = (unsigned char)e5;
+}
+/* The playing track as BMW's skip list: the title (without one, the artist) between the two arrows, in focus;
+ * "|| " before it while paused. 0: nothing to show. */
+static int kl_track(KlList* l, const char* title, const char* artist, int paused) {
+    const char* t = title && *title ? title : artist && *artist ? artist : 0;
+    kl_head(l, KL_FORMAT_SKIP, 4, 4, 3);
+    if (!t) { kl_closed(l); return 0; }
+    kl_row(l, KL_TYPE_SYMBOL, 0, 2, 1);
+    KlRow* r = kl_row(l, KL_TYPE_TEXT, 0, 1, 0);
+    if (paused) {
+        static const unsigned short mark[3] = {'|', '|', ' '};
+        unsigned short rest[KL_TEXT_MOST + 1];
+        unsigned n = kl_text(rest, t), keep = n > KL_TEXT_MOST - 3 ? KL_TEXT_MOST - 3 : n;
+        for (unsigned i = 0; i < 3; ++i) r->text[i] = mark[i];
+        for (unsigned i = 0; i < keep; ++i) r->text[3 + i] = rest[i];
+        r->text[3 + keep] = 0;
+    } else kl_text(r->text, t);
+    kl_row(l, KL_TYPE_SYMBOL, 0, 1, 2);
+    l->focus = 2;
+    return 1;
+}
+/* A call: who, and what is happening, as lines that cannot be chosen. kind: KL_CALL_*. 0: nothing to show. */
+static int kl_call(KlList* l, int kind, const char* who, const char* what) {
+    kl_head(l, KL_FORMAT_CALL, 4, kind, 2);
+    if (who && *who) kl_text(kl_row(l, KL_TYPE_TEXT, 1, 1, 0)->text, who);
+    if (what && *what) kl_text(kl_row(l, KL_TYPE_TEXT, 1, 1, 0)->text, what);
+    if (!l->rows) { kl_closed(l); return 0; }
+    return 1;
+}
+/* The phone's call list: a row for each entry, one of them in focus (from 0; kept inside the list). An entry
+ * without a text keeps its row, as "-", so that a row's number stays the entry's. 0: no entry. */
+static int kl_phone_list(KlList* l, const char* const* who, int n, int focus) {
+    kl_head(l, KL_FORMAT_PHONE_LIST, 3, 1, 2);
+    if (n <= 0) { kl_closed(l); return 0; }
+    if (n > KL_ROWS_MOST) n = KL_ROWS_MOST;
+    for (int i = 0; i < n; ++i) kl_text(kl_row(l, KL_TYPE_TEXT, 0, 1, 0)->text, who[i] && *who[i] ? who[i] : "-");
+    l->focus = (unsigned char)((focus < 0 ? 0 : focus >= n ? n - 1 : focus) + 1);
+    return 1;
+}
+
+static KlItem* kl_put(KlItem* it, int kind, unsigned v, const unsigned short* text) {
+    it->kind = (unsigned char)kind; it->v = (unsigned short)v; it->text = text;
+    return it + 1;
+}
+/* The three messages' contents for a list and its number. The count of items (KL_ITEMS_MOST at most). */
+static unsigned kl_content(const KlList* l, unsigned id, KlItem* out) {
+    static const unsigned short none[1] = {0};
+    KlItem* it = out;
+    it = kl_put(it, KL_WORD, 0, 0); it = kl_put(it, KL_BYTE, 0, 0);
+    for (unsigned i = 0; i < l->rows && i < KL_ROWS_MOST; ++i) {
+        const KlRow* r = &l->row[i];
+        it = kl_put(it, KL_WORD, i + 1, 0); it = kl_put(it, KL_BYTE, id, 0);
+        it = kl_put(it, KL_BYTE, r->type, 0); it = kl_put(it, KL_BYTE, r->fmt1, 0); it = kl_put(it, KL_BYTE, r->fmt2, 0);
+        it = kl_put(it, KL_TEXT, 0, r->text); it = kl_put(it, KL_BYTE, r->symbol, 0);
+    }
+    it = kl_put(it, KL_WORD, 0xffff, 0); it = kl_put(it, KL_BYTE, id, 0);
+    it = kl_put(it, KL_BYTE, 255, 0); it = kl_put(it, KL_BYTE, 255, 0); it = kl_put(it, KL_BYTE, 255, 0);
+    it = kl_put(it, KL_TEXT, 0, none); it = kl_put(it, KL_BYTE, 255, 0);
+    return (unsigned)(it - out);
+}
+static unsigned kl_position(const KlList* l, unsigned id, KlItem* out) {
+    KlItem* it = out;
+    it = kl_put(it, KL_BYTE, id, 0); it = kl_put(it, KL_WORD, l->rows, 0);
+    it = kl_put(it, KL_WORD, l->marked, 0); it = kl_put(it, KL_WORD, l->focus, 0);
+    return (unsigned)(it - out);
+}
+static unsigned kl_info(const KlList* l, unsigned id, KlItem* out) {
+    static const unsigned short none[1] = {0};
+    KlItem* it = out;
+    it = kl_put(it, KL_BYTE, id, 0); it = kl_put(it, KL_BYTE, l->format, 0);
+    it = kl_put(it, KL_BYTE, l->gauge, 0); it = kl_put(it, KL_WORD, l->gauge_value, 0);
+    it = kl_put(it, KL_TEXT, 0, none); it = kl_put(it, KL_TEXT, 0, none);
+    it = kl_put(it, KL_BYTE, l->e3, 0); it = kl_put(it, KL_BYTE, l->e4, 0); it = kl_put(it, KL_BYTE, l->e5, 0);
+    return (unsigned)(it - out);
+}
+/* The items as the bytes they make with text coding 0 (for the tests and for comparing with a trace). 0: no room. */
+static unsigned kl_bytes(const KlItem* it, unsigned n, unsigned char* out, unsigned cap) {
+    unsigned at = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned need = it[i].kind == KL_BYTE ? 1 : 2;
+        if (it[i].kind == KL_TEXT) { need = 3; for (const unsigned short* s = it[i].text; *s; ++s) need += 2; }
+        if (at + need > cap) return 0;
+        if (it[i].kind == KL_BYTE) out[at++] = (unsigned char)it[i].v;
+        else if (it[i].kind == KL_WORD) { out[at++] = (unsigned char)(it[i].v >> 8); out[at++] = (unsigned char)it[i].v; }
+        else {
+            out[at++] = 0;
+            for (const unsigned short* s = it[i].text; *s; ++s) { out[at++] = (unsigned char)(*s >> 8); out[at++] = (unsigned char)*s; }
+            out[at++] = 0; out[at++] = 0;
+        }
+    }
+    return at;
+}
+#endif

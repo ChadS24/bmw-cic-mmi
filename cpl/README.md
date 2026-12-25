@@ -329,6 +329,19 @@ be the time the cluster shows. Without a clock after 10 s of a route there is no
 **Not seen in a car yet.** Not known: what the cluster does with the last arrival time once the distance is taken
 back (BMW's code sends nothing for that).
 
+### The playing track in the cluster (`CPLSET/tracklist.on`)
+
+With BMW's own sources the cluster shows a short list when a steering-wheel key skips a track. With the switch
+`tracklist.on` (an empty file) the plugin shows the phone's playing title the same way: for 8 s after one of its media
+keys (next, previous, play, pause; steering wheel or panel) went to the phone, the title stands between BMW's two
+arrows, with `|| ` before it while paused, and follows the phone while it shows. Without a title the artist stands
+there. The list is sent as HmiMain sends its own (three messages of its function block for the cluster's lists);
+HmiMain's own lists are not touched, and the cluster shows whichever came last. `plugin.log`: `cluster lists: ready`,
+`... the playing track shown`, `... list taken away`, or why nothing went (`no connection to the cluster`, `the cluster
+has not asked HmiMain for lists`). Titles are not logged. Read in `B1107-501-1123S` only, off in any other build.
+**Not seen in a car yet.** What the list's format numbers mean is not in HmiMain's code (its screens take them from
+layout data); they are the ones the NBT Android Auto project's notes give for an NBT's own skip list.
+
 ### The junction's other roads (`CPLSET/junction.on`)
 
 BMW's navigation draws the junction ahead as its map has it. The phone does not tell that much, but it tells the
