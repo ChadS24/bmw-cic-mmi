@@ -316,7 +316,7 @@ yet.
 BMW's navigation draws the junction ahead as its map has it. The phone does not tell that much, but it tells the
 directions of the junction's other roads, and with the switch `junction.on` (an empty file) the turn's picture has
 them: a band for each, from where the turn is, with the way drawn over them. In a cluster where BMW draws its own
-way in colour 4 they have BMW's colour for a picture's other roads (9), grey by day. Only with a turn's picture and only where it is large (the full
+way in colour 4 they have the colour BMW's picture of a junction draws its roads in (3): the grey of the lanes' ground. Only with a turn's picture and only where it is large (the full
 layout, or a cluster with one layout). `plugin.log`: `cluster arrows: the junction's other roads, told by the phone`.
 The directions are taken as the way out is, clockwise from straight on; not seen in a car yet.
 

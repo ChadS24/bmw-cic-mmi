@@ -459,12 +459,17 @@ static void hud_full_frame(HudAreas* f, int display_h) {
 /* The other roads of the junction, with the turn's picture: BMW's own picture is the junction as its map has it, the
  * roads grey and the way white on them. The phone tells the roads' directions only (iAP2 0x5202 parameter 10,
  * JunctionElementAngle), so each is a band from where the turn is, as wide as the way, with the way drawn over them.
- * Their colour is BMW's for it: where it draws its own picture's way in 4, as in a cluster of kind 2, it draws the
- * picture's dark shapes, its other roads, in 9 (drawRGS 0x089d2be4: a path whose fill is 0x2828 or 0x2020 gets 9, any
- * other 4). In another cluster the roads have the way's colour and are told from it by being drawn first.
+ * Their colour is BMW's for them. Its picture of a junction is drawn by code of its own in CicHighEceUsaSecond, the
+ * roads by 0x089e2f60 and the way by 0x089e4368: the roads' lines in colour 3 and then once more in 2, the way in 4.
+ * A photo of it in a 6WA cluster, measured: the roads are the grey of the lanes' ground, which is 3 as well
+ * (HUD_LANE_SURFACE) and of the bar's empty part, with thin light edges; the way is white. So in a cluster where the
+ * way is 4 the roads are 3; the light edges are left out. In another cluster the roads have the way's colour and are
+ * told from it by being drawn first.
+ * (BMW's symbols have another rule, drawRGS 0x089d2be4: 9 for their dark shapes in such a cluster. The roads here were
+ * first given that 9: it is the symbols', not this picture's.)
  * The directions are taken as the way out is: clockwise from straight on. Left out: a road within 30 degrees of the
  * way out, and the road the car comes on. With CPLSET/junction.on. */
-enum { HUD_JUNCTION_ROADS = 6, HUD_ROAD_COLOUR = 9, HUD_ROAD_LONG = 30, HUD_ROAD_HALF = 6 };
+enum { HUD_JUNCTION_ROADS = 6, HUD_ROAD_COLOUR = 3, HUD_ROAD_LONG = 30, HUD_ROAD_HALF = 6 };
 static int hud_road_deg(int a) {
     a = ((a % 360) + 540) % 360 - 180;
     return a >= 0 ? (a + 7) / 15 * 15 : -((-a + 7) / 15 * 15);
