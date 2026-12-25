@@ -120,7 +120,7 @@ static int hud_areas_from(const unsigned char* o, int frame, HudAreas* to) {
     return 1;
 }
 enum { HUD_X0 = 48, HUD_X1 = 124, HUD_Y0 = 37, HUD_Y1 = 107 };
-enum { HUD_MAX_POLY = 14, HUD_MAX_CMD = 48, HUD_CMD_BYTES = 72 };
+enum { HUD_MAX_POLY = 24, HUD_MAX_CMD = 72, HUD_CMD_BYTES = 72 };
 /* A text command: the area (2), 0, the characters (2 each), 0 0. The road is cut shorter: how much the cluster's area
  * holds is not known here (BMW's navigation sends it whole and cuts as many characters as the cluster's answer says did
  * not fit, then sends it again). */
@@ -128,6 +128,7 @@ enum { HUD_TEXT_MAX = (HUD_CMD_BYTES - 5) / 2, HUD_STREET_MAX = 24 };
 
 struct HudPoly { int n; short xy[16]; };
 struct HudPicture { int n; HudPoly p[HUD_MAX_POLY]; unsigned char c[HUD_MAX_POLY]; };    /* c: its colour, 0 the area's own */
+enum { HUD_COLOUR_IS = 0x80 };                     /* in c: the colour is the rest of the byte, 0 too */
 struct HudCmd { unsigned short fkt; unsigned char len; unsigned char b[HUD_CMD_BYTES]; };
 struct HudQueue { int at, n; HudCmd c[HUD_MAX_CMD]; };
 
@@ -209,7 +210,8 @@ static void hud_poly(HudPicture* d, int n, const short* xy) {
     p->n = n < 8 ? n : 8;
 }
 enum { HUD_NOTHING, HUD_TURN, HUD_U_LEFT, HUD_U_RIGHT, HUD_ROUND, HUD_ARRIVE,
-       HUD_FORK, HUD_EXIT, HUD_MERGE, HUD_ARRIVE_SIDE, HUD_FERRY, HUD_KINDS };
+       HUD_FORK, HUD_EXIT, HUD_MERGE, HUD_ARRIVE_SIDE, HUD_FERRY, HUD_KINDS,
+       HUD_TEST_CHART = HUD_KINDS };               /* no maneuver's: the test's colour chart (hud_chart) */
 /* What to draw for the phone's maneuver kind (iAP2 0x5202 parameter 3); *deg: the turn, clockwise from straight on.
  *
  * The kind decides the picture and its side, as on the phone's own display. The angle of the way out (parameter 11) is the
@@ -432,7 +434,7 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, in
     hud_clear(q, next);
     int colour = -1;
     for (int i = 0; i < d->n; ++i) {
-        int want = d->c[i] ? d->c[i] : g_hud_at.colour;
+        int want = d->c[i] & HUD_COLOUR_IS ? d->c[i] & 0x7f : d->c[i] ? d->c[i] : g_hud_at.colour;
         if (want != colour) { colour = want; hud_u8(hud_cmd(q, 0x21b, next), colour); }
         HudCmd* c = hud_cmd(q, 0x21d, next);
         hud_u16(c, i + 1); hud_u8(c, 3); hud_u8(c, d->p[i].n);
@@ -455,6 +457,32 @@ static void hud_full_frame(HudAreas* f, int display_h) {
     f->cy = (short)(display_h / 2 + display_h / 8);
     f->half = (unsigned char)(2 * display_h / 5);
     f->grow = 1;
+}
+/* The test's colour chart (arrowtest.on): what each colour number is in this cluster, at one look. A square for each of
+ * the numbers 0 to 19, five in a row from the upper left (0 to 4, 5 to 9, 10 to 14, 15 to 19), in a thin frame in the
+ * area's own colour. A number the cluster has no colour for leaves its place empty, and the frame tells which place:
+ * it is the square a picture is put in (hud_spot), so the photo also shows where that square is.
+ * Twenty numbers: BMW's navigation in the CIC uses 2 to 7 and 9 (the lanes, its junctions, drawRGS); a cluster in an
+ * NBT car is told to take a colour's number up to 19 and, a 6WA, to show nothing from 12 on (valinet/nbt-aacp,
+ * docs/CLUSTER-HUDTERMINAL.md and CLUSTER-GUIDANCE.md, whose own colour test this follows). What a number looks like
+ * goes by day and by night. */
+enum { HUD_CHART_COLOURS = 20, HUD_CHART_ROW = 5 };
+static void hud_chart_rect(HudPicture* d, int c, int x0, int y0, int x1, int y1) {
+    if (d->n >= HUD_MAX_POLY) return;
+    HudPoly* p = &d->p[d->n]; d->c[d->n++] = (unsigned char)c;
+    p->xy[0] = (short)x0; p->xy[1] = (short)y0; p->xy[2] = (short)x1; p->xy[3] = (short)y0;
+    p->xy[4] = (short)x1; p->xy[5] = (short)y1; p->xy[6] = (short)x0; p->xy[7] = (short)y1;
+    p->n = 4;
+}
+static void hud_chart(HudPicture* d) {
+    d->n = 0;
+    for (int i = 0; i < HUD_MAX_POLY; ++i) d->c[i] = 0;
+    hud_chart_rect(d, 0, 0, 0, 100, 2); hud_chart_rect(d, 0, 0, 98, 100, 100);         /* the frame: 100 x 100 */
+    hud_chart_rect(d, 0, 0, 2, 2, 98); hud_chart_rect(d, 0, 98, 2, 100, 98);
+    for (int n = 0; n < HUD_CHART_COLOURS; ++n) {
+        int x = 4 + 19 * (n % HUD_CHART_ROW), y = 4 + 24 * (n / HUD_CHART_ROW);
+        hud_chart_rect(d, HUD_COLOUR_IS | n, x, y, x + 16, y + 20);
+    }
 }
 /* The other roads of the junction, with the turn's picture: BMW's own picture is the junction as its map has it, the
  * roads grey and the way white on them. The phone tells the roads' directions only (iAP2 0x5202 parameter 10,

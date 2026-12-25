@@ -4270,8 +4270,9 @@ static int hud_bmw() {
     return state;
 }
 /* Once per Connect with CPLSET/arrowtest.on, when the channel is ready and nobody guides: a left arrow with "2" in frame 2 for
- * 12 s, then a right arrow with "1" in frame 1. Which of them is seen tells which frame this cluster shows. */
-enum { HUD_TEST_MS = 12000, HUD_METRES_WAIT_MS = 1500 };
+ * 12 s, then a right arrow with "1" in frame 1. Which of them is seen tells which frame this cluster shows. Then for 20 s
+ * the colour chart (hud_chart) in place of the arrow, in frame 1 if the cluster has it: what its colour numbers are. */
+enum { HUD_TEST_MS = 12000, HUD_CHART_MS = 20000, HUD_METRES_WAIT_MS = 1500 };
 static HudAreas g_hud_own, g_hud_frames[2];        /* the frame for the guidance; both as read */
 /* The lanes (hud_arrow.h), with CPLSET/lanes.on: BMW's two lane areas as its navigation has their numbers, used only
  * while the guidance is in frame 1, whose they are (BMW takes its lanes away in frame 2: actRemoveLG, 0x089c6628); the
@@ -4520,13 +4521,19 @@ static void hud_tick(long now) {
     if (g_hud_test == 1 && g_cp_busy && g_cp_busy() && !hud_bmw() && hud_proxy(0)) { g_hud_test = 2; g_hud_test_at = now; clog("cluster arrows: test starts"); }
     if (g_hud_test == 1 && now - g_hud_test_at > 60000) { g_hud_test = 0; clog("cluster arrows: no test, the channel was not free for a minute"); }
     if (g_hud_test == 2) {
-        int frame = now - g_hud_test_at < HUD_TEST_MS ? 2 : now - g_hud_test_at < 2 * HUD_TEST_MS ? 1 : 0;
-        if (!frame) { g_hud_test = 0; clog("cluster arrows: test over"); if (g_hud_look == 2 && spawn(&hud_after_thread) != 0) clog("cluster arrows: state not read again"); }
+        long t = now - g_hud_test_at;
+        int step = t < HUD_TEST_MS ? 0 : t < 2 * HUD_TEST_MS ? 1 : t < 2 * HUD_TEST_MS + HUD_CHART_MS ? 2 : 3;
+        int frame = step == 0 ? 2 : step == 1 || g_hud_frames[0].area ? 1 : 2;      /* the chart: in frame 1 if there is one */
+        if (step == 3) { g_hud_test = 0; clog("cluster arrows: test over"); if (g_hud_look == 2 && spawn(&hud_after_thread) != 0) clog("cluster arrows: state not read again"); }
         else if (g_hud_frames[frame - 1].area) {
             use = &g_hud_frames[frame - 1];
-            want = 1; kind = HUD_TURN; deg = frame == 2 ? -90 : 90; g.type = 0; g.unit = 1;
-            g.roads = 2; g.road_angle[0] = -90; g.road_angle[1] = 0;      /* a crossroads, for junction.on */
+            want = 1; g.type = 0; g.unit = 1;
             g.distance[0] = (char)('0' + frame); g.distance[1] = 0;
+            if (step == 2) { kind = HUD_TEST_CHART; deg = 0; g.roads = 0; }
+            else {
+                kind = HUD_TURN; deg = frame == 2 ? -90 : 90;
+                g.roads = 2; g.road_angle[0] = -90; g.road_angle[1] = 0;  /* a crossroads, for junction.on */
+            }
         }
     }
     if (g_hud_at.area != use->area) {                      /* another frame: the one on show goes first */
@@ -4561,7 +4568,10 @@ static void hud_tick(long now) {
             unsigned roads = g_hud_junction && !small && kind == HUD_TURN ? hud_roads_sig(g.road_angle, g.roads) : 0;
             if (kind != g_hud_kind || deg != g_hud_deg || roads != g_hud_roads_sig) {
                 HudPicture d;
-                if (roads) hud_draw_roads(&d, kind, deg, g.road_angle, g.roads); else hud_draw(&d, kind, deg);
+                if (kind == HUD_TEST_CHART) hud_chart(&d);
+                else if (roads) hud_draw_roads(&d, kind, deg, g.road_angle, g.roads);
+                else hud_draw(&d, kind, deg);
+                if (kind == HUD_TEST_CHART) clog("cluster arrows: test, the colour chart: numbers 0 to 19, five in a row from the upper left, in a frame");
                 g_hud_buf = hud_picture(&g_hud_q, g_hud_buf, &d, small); g_hud_kind = kind; g_hud_deg = deg; g_hud_roads_sig = roads;
                 if (g_logs && roads) clog_val("cluster arrows: the junction's other roads, told by the phone", g.roads);
                 if (g_logs && small) clog("cluster arrows: the maneuver as the small picture beside the distance");
