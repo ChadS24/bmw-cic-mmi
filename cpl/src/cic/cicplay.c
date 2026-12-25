@@ -60,6 +60,7 @@
 #include "cp_mfi.h"
 #include "cpl_messages.h"
 #include "cpl_paths.h"
+#include "../plugin/dark_mode.h"
 #include "dsp_hooks.h"
 #include "file_writer.h"
 #include "input_latency.h"
@@ -67,6 +68,10 @@
 #include "cpl_oem_icon.h"
 #include "iap2/iap2.h"
 #include "cpl_meta_iap2.h"
+#include "iap2/iap2_wire.h"
+#include "net/cp_carstatus.h"
+#include "phone_status.h"
+#include "lane_guidance.h"
 #include "net/cp_net.h"
 #include "audio.h"
 #include "audio_dra300.h"
@@ -90,6 +95,11 @@ static volatile int g_stop = 0;
 static volatile int g_closed = 0;          /* the wired iAP2 link ended */
 static volatile int g_video_ready = 0;     /* codec configuration seen this session */
 static volatile int g_location_wanted = 0;
+/* The vehicle's status for the phone (iAP2 0xA100..0xA102, with CPLSET/vehiclestatus.on): the range in km and the
+ * fuel's reserve as the plugin tells them (cicplay_car, HMI thread), -1 not known; the worker sends them. */
+static volatile int g_vs_range = -1, g_vs_reserve = -1;
+static volatile int g_vs_wanted = 0;       /* the phone asked for them */
+static volatile int g_vs_dirty = 0;        /* 1 something changed, 2 the phone asked: all that is known */
 static volatile int g_request_ui = 0;      /* phone -> car requestUI (OEM exit icon tapped) */
 static volatile int g_call_mode = 0;       /* modesChanged appStateID==2 (phoneCall) */
 static volatile int g_telephony_open = 0;  /* stream 100 audio_type=="telephony" open */
@@ -101,6 +111,7 @@ static volatile enum airplay_state g_state = AIRPLAY_STATE_LISTENING;
  * not stay on "connecting" indefinitely. */
 #define AIRPLAY_CONNECT_MS 30000
 static volatile long long g_start_sent_ms;
+static volatile int g_dongle_lost; /* the last session ended because its Wi-Fi dongle was unplugged */
 /* Set once the phone has connected to AirPlay in this session. If it drops
  * back to LISTENING (e.g. an aborted pair-setup), the AIRPLAY_CONNECT_MS
  * timeout restarts so the page does not hang on "Waiting for the iPhone". */
@@ -124,6 +135,15 @@ static struct cp_wireless *g_wireless = NULL;
 static struct cp_stream *g_pending_bt_stream = NULL;
 static char g_bt_peer[24] = "";
 static volatile int g_bt_drop_req = 0;
+/* Which of several phones is here (under g_lock). The Wi-Fi shows a phone under an address of its own, so the first one
+ * to join after the Bluetooth link came is taken for the phone on that link, and remembered (bt_stack.h). */
+static uint8_t g_sta[6];
+static int g_sta_here, g_sta_fresh; /* fresh: joined as the first after the Bluetooth link */
+static int g_bt_waits_sta;
+/* What the phone itself said in AirPlay's SETUP (under g_lock): certain, unlike the guess above. */
+static char g_said_bt[18];
+static uint8_t g_said_wifi[6];
+static int g_said_has_wifi;
 
 /* ---------------- media: only while the plugin holds the route ---------------- */
 #define AUDIO_SLOTS 4                  /* stream types 100..103 */
@@ -176,6 +196,19 @@ static pthread_mutex_t g_video_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_audio_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_route_req = 0;       /* plugin: 1 = the CIC's video route is ours */
 static int g_route_on = 0;                 /* worker: what was last applied */
+/* Plugin (HMI thread): 1 while CarPlay's picture is (or is wanted) on screen, 0 while hidden
+ * (background audio, another source, CIC pages over CarPlay). Default 1 so an older plugin or
+ * standalone build keeps streaming as before. */
+static volatile int g_screen_visible = 1;
+static volatile int g_video_need_idr = 0;  /* drop non-IDR CarPlay frames after hiding until an IDR */
+#define HIDDEN_TAKE_DELAY_MS 1000
+#define MIRROR_SETTLE_MS 2500
+static int g_hidden_take_delay_ms = HIDDEN_TAKE_DELAY_MS;
+static int g_hidden_vis_was = 1;
+static long long g_hidden_since_ms = 0;
+static int g_hidden_took = 0;
+static volatile int g_mirror_session = 0;  /* 1 between on_mirror_session(1) and on_mirror_session(0) */
+static long long g_mirror_end_ms = 0;      /* mono_ms() when mirroring ended while hidden (under g_lock) */
 void cicplay_l1_release(const char *why);  /* rgb_route.c: L1 handed back, the camera bound back (idempotent) */
 static volatile int g_want_key_frame = 0;  /* an IDR is needed: the decoder has no references (KEY_FRAME_NEED) */
 static volatile int g_want_catch_up = 0;   /* an IDR would let the DSP drop what it is behind on (KEY_FRAME_CATCH_UP) */
@@ -229,6 +262,7 @@ static void sink_file(const char *line)
             close(fd);
             return;
         }
+        cp_fw_limit(g_log, CPL_LOGDIR "/cicplay.log");
     }
     if (g_log_lost) {
         char t[80];
@@ -390,6 +424,7 @@ static void wake_init(void)
 
 static void wake_worker(void)
 {
+    pthread_once(&g_wake_once, wake_init);
     pthread_mutex_lock(&g_wake_lock);
     g_wake = 1;
     pthread_cond_signal(&g_wake_cond);
@@ -400,6 +435,7 @@ static void wake_worker(void)
 static void worker_wait(long ms)
 {
     struct timespec ts;
+    pthread_once(&g_wake_once, wake_init);
     clock_gettime(CLOCK_MONOTONIC, &ts);
     ts.tv_sec += ms / 1000;
     ts.tv_nsec += (ms % 1000) * 1000000L;
@@ -512,37 +548,6 @@ static void screen_prio(struct screen_prio *p)
     }
 }
 
-static int on_video_wanted(void *user, int stream_type)
-{
-    (void)user;
-    if (stream_type != AIRPLAY_STREAM_MAIN_SCREEN)
-        return 0;
-    screen_prio(&g_screen_low);
-    return g_route_on && !g_mirror_live;   /* while mirroring, CarPlay's frames are not decrypted */
-}
-
-static void on_video_frame(void *user, int stream_type, const uint8_t *data, size_t len,
-                           uint64_t timestamp_ns)
-{
-    struct session *s = user;
-    (void)timestamp_ns;
-    if (stream_type != AIRPLAY_STREAM_MAIN_SCREEN)
-        return;
-    pthread_mutex_lock(&g_video_lock);
-    if (s->video && !g_mirror_live)   /* under the lock: on_mirror_stream switches the owner under it */
-        video_frame_length4(s->video, data, len);
-    pthread_mutex_unlock(&g_video_lock);
-}
-
-/* ---------------- screen mirroring callbacks (ap_mirror.h) ---------------- */
-
-static void gop_clear(void)
-{
-    g_gop_len = 0;
-    g_gop_n = 0;
-    g_gop_over = 0;
-}
-
 /* 1 if the access unit (4-byte NAL lengths) has an IDR slice. */
 static int au_has_idr(const uint8_t *data, size_t len)
 {
@@ -557,6 +562,49 @@ static int au_has_idr(const uint8_t *data, size_t len)
         pos += 4 + n;
     }
     return 0;
+}
+
+static int on_video_wanted(void *user, int stream_type)
+{
+    (void)user;
+    if (stream_type != AIRPLAY_STREAM_MAIN_SCREEN)
+        return 0;
+    screen_prio(&g_screen_low);
+    if (!g_route_on || !g_screen_visible || g_mirror_live) {
+        g_video_need_idr = 1;
+        return 0; /* undecrypted: picture hidden, route off, or mirroring owns the screen */
+    }
+    return 1;
+}
+
+static void on_video_frame(void *user, int stream_type, const uint8_t *data, size_t len,
+                           uint64_t timestamp_ns)
+{
+    struct session *s = user;
+    (void)timestamp_ns;
+    if (stream_type != AIRPLAY_STREAM_MAIN_SCREEN)
+        return;
+    pthread_mutex_lock(&g_video_lock);
+    if (s->video && !g_mirror_live && g_screen_visible) {
+        if (g_video_need_idr) {
+            if (!au_has_idr(data, len)) {
+                pthread_mutex_unlock(&g_video_lock);
+                return;
+            }
+            g_video_need_idr = 0;
+        }
+        video_frame_length4(s->video, data, len);
+    }
+    pthread_mutex_unlock(&g_video_lock);
+}
+
+/* ---------------- screen mirroring callbacks (ap_mirror.h) ---------------- */
+
+static void gop_clear(void)
+{
+    g_gop_len = 0;
+    g_gop_n = 0;
+    g_gop_over = 0;
 }
 
 /* Caller holds g_video_lock. */
@@ -641,6 +689,12 @@ static int key_frame_serve(struct session *s, struct airplay_server *airplay, lo
         mirror_replay(s);
         return 1;
     }
+    if (!g_screen_visible) {
+        g_want_catch_up = 0;
+        return 0;
+    }
+    if (airplay_screen_back_running(airplay))
+        return 0;
     if (!(g_want_key_frame || g_want_catch_up) || since < 500)
         return 0;
     g_want_key_frame = 0;
@@ -652,17 +706,91 @@ static int key_frame_serve(struct session *s, struct airplay_server *airplay, lo
     return 1;
 }
 
-/* Worker: while CarPlay's screen is being asked back after screen mirroring (airplay_screen_back, up to ~7 s, close
- * to the picture route's 8 s first-picture give-up), the route waits for it (cicplay_rgb_screen_wait); when the
- * asking ends, whether the screen stream is open says if it came back. */
+/* Worker: pauses the phone's screen stream (changeModes Main Screen Take -> phone sends TEARDOWN 110) once the
+ * CarPlay picture has been hidden for g_hidden_take_delay_ms, and gives Main Screen back at once on return
+ * (airplay_screen_return + forceKeyFrame). Debouncing avoids tearing down stream 110 on brief switches. */
+static void hidden_screen_reset(void)
+{
+    g_hidden_vis_was = g_screen_visible;
+    g_hidden_since_ms = 0;
+    g_hidden_took = 0;
+    pthread_mutex_lock(&g_lock);
+    g_mirror_end_ms = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void hidden_screen_tick(struct airplay_server *airplay, long long now_ms)
+{
+    if (!airplay || g_state != AIRPLAY_STATE_ACTIVE || !g_video_ready) {
+        if (g_state != AIRPLAY_STATE_ACTIVE)
+            hidden_screen_reset();
+        return;
+    }
+    int vis = g_screen_visible;
+    if (vis) {
+        long long mirror_end = 0;
+        pthread_mutex_lock(&g_lock);
+        mirror_end = g_mirror_end_ms;
+        g_mirror_end_ms = 0;
+        pthread_mutex_unlock(&g_lock);
+        if (!g_hidden_vis_was || g_hidden_took || mirror_end > 0) {
+            int took = g_hidden_took;
+            g_hidden_vis_was = 1;
+            g_hidden_since_ms = 0;
+            g_hidden_took = 0;
+            if (!g_mirror_session && !g_mirror_live) {
+                if (took || mirror_end > 0 || !airplay_screen_active(airplay)) {
+                    int delay_ms = 0;
+                    if (mirror_end > 0) {
+                        long long rem = MIRROR_SETTLE_MS - (now_ms - mirror_end);
+                        if (rem > 0)
+                            delay_ms = (int)rem;
+                    }
+                    int rc = airplay_screen_return(airplay, delay_ms);
+                    g_want_key_frame = 1;
+                    LOGI(TAG, "picture visible again: returning Main Screen (delay %d ms, rc %d)", delay_ms, rc);
+                } else {
+                    g_want_key_frame = 1;
+                    LOGI(TAG, "picture visible again: stream 110 still open, requesting key frame");
+                }
+            }
+        }
+        return;
+    }
+    if (g_hidden_vis_was) {
+        g_hidden_vis_was = 0;
+        g_hidden_since_ms = now_ms ? now_ms : 1;
+        if (airplay_screen_back_running(airplay))
+            airplay_screen_back_cancel(airplay);
+    } else if (!g_hidden_since_ms) {
+        g_hidden_since_ms = now_ms ? now_ms : 1;
+    }
+    if (!g_hidden_took && !g_mirror_session && !g_mirror_live &&
+        now_ms - g_hidden_since_ms >= g_hidden_take_delay_ms) {
+        if (airplay_screen_active(airplay)) {
+            if (airplay_take_screen(airplay, true, "Display hidden") == 0) {
+                g_hidden_took = 1;
+                LOGI(TAG, "picture hidden for %lld ms: took Main Screen to pause phone video",
+                     now_ms - g_hidden_since_ms);
+            } else {
+                g_hidden_since_ms = now_ms ? now_ms : 1; /* rate-limit retry */
+            }
+        }
+    }
+}
+
+/* Worker: while CarPlay's screen is being asked back (after mirroring or hidden display) or while the display is
+ * intentionally hidden, the picture route waits for it (cicplay_rgb_screen_wait) so it does not trip no-picture
+ * timeouts; when the wait ends, whether the screen stream is open says if it came back. */
 static int g_screen_back_was;
 static void screen_back_watch(struct airplay_server *airplay)
 {
-    int running = airplay_screen_back_running(airplay);
-    if (running == g_screen_back_was)
+    int waiting = airplay_screen_back_running(airplay) ||
+                  (!g_screen_visible && !g_mirror_live && g_video_ready);
+    if (waiting == g_screen_back_was)
         return;
-    g_screen_back_was = running;
-    cicplay_rgb_screen_wait(running, !running && airplay && airplay_screen_active(airplay));
+    g_screen_back_was = waiting;
+    cicplay_rgb_screen_wait(waiting, !waiting && airplay && airplay_screen_active(airplay));
 }
 
 /* A mirroring stream started or ended: the DSP stream is opened anew (video_open: L1's window back to full until the
@@ -778,6 +906,9 @@ static void on_mirror_session(void *user, int on)
     struct airplay_server *ap;
     pthread_mutex_lock(&g_lock);
     ap = g_airplay;
+    g_mirror_session = on ? 1 : 0;
+    if (on)
+        g_mirror_end_ms = 0;
     pthread_mutex_unlock(&g_lock);
     if (on) {
         if (ap)
@@ -797,6 +928,14 @@ static void on_mirror_session(void *user, int on)
         LOGI(TAG, "mirroring session up: CarPlay main screen %s after %d ms",
              airplay_screen_active(ap) ? "still open" : "released", waited);
     } else if (ap && !g_stop && !g_closed) {
+        if (!g_screen_visible) {
+            pthread_mutex_lock(&g_lock);
+            g_mirror_end_ms = mono_ms();
+            pthread_mutex_unlock(&g_lock);
+            LOGI(TAG, "mirroring session ended while display hidden: Main Screen kept taken");
+            wake_worker();
+            return;
+        }
         (void)airplay_screen_back(ap);
         g_want_key_frame = 1;
         wake_worker();
@@ -1132,18 +1271,506 @@ static void on_iap2_stage(void *user, enum iap2_link link, enum iap2_stage stage
     }
 }
 
+static void rg_link_closed(enum iap2_link link);
+static void phone_link_closed(enum iap2_link link);
 static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reason reason,
                            const char *detail)
 {
     (void)user;
     LOGI(TAG, "iap2[%d] closed: %s (%s)", (int)link, iap2_close_reason_name(reason), detail);
     cpl_meta_link_closed(link);
+    rg_link_closed(link);
+    phone_link_closed(link);
     if (link == IAP2_LINK_USB) {
         pthread_mutex_lock(&g_lock);
         snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_IAP2_ENDED); /* the reason: logged above */
         pthread_mutex_unlock(&g_lock);
         g_closed = 1;
     }
+}
+
+/* ---- route guidance ----
+ * 0x5202: one maneuver of the route: 1 its number, 3 its kind, 4 the road after it (we declared 64 for it in the
+ * identification, MaxAfterManeuverRoadNameLength), 8 the side of the road (1 left), 11 the way out's angle.
+ * 0x5201: 1 the state (0 none, 2 arrived), 10 / 11 / 12 the distance to the next maneuver (m, as text, its unit), 13 the
+ * numbers of the next maneuvers. The phone sends a whole route's maneuvers again when it changes. A maneuver is kept in
+ * the slot of its number modulo RG_MANEUVERS, with its number: a long route has more than RG_MANEUVERS of them, and the
+ * phone keeps us to 8 ahead (MaxGuidanceManeuverStorageCapacity). */
+#define RG_MANEUVERS 64
+struct rg_maneuver {
+    uint16_t index;
+    uint8_t known, type, has_angle, left;
+    int16_t angle;
+    char road[CPL_ROAD_BYTES];
+};
+static pthread_mutex_t g_rg_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct rg_maneuver g_rg[RG_MANEUVERS];
+static int g_rg_state, g_rg_next = -1, g_rg_unit;
+static long g_rg_metres = -1;                       /* to the next maneuver, -1 not told */
+static char g_rg_distance[12];
+static int g_rg_road_told;                          /* the log said once per session whether roads come */
+static int g_rg_link = -1;                          /* the iAP2 link the guidance came from, -1 none yet */
+/* The route's destination and what is left to it, for the status page (phone_status.h): kept and cleared with the
+ * guidance. */
+static struct cpl_route g_rg_route = {-1, -1, -1, "", ""};
+static int g_rg_route_told;                         /* the log said once per session that it comes */
+/* The lane pictures the phone has sent (0x5204, lane_guidance.h; only with CPLSET/lanes.on), each in the place of
+ * its number; which one is current, and whether it is to be shown, the route guidance update says (0x5201: 16, 18). */
+#define RG_LANE_PICTURES 8
+static struct cpl_lane_picture g_rg_lanes[RG_LANE_PICTURES];
+static int g_rg_lane_now = -1, g_rg_lane_show, g_rg_lanes_set, g_rg_lanes_told;
+
+static void rg_lanes_clear_locked(void)
+{
+    int i;
+    for (i = 0; i < RG_LANE_PICTURES; i++)
+        cpl_lanes_clear(&g_rg_lanes[i]);
+    g_rg_lane_now = -1;
+    g_rg_lane_show = 0;
+    g_rg_lanes_set = 1;
+    g_rg_lanes_told = 0;
+}
+
+static void rg_clear_locked(void)
+{
+    memset(g_rg, 0, sizeof(g_rg));
+    g_rg_state = g_rg_unit = 0;
+    g_rg_next = -1;
+    g_rg_metres = -1;
+    g_rg_distance[0] = '\0';
+    g_rg_road_told = 0;
+    g_rg_link = -1;
+    cpl_route_clear(&g_rg_route);
+    g_rg_route_told = 0;
+    cp_carstatus_route(NULL, 0);
+    rg_lanes_clear_locked();
+}
+
+static void rg_clear(void)
+{
+    pthread_mutex_lock(&g_rg_lock);
+    rg_clear_locked();
+    pthread_mutex_unlock(&g_rg_lock);
+}
+
+/* An iAP2 link ended: the guidance goes with the link it came from, as the now playing data does
+ * (cpl_meta_link_closed). With wireless CarPlay the Bluetooth link can end while the tunnel's guidance goes on. */
+static void rg_link_closed(enum iap2_link link)
+{
+    pthread_mutex_lock(&g_rg_lock);
+    if (g_rg_link < 0 || g_rg_link == (int)link)
+        rg_clear_locked();
+    pthread_mutex_unlock(&g_rg_lock);
+}
+
+/* A road's name (UTF-8), cut at a character's start if it does not fit; with or without the phone's terminator. */
+static void rg_road(const struct iap2_param *p, char *out, size_t size)
+{
+    size_t n = p->len;
+    if (n && p->data[n - 1] == 0)
+        n--;
+    if (n > size - 1) {
+        n = size - 1;
+        while (n && (p->data[n] & 0xC0) == 0x80)
+            n--;
+    }
+    memcpy(out, p->data, n);
+    out[n] = '\0';
+}
+
+static void rg_update(enum iap2_link link, uint16_t id, const uint8_t *body, size_t len)
+{
+    struct iap2_param p;
+    uint16_t v;
+    uint8_t b;
+    int road_told = -1;                             /* -1 nothing to say, else the road's length in bytes */
+    struct cpl_route route;
+    int route_told = 0, route_page = 0;             /* the page: 1 the route as it is now, 2 none */
+    memset(&route, 0, sizeof(route));
+    if (!body || iap2_params_validate(body, len) != 0)
+        return;
+    pthread_mutex_lock(&g_rg_lock);
+    /* The tunnel's guidance stays the tunnel's: a late message on the Bluetooth link must not make its end clear it. */
+    if (g_rg_link == (int)IAP2_LINK_TUNNEL && link == IAP2_LINK_BLUETOOTH) {
+        pthread_mutex_unlock(&g_rg_lock);
+        return;
+    }
+    g_rg_link = (int)link;
+    if (!g_rg_lanes_set)
+        rg_lanes_clear_locked();
+    if (id == 0x5204) {                             /* a lane picture, kept until its number is the current one */
+        struct cpl_lane_picture pic;
+        int lanes_told = -1;
+        if (cpl_lanes_parse(&pic, body, len) == 1 && pic.index >= 0) {
+            g_rg_lanes[pic.index % RG_LANE_PICTURES] = pic;
+            if (!g_rg_lanes_told) {
+                g_rg_lanes_told = 1;
+                lanes_told = pic.n;
+            }
+        }
+        pthread_mutex_unlock(&g_rg_lock);
+        if (lanes_told >= 0)
+            LOGI(TAG, "route guidance: the phone sends lanes (the first picture has %d)", lanes_told);
+        return;
+    }
+    if (id == 0x5202) {
+        if (iap2_param_find(body, len, 1, &p) == 1 && iap2_param_u16(&p, &v) == 0) {
+            struct rg_maneuver *m = &g_rg[v % RG_MANEUVERS];
+            memset(m, 0, sizeof(*m));
+            m->index = v;
+            if (iap2_param_find(body, len, 3, &p) == 1 && iap2_param_u8(&p, &b) == 0) {
+                m->type = b;
+                m->known = 1;
+            }
+            if (iap2_param_find(body, len, 4, &p) == 1)
+                rg_road(&p, m->road, sizeof(m->road));
+            if (!g_rg_road_told && m->road[0]) {
+                g_rg_road_told = 1;
+                road_told = (int)strlen(m->road);
+            }
+            if (iap2_param_find(body, len, 8, &p) == 1 && iap2_param_u8(&p, &b) == 0)
+                m->left = b == 1;
+            if (iap2_param_find(body, len, 11, &p) == 1 && iap2_param_u16(&p, &v) == 0) {
+                m->angle = (int16_t)v;
+                m->has_angle = 1;
+            }
+        }
+    } else {
+        if (iap2_param_find(body, len, 1, &p) == 1 && iap2_param_u8(&p, &b) == 0)
+            g_rg_state = b;
+        if (iap2_param_find(body, len, 11, &p) == 1 &&
+            iap2_param_string(&p, g_rg_distance, sizeof(g_rg_distance)) != 0)
+            g_rg_distance[0] = '\0';
+        if (iap2_param_find(body, len, 12, &p) == 1 && iap2_param_u8(&p, &b) == 0)
+            g_rg_unit = b;
+        if (iap2_param_find(body, len, 13, &p) == 1)
+            g_rg_next = p.len >= 2 ? (p.data[0] << 8 | p.data[1]) : -1;
+        if (iap2_param_find(body, len, 10, &p) == 1 && p.len == 4) {   /* DistanceToNextManeuver, metres */
+            unsigned long m = (unsigned long)p.data[0] << 24 | (unsigned long)p.data[1] << 16 | p.data[2] << 8 | p.data[3];
+            g_rg_metres = m <= 30000000UL ? (long)m : -1;
+        }
+        if (iap2_param_find(body, len, 16, &p) == 1 && (p.len == 1 || p.len == 2))
+            g_rg_lane_now = p.len == 2 ? p.data[0] << 8 | p.data[1] : p.data[0];
+        if (iap2_param_find(body, len, 18, &p) == 1 && p.len >= 1)
+            g_rg_lane_show = p.data[p.len - 1] != 0;
+        if (g_rg_state == 0) {
+            g_rg_next = -1;
+            g_rg_metres = -1;
+            g_rg_distance[0] = '\0';
+        }
+        /* The same update's destination and what is left to it. No guidance (0) or arrived (2): no route. */
+        cpl_route_merge(&g_rg_route, body, len);
+        if (g_rg_state == 0 || g_rg_state == 2) {
+            int i;
+            for (i = 0; i < RG_LANE_PICTURES; i++)  /* the next route numbers its lane pictures anew */
+                cpl_lanes_clear(&g_rg_lanes[i]);
+            g_rg_lane_now = -1;
+            g_rg_lane_show = 0;
+            cpl_route_clear(&g_rg_route);
+            route_page = 2;
+        } else if (cpl_route_told(&g_rg_route)) {
+            route_page = 1;
+            if (!g_rg_route_told)
+                g_rg_route_told = route_told = 1;
+        }
+        route = g_rg_route;
+    }
+    pthread_mutex_unlock(&g_rg_lock);
+    if (route_page)                                 /* every update: the time left counts down */
+        cp_carstatus_route(route_page == 1 ? &route : NULL, time(NULL));
+    if (route_told)                                 /* what it has, not what it says: a destination is not logged */
+        LOGI(TAG, "route guidance: the phone tells the route for the status page (destination %d bytes, time %s, distance %s)",
+             (int)strlen(route.destination), route.left_s >= 0 ? "yes" : "no",
+             route.left[0] ? "as text" : route.left_m >= 0 ? "in metres" : "no");
+    if (road_told >= 0)                             /* its length only: a street name is not logged */
+        LOGI(TAG, "route guidance: the phone sends the road after a maneuver (%d bytes)", road_told);
+}
+
+int cicplay_guidance(struct cpl_guidance *g)
+{
+    memset(g, 0, sizeof(*g));
+    g->metres = -1;
+    pthread_mutex_lock(&g_rg_lock);
+    const struct rg_maneuver *m = g_rg_next >= 0 ? &g_rg[g_rg_next % RG_MANEUVERS] : NULL;
+    if (g_rg_state != 0 && g_rg_state != 2 && m && m->known && m->index == g_rg_next) {
+        g->active = 1;
+        g->type = m->type;
+        g->has_angle = m->has_angle;
+        g->angle = m->angle;
+        g->left_hand = m->left;
+        g->unit = g_rg_unit;
+        snprintf(g->distance, sizeof(g->distance), "%s", g_rg_distance);
+        snprintf(g->road, sizeof(g->road), "%s", m->road);
+        g->metres = (int)g_rg_metres;
+        if (g_rg_lanes_set && g_rg_lane_show && g_rg_lane_now >= 0) {
+            const struct cpl_lane_picture *pic = &g_rg_lanes[g_rg_lane_now % RG_LANE_PICTURES];
+            int i, k;
+            if (pic->index == g_rg_lane_now)
+                for (i = 0; i < pic->n && i < 8; i++) {
+                    g->lane[i].status = pic->lane[i].status;
+                    g->lane[i].angle = pic->lane[i].angle;
+                    g->lane[i].more = pic->lane[i].more < 2 ? pic->lane[i].more : 2;
+                    for (k = 0; k < g->lane[i].more; k++)
+                        g->lane[i].other[k] = pic->lane[i].other[k];
+                    g->lanes = i + 1;
+                }
+        }
+    }
+    pthread_mutex_unlock(&g_rg_lock);
+    return 1;
+}
+
+/* The phone's battery and signal (0xAE01, 0x4158: phone_status.h), for the status page. They go with the link they
+ * came from last, as the guidance does. */
+static pthread_mutex_t g_phone_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct cpl_phone g_phone = {-1, -1, -1, ""};
+static int g_phone_link = -1, g_phone_told;
+
+static void phone_update(enum iap2_link link, uint16_t id, const uint8_t *body, size_t len)
+{
+    struct cpl_phone ph;
+    int rc, told = 0;
+    pthread_mutex_lock(&g_phone_lock);
+    rc = cpl_phone_merge(&g_phone, id, body, len);
+    if (rc > 0) {
+        g_phone_link = (int)link;
+        if (!g_phone_told)
+            g_phone_told = told = 1;
+    }
+    ph = g_phone;
+    pthread_mutex_unlock(&g_phone_lock);
+    if (rc > 0)
+        cp_carstatus_phone(&ph);
+    if (told)                                       /* that it comes, once: its values belong to the page */
+        LOGI(TAG, "the phone tells its battery or signal for the status page (iap2 0x%04x)", id);
+}
+
+/* ---- call commands as iAP2 messages, with CPLSET/callcontrol.on ---- */
+/* The identification on the tunnel and USB links then declares them (iap2.h, call_control), and where the phone took
+ * it, answer, end and mute go as AcceptCall, EndCall and MuteStatusUpdate in place of the telephony keys; hold and
+ * DTMF tones have no key and only go this way. Hold and mute are sent as a state, so the calls and the mute are
+ * followed (phone_status.h); nothing of a call is logged but what was sent. */
+static struct cpl_calls g_calls;                    /* g_phone_lock */
+static int g_calls_set;
+static unsigned g_call_msg_down;                    /* keys whose press went as a message: g_lock */
+
+/* With CPLSET/lanes.on the phone is asked for its lane guidance (iap2.h, lane_guidance). iAP2 thread. */
+static int on_lane_guidance(void *user)
+{
+    FILE *f = fopen(CPL_LANES_ON, "r");
+    (void)user;
+    if (!f)
+        return 0;
+    fclose(f);
+    return 1;
+}
+
+static int on_call_control(void *user)
+{
+    FILE *f = fopen(CPL_CALLCONTROL_ON, "r");
+    (void)user;
+    if (!f)
+        return 0;
+    fclose(f);
+    return 3;                                       /* the commands, and the DTMF */
+}
+
+static void calls_update(uint16_t id, const uint8_t *body, size_t len)
+{
+    pthread_mutex_lock(&g_phone_lock);
+    if (!g_calls_set) {
+        cpl_calls_clear(&g_calls);
+        g_calls_set = 1;
+    }
+    cpl_calls_merge(&g_calls, id, body, len);
+    pthread_mutex_unlock(&g_phone_lock);
+}
+
+/* Input thread, g_lock held: a call button as an iAP2 message. 1: it went that way (its release too), or it has no
+ * other way; 0: as a key, as ever. */
+static int call_by_message(int button, int down)
+{
+    static unsigned told;
+    enum iap2_call_cmd cmd;
+    int value = 0, rc, bit;
+    const char *name;
+    if (button >= CICPLAY_BTN_DTMF && button < CICPLAY_BTN_DTMF + 12) {
+        cmd = IAP2_CALL_DTMF;
+        value = button - CICPLAY_BTN_DTMF;
+        name = "DTMF";
+        bit = (int)IAP2_CALL_DTMF;
+    } else if (button == CICPLAY_BTN_HOLD) {
+        cmd = IAP2_CALL_HOLD;
+        name = "hold";
+        bit = (int)IAP2_CALL_HOLD;
+    } else if (button == AIRPLAY_BUTTON_CALL_ACCEPT || button == AIRPLAY_BUTTON_CALL_END ||
+               button == AIRPLAY_BUTTON_MUTE) {
+        cmd = button == AIRPLAY_BUTTON_CALL_ACCEPT ? IAP2_CALL_ACCEPT
+              : button == AIRPLAY_BUTTON_CALL_END ? IAP2_CALL_END : IAP2_CALL_MUTE;
+        name = cmd == IAP2_CALL_ACCEPT ? "accept" : cmd == IAP2_CALL_END ? "end" : "mute";
+        bit = (int)cmd;
+        if (!down) {
+            if (!(g_call_msg_down & 1u << bit))
+                return 0;
+            g_call_msg_down &= ~(1u << bit);
+            return 1;
+        }
+    } else {
+        return button >= CICPLAY_BTN_HOLD;          /* no button of the phone's: nothing to send */
+    }
+    if (!down)
+        return 1;
+    if (cmd == IAP2_CALL_HOLD || cmd == IAP2_CALL_MUTE) {
+        pthread_mutex_lock(&g_phone_lock);
+        if (!g_calls_set) {
+            cpl_calls_clear(&g_calls);
+            g_calls_set = 1;
+        }
+        if (cmd == IAP2_CALL_MUTE)
+            value = g_calls.muted != 1;
+        else if (cpl_calls_count(&g_calls, CPL_CALL_ST_ACTIVE))
+            value = 1;
+        else if (cpl_calls_count(&g_calls, CPL_CALL_ST_HELD))
+            value = 0;
+        else
+            value = -1;
+        pthread_mutex_unlock(&g_phone_lock);
+        if (value < 0) {
+            LOGI(TAG, "call hold: no active and no held call known, nothing sent");
+            return 1;
+        }
+    }
+    rc = g_iap2 ? iap2_send_call(g_iap2, cmd, value) : -1;
+    if (rc != 0) {
+        if (button >= CICPLAY_BTN_HOLD && !(told & 1u << 8)) {
+            told |= 1u << 8;
+            LOGI(TAG, "call %s: not sent, the phone has no call commands by message (callcontrol.on, or it "
+                      "rejected them)", name);
+        }
+        return button >= CICPLAY_BTN_HOLD;          /* accept, end, mute: the key instead */
+    }
+    if (cmd == IAP2_CALL_MUTE) {                    /* until the phone tells its own */
+        pthread_mutex_lock(&g_phone_lock);
+        g_calls.muted = value;
+        pthread_mutex_unlock(&g_phone_lock);
+    }
+    if (button < CICPLAY_BTN_HOLD)
+        g_call_msg_down |= 1u << bit;
+    if (!(told & 1u << bit)) {
+        told |= 1u << bit;
+        LOGI(TAG, "call %s: sent as an iAP2 message (0x%04x), not as a key", name,
+             cmd == IAP2_CALL_ACCEPT ? 0x415B : cmd == IAP2_CALL_END ? 0x415C : cmd == IAP2_CALL_HOLD ? 0x415F
+             : cmd == IAP2_CALL_MUTE ? 0x4160 : 0x4161);
+    }
+    return 1;
+}
+
+static void phone_link_closed(enum iap2_link link)
+{
+    pthread_mutex_lock(&g_phone_lock);
+    if (g_phone_link < 0 || g_phone_link == (int)link) {
+        cpl_calls_clear(&g_calls);
+        g_calls_set = 1;
+        cpl_phone_clear(&g_phone);
+        g_phone_link = -1;
+        g_phone_told = 0;
+        cp_carstatus_phone(NULL);
+    }
+    pthread_mutex_unlock(&g_phone_lock);
+}
+
+/* ---- the vehicle's status for the phone ---- */
+/* With CPLSET/vehiclestatus.on the identification on the tunnel and USB links declares it (iap2.h, vehicle_caps): the
+ * range, which comes in every HmiMain build, and the range warning once the plugin has told the fuel's reserve (the
+ * builds where it is read). The file's first word may name the engine, which the car does not tell here: with it
+ * the phone also gets a VehicleInformationComponent. iAP2 thread. */
+static int on_vehicle_caps(void *user, struct iap2_vehicle_caps *caps)
+{
+    static const char *const kEngine[] = {"gasoline", "diesel", "electric", "cng"};
+    FILE *f = fopen(CPL_VEHICLESTATUS_ON, "r");
+    char word[16] = "";
+    int i;
+    (void)user;
+    if (!f)
+        return 0;
+    if (fscanf(f, "%15s", word) != 1)
+        word[0] = '\0';
+    fclose(f);
+    caps->range = 1;
+    caps->range_warning = g_vs_reserve >= 0;
+    caps->engine = -1;
+    for (i = 0; i < 4; i++)
+        if (strcmp(word, kEngine[i]) == 0)
+            caps->engine = i;
+    if (word[0] && caps->engine < 0)
+        LOGW(TAG, CPL_VEHICLESTATUS_ON ": its first word is none of gasoline, diesel, electric, cng: no engine told");
+    LOGI(TAG, "vehicle status: declared to the phone (range%s, engine %s)",
+         caps->range_warning ? ", range warning" : "; no range warning: the fuel's reserve is not known",
+         caps->engine >= 0 ? kEngine[caps->engine] : "not told");
+    return 1;
+}
+
+static void on_vehicle_status_wanted(void *user, int wanted)
+{
+    (void)user;
+    LOGI(TAG, "vehicle status %s by iPhone", wanted ? "requested" : "stopped");
+    g_vs_wanted = wanted;
+    if (wanted) {
+        g_vs_dirty = 2;
+        wake_worker();
+    }
+}
+
+/* Worker: what changed, at most once a second; all that is known when the phone has just asked. */
+static void vs_flush(void)
+{
+    static int sent_range = -1, sent_reserve = -1, told;
+    static long sent_ms;
+    int range, reserve, all, rc = -1;
+    long now;
+    if (!g_vs_wanted || !g_vs_dirty)
+        return;
+    now = mono_ms();
+    if (sent_ms && now - sent_ms < 1000)
+        return;                                     /* it stays to be sent */
+    all = g_vs_dirty == 2;
+    g_vs_dirty = 0;
+    range = g_vs_range;
+    reserve = g_vs_reserve;
+    if (all)
+        sent_range = sent_reserve = -1;
+    if (range == sent_range && reserve == sent_reserve)
+        return;
+    pthread_mutex_lock(&g_lock);
+    if (g_iap2)
+        rc = iap2_send_vehicle_status(g_iap2, range != sent_range ? range : -1, reserve != sent_reserve ? reserve : -1);
+    pthread_mutex_unlock(&g_lock);
+    sent_ms = now ? now : 1;
+    if (rc != 0) {
+        if (g_vs_wanted && !g_vs_dirty)
+            g_vs_dirty = 1;                         /* once more, a second on */
+        return;
+    }
+    sent_range = range;
+    sent_reserve = reserve;
+    if (!told) {
+        told = 1;
+        LOGI(TAG, "vehicle status: sent to the phone (range %d km, range warning %d; -1: not known)", range, reserve);
+    }
+}
+
+/* Every iAP2 message of the phone comes here (iAP2 thread): the now playing data to cpl_meta, which takes 0x5001 and
+ * ignores the rest, the route guidance to rg_update, the phone's battery and signal to phone_update. Nothing of the
+ * route is logged: it has street names and the destination. */
+static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const uint8_t *body, size_t len)
+{
+    cpl_meta_on_iap2_message(user, link, id, body, len);
+    if (id == 0x5201 || id == 0x5202 || id == 0x5204)
+        rg_update(link, id, body, len);
+    else if (id == 0xAE01 || id == 0x4158)
+        phone_update(link, id, body, len);
+    if (id == 0x4155 || id == 0x4158)
+        calls_update(id, body, len);
 }
 
 /* ---------------- Wireless transport callbacks ---------------- */
@@ -1156,6 +1783,7 @@ static void on_wl_rfcomm_ready(void *user, struct cp_stream *stream, const char 
     old = g_pending_bt_stream;
     g_pending_bt_stream = stream;
     snprintf(g_bt_peer, sizeof(g_bt_peer), "%s", peer_mac ? peer_mac : "");
+    g_bt_waits_sta = 1;
     pthread_mutex_unlock(&g_lock);
     if (old)
         old->close(old);
@@ -1174,16 +1802,25 @@ static void on_wl_rfcomm_closed(void *user, const char *peer_mac)
 static void on_wl_sta_authorized(void *user, const uint8_t sta_mac[6])
 {
     (void)user;
-    (void)sta_mac;
     LOGI(TAG, "wireless STA authorized on 5 GHz AP");
+    pthread_mutex_lock(&g_lock);
+    if (!g_sta_here || !g_sta_fresh || memcmp(g_sta, sta_mac, 6) != 0)
+        g_sta_fresh = g_bt_waits_sta;
+    memcpy(g_sta, sta_mac, 6);
+    g_sta_here = 1;
+    g_bt_waits_sta = 0;
+    pthread_mutex_unlock(&g_lock);
     status(CPL_MSG_WL_JOINED);
 }
 
 static void on_wl_sta_disconnected(void *user, const uint8_t sta_mac[6], int why)
 {
     (void)user;
-    (void)sta_mac;
     LOGI(TAG, "wireless STA disconnected (%s)", ap_sta_gone_text(why));
+    pthread_mutex_lock(&g_lock);
+    if (memcmp(g_sta, sta_mac, 6) == 0)
+        g_sta_here = 0;
+    pthread_mutex_unlock(&g_lock);
 }
 
 /* Connected to AirPlay, whatever the stage. */
@@ -1191,6 +1828,72 @@ static int on_wl_airplay_came(void *user)
 {
     (void)user;
     return g_state != AIRPLAY_STATE_LISTENING && g_state != AIRPLAY_STATE_DISCONNECTED;
+}
+
+/* The phone AirPlay runs with, by its Bluetooth address ("": not known). owner is kept while it runs; used: whether it
+ * has been noted as the last one used. */
+/* "aa:bb:..." to 6 bytes, 0; -1 if it is not an address. */
+static int mac_bytes(const char *s, uint8_t out[6])
+{
+    unsigned b[6];
+    if (!s || sscanf(s, "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6)
+        return -1;
+    for (int i = 0; i < 6; i++)
+        out[i] = (uint8_t)b[i];
+    return 0;
+}
+
+static void on_phone_ids(void *user, const char *bluetooth, const char *wifi)
+{
+    uint8_t bt[6], st[6];
+    (void)user;
+    int has_bt = mac_bytes(bluetooth, bt) == 0, has_wifi = mac_bytes(wifi, st) == 0;
+    pthread_mutex_lock(&g_lock);
+    g_said_bt[0] = '\0';
+    if (has_bt) /* written as bt_stack writes it, so that the two compare */
+        snprintf(g_said_bt, sizeof(g_said_bt), "%02X:%02X:%02X:%02X:%02X:%02X", bt[0], bt[1], bt[2], bt[3], bt[4], bt[5]);
+    memcpy(g_said_wifi, st, 6);
+    g_said_has_wifi = has_bt && has_wifi;
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void phones_tick(struct cp_wireless *w, char owner[18], int *used)
+{
+    char peer[24], said[18], by_wifi[18] = "";
+    uint8_t sta[6], said_wifi[6];
+    int here, fresh, said_has_wifi;
+    if (!on_wl_airplay_came(NULL)) {
+        owner[0] = '\0';
+        *used = 0;
+        pthread_mutex_lock(&g_lock);
+        g_said_bt[0] = '\0';
+        g_said_has_wifi = 0;
+        pthread_mutex_unlock(&g_lock);
+        cp_wireless_phones(w, NULL);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    snprintf(peer, sizeof(peer), "%s", g_bt_peer);
+    snprintf(said, sizeof(said), "%s", g_said_bt);
+    memcpy(said_wifi, g_said_wifi, 6);
+    said_has_wifi = g_said_has_wifi;
+    memcpy(sta, g_sta, 6);
+    here = g_sta_here;
+    fresh = here && g_sta_fresh && peer[0];
+    pthread_mutex_unlock(&g_lock);
+    if (said[0] && strcmp(owner, said) != 0) {
+        LOGI(TAG, "the phone gave its addresses in AirPlay's SETUP");
+        snprintf(owner, 18, "%s", said);
+    } else if (!owner[0]) { /* until its SETUP: a guess */
+        if (here && !fresh)
+            (void)cp_wireless_phone_by_wifi(w, sta, by_wifi);
+        snprintf(owner, 18, "%s", by_wifi[0] ? by_wifi : peer);
+    }
+    cp_wireless_phones(w, owner[0] ? owner : NULL);
+    if (!*used && owner[0] && g_state == AIRPLAY_STATE_ACTIVE) {
+        *used = 1;
+        cp_wireless_phone_used(w, owner, said_has_wifi ? said_wifi : fresh && strcmp(owner, peer) == 0 ? sta : NULL);
+    }
 }
 
 static void on_wl_progress(void *user, const char *text)
@@ -1312,6 +2015,14 @@ static void send_location(const struct cpl_location *loc)
     iap2_send_location(g_iap2, nmea);
 }
 
+/* Plugin: 1 dark, 0 light. The session loop tells the phone; a later session is told at its start. */
+static volatile int g_night = -1;
+void cicplay_night(int night)
+{
+    g_night = night;
+    wake_worker();
+}
+
 /* ---------------- input queue (plugin -> phone) ---------------- */
 struct input_event {
     int kind, a, b;
@@ -1356,7 +2067,8 @@ static void input_send(const struct input_event *e)
         else if (e->kind == CICPLAY_IN_TILT)
             rc = airplay_tilt(g_airplay, e->a * 127, e->b * 127);   /* logs every one */
         else if (e->kind == CICPLAY_IN_BUTTON)
-            rc = airplay_button(g_airplay, (enum airplay_button)e->a, e->b != 0);
+            rc = call_by_message(e->a, e->b != 0) ? 0
+                 : airplay_button(g_airplay, (enum airplay_button)e->a, e->b != 0);
         else if (e->kind == CICPLAY_IN_REQUEST_UI) {
             const char *url = request_ui_url(e->a);
             rc = url ? airplay_request_ui(g_airplay, url) : -1;
@@ -1515,9 +2227,14 @@ static void *worker(void *arg)
     log_setup();
     LOGI(TAG, "=== libcicplay " CPL_VERSION " ===");
     g_start_sent_ms = 0;
+    g_dongle_lost = 0;
     g_phone_came = 0;
+    g_video_need_idr = 0;
+    g_mirror_session = 0;
+    hidden_screen_reset();
     pthread_mutex_lock(&g_lock);
     g_location_wanted = 0;
+    g_vs_wanted = 0;
     g_loc_logged_flags = ~0u;
     pthread_mutex_unlock(&g_lock);
     pthread_once(&g_wake_once, wake_init);
@@ -1559,6 +2276,17 @@ static void *worker(void *arg)
     ac.width_px = CPL_WIDTH;
     ac.height_px = CPL_HEIGHT;
     ac.max_fps = CPL_FPS;
+    {
+        char word[16];
+        FILE *f = fopen(CPL_DARK_TXT, "r");
+        int n = f ? (int)fread(word, 1, sizeof(word), f) : 0;
+        if (f)
+            fclose(f);
+        ac.automatic_look = dark_mode_of(word, n) != DARK_NEVER;
+        if (!ac.automatic_look)
+            g_night = -1;          /* what an earlier session was told is not for this one */
+        LOGI(TAG, "dark mode: %s", ac.automatic_look ? "on" : "never");
+    }
     {
         FILE *f = fopen(CPL_FPS_TXT, "r");
         int v = 0;
@@ -1618,6 +2346,9 @@ static void *worker(void *arg)
     pthread_mutex_lock(&g_lock);
     g_wireless_mode = wireless;
     g_bt_peer[0] = '\0';
+    g_sta_here = g_sta_fresh = g_bt_waits_sta = 0;
+    g_said_bt[0] = '\0';
+    g_said_has_wifi = 0;
     pthread_mutex_unlock(&g_lock);
     g_bt_drop_req = 0;
 
@@ -1655,7 +2386,9 @@ static void *worker(void *arg)
         .command = on_command,
         .phone_call = on_phone_call,
         .teardown_all = on_teardown_all,
+        .phone_ids = on_phone_ids,
     };
+    rg_clear();
     /* Before the receiver: its callbacks may open voice streams at once. */
     voice_start();
     pthread_mutex_lock(&g_lock);
@@ -1685,8 +2418,12 @@ static void *worker(void *arg)
     static const struct iap2_callbacks icb = {
         .on_stage = on_iap2_stage,
         .on_closed = on_iap2_closed,
-        .on_message = cpl_meta_on_iap2_message,
+        .on_message = on_iap2_message,
         .on_location_wanted = on_location_wanted,
+        .vehicle_caps = on_vehicle_caps,
+        .call_control = on_call_control,
+        .lane_guidance = on_lane_guidance,
+        .on_vehicle_status_wanted = on_vehicle_status_wanted,
     };
 
     if (wireless) {
@@ -1749,12 +2486,16 @@ static void *worker(void *arg)
     } else {
         status(cp_usb_qnx_dead() ? CPL_MSG_USB_RESTARTING : CPL_MSG_CONNECT_USB);
         cp_usb_qnx_on_restart(on_usb_restart);
-        if (usb_iphone_open(NULL, CPL_STATE_DIR, 30000, &usb) < 0) {
-            snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_NO_IPHONE);
-            status(CPL_MSG_NO_IPHONE);
+        int urc = usb_iphone_open(NULL, CPL_STATE_DIR, 30000, &usb);
+        if (urc < 0) {
+            int denied = urc == USB_IPHONE_ERR_DENIED;
+            snprintf(g_result, sizeof(g_result), "%s",
+                     denied ? CPL_MSG_RESULT_PAIRING_DENIED : CPL_MSG_RESULT_NO_IPHONE);
+            status(denied ? CPL_MSG_PAIRING_DENIED : CPL_MSG_NO_IPHONE);
             goto stop;
         }
         usb_open = 1;
+        status(CPL_MSG_STATE_WAITING);
 
         struct iap2_wired_config wc;
         memset(&wc, 0, sizeof(wc));
@@ -1765,7 +2506,7 @@ static void *worker(void *arg)
         wc.firmware_version = CPL_VERSION;
         wc.hardware_version = "1.0";
         wc.usb_interface = 3;
-        wc.available_current_ma = 0;
+        wc.available_current_ma = CPL_CHARGE_MA;
         wc.ip_addresses[0] = usb.address;
         wc.ip_address_count = 1;
         wc.airplay_port = airplay_port(airplay);
@@ -1786,12 +2527,32 @@ static void *worker(void *arg)
     }
 
     struct timespec last_idr = {0, 0};
+    char phone[18] = "";
+    int phone_used = 0;
+    int night_was = -1;
     int voice_was = 0, conn_was = 0, prompt_was = 0, pconn_was = 0, il_was_active = 0;
     struct cpu_mark cpu_a;
     cpu_read(&cpu_a);
     while (!g_stop && !g_closed) {
         struct timespec now;
-        worker_wait(200);
+        int steady = g_state == AIRPLAY_STATE_ACTIVE && !g_start_sent_ms && !g_screen_back_was &&
+                     !g_hidden_since_ms && !g_want_key_frame && !g_want_catch_up;
+        worker_wait(steady ? 500 : 200);
+        vs_flush();
+        /* The dongle's RX has ended: nothing comes from the phone any more, and with screen mirroring no timeout would
+           end the session. It ends now, also while waiting for the phone. */
+        if (wireless && wireless_ctx && cp_wireless_dongle_gone(wireless_ctx)) {
+            int unplugged = cp_rtl_qnx_gone();
+            LOGE(TAG, "[cicplay.wl.gone] the Wi-Fi dongle %s: the session ends now",
+                 unplugged ? "was unplugged" : "stopped answering (its USB failed)");
+            const char *why = unplugged ? CPL_MSG_RESULT_WL_UNPLUGGED : CPL_MSG_RESULT_WL_DONGLE;
+            pthread_mutex_lock(&g_lock);
+            snprintf(g_result, sizeof(g_result), "%s", why);
+            pthread_mutex_unlock(&g_lock);
+            status(why);
+            g_dongle_lost = unplugged;
+            break;
+        }
         if (wireless && wireless_ctx) {
             struct cp_stream *bt_stream = NULL;
             pthread_mutex_lock(&g_lock);
@@ -1806,6 +2567,8 @@ static void *worker(void *arg)
                 if (old_iap2)
                     iap2_client_stop(old_iap2);
 
+                /* A phone that just paired gets a Wi-Fi password no phone had before. */
+                (void)cp_wireless_rotate_if_paired(wireless_ctx);
                 struct iap2_wireless_config wic;
                 memset(&wic, 0, sizeof(wic));
                 wic.name = car_name();
@@ -1848,8 +2611,10 @@ static void *worker(void *arg)
                     iap2_close_bluetooth(cur);
                 cp_wireless_drop_bt(wireless_ctx);
             }
+            phones_tick(wireless_ctx, phone, &phone_used);
         }
         media_apply(&s);
+        hidden_screen_tick(airplay, mono_ms());
         if (g_mirror && g_start_sent_ms && g_state == AIRPLAY_STATE_LISTENING &&
             mono_ms() - g_start_sent_ms > AIRPLAY_CONNECT_MS) {
             LOGI(TAG, "no CarPlay for %d s: the session stays for screen mirroring",
@@ -1870,6 +2635,12 @@ static void *worker(void *arg)
             pthread_mutex_unlock(&g_lock);
             status(CPL_MSG_IPHONE_NO_CONNECT);
             break;
+        }
+        int night_now = g_night;
+        if (night_now >= 0 && night_now != night_was) {
+            night_was = night_now;
+            LOGI(TAG, "night mode %d: %s", night_now,
+                 airplay_set_night_mode(airplay, night_now != 0) == 0 ? "sent" : "kept for the session's start");
         }
         int voice_now = voice_busy(), conn_now = g_voice_conn;
         if (voice_now != voice_was) {
@@ -1932,6 +2703,7 @@ stop:
         pending_bt = g_pending_bt_stream;
         g_pending_bt_stream = NULL;
         g_location_wanted = 0;
+        g_vs_wanted = 0;
         g_loc_logged_flags = ~0u;
         pthread_mutex_unlock(&g_lock);
         if (iap2)
@@ -1954,6 +2726,7 @@ stop:
         g_iap2 = NULL;
         g_airplay = NULL;
         g_location_wanted = 0;
+        g_vs_wanted = 0;
         g_loc_logged_flags = ~0u;
         pthread_mutex_unlock(&g_lock);
         if (iap2)
@@ -1984,6 +2757,9 @@ out:
     if (mfi)
         cp_mfi_local_free(mfi);
     g_video_ready = 0;
+    g_video_need_idr = 0;
+    g_mirror_session = 0;
+    hidden_screen_reset();
     g_state = AIRPLAY_STATE_LISTENING;
     if (!g_result[0])
         snprintf(g_result, sizeof(g_result), "%s", g_stop ? CPL_MSG_RESULT_STOPPED : CPL_MSG_RESULT_ENDED);
@@ -2007,6 +2783,7 @@ int cicplay_start(void)
         return 1;
     g_stop = 0;
     g_closed = 0;
+    g_screen_visible = 1;
     g_result[0] = 0;
     snprintf(g_status, sizeof(g_status), "starting...");
     pthread_attr_init(&a);
@@ -2025,6 +2802,7 @@ int cicplay_busy(void) { return g_busy; }
 /* Non-zero once Disconnect (CICPLAY_IN_BYEBYE) asked the session to stop: the
  * cancel hook for the USB and pairing waits (usb_iphone_qnx.c). */
 int cicplay_stopping(void) { return g_stop; }
+void cicplay_set_status(const char *s) { status(s); }
 
 /* The returned text may change under the caller; CPPlugin copies it at once. */
 const char *cicplay_status(void) { return g_status; }
@@ -2043,7 +2821,22 @@ int cicplay_video_ready(void)
 int cicplay_video_route(int on)
 {
     g_route_req = on != 0;
+    wake_worker();
     return 0;
+}
+
+/* CPPlugin (HMI thread): 1 while CarPlay's picture is (or is wanted) on screen,
+ * 0 while hidden (background audio, another source, CIC pages over CarPlay).
+ * Returns at once; the worker pauses and resumes the phone's screen stream. */
+void cicplay_screen_visible(int visible)
+{
+    int v = visible != 0;
+    if (v == g_screen_visible)
+        return;
+    g_screen_visible = v;
+    if (!v)
+        g_video_need_idr = 1;
+    wake_worker();
 }
 
 /* CPPlugin (HMI thread, display start): 1 if this session offered the phone 1280x480 for the
@@ -2127,6 +2920,7 @@ int cicplay_input(int kind, int a, int b)
     int rc = -1;
     if (kind == CICPLAY_IN_BYEBYE) {
         g_stop = 1;
+        wake_worker();
         return 0;
     }
     if (kind != CICPLAY_IN_KNOB && kind != CICPLAY_IN_TILT && kind != CICPLAY_IN_BUTTON &&
@@ -2168,6 +2962,7 @@ int cicplay_location(const struct cpl_location *loc)
     int rc = -1;
     if (!loc)
         return -1;
+    cp_carstatus_location(loc->lat, loc->lon);
     pthread_mutex_lock(&g_inq_lock);
     if (g_inq_run && g_inq_head - g_inq_tail < INPUT_QUEUE) {
         struct input_event *e = &g_inq[g_inq_head % INPUT_QUEUE];
@@ -2181,6 +2976,26 @@ int cicplay_location(const struct cpl_location *loc)
     pthread_mutex_unlock(&g_inq_lock);
     return rc;
 }
+
+/* Plugin thread (HMI): a value for the status page (enum cp_car_value). */
+void cicplay_car(int what, int v)
+{
+    cp_carstatus_set((enum cp_car_value)what, v);
+    if (what == CP_CAR_RANGE || what == CP_CAR_RESERVE) {     /* also the phone's, if it asked (vs_flush) */
+        volatile int *to = what == CP_CAR_RANGE ? &g_vs_range : &g_vs_reserve;
+        int known = v >= 0 && v <= (what == CP_CAR_RANGE ? 3000 : 1) ? v : -1;
+        if (*to != known) {
+            *to = known;
+            if (g_vs_wanted) {
+                if (!g_vs_dirty)
+                    g_vs_dirty = 1;
+                wake_worker();
+            }
+        }
+    }
+}
+/* HmiMain's CarData property number id: its name and JSON text for the status page's /cardata (optional export). */
+void cicplay_car_text(int id, const char *name, const char *text) { cp_carstatus_cds(id, name, text); }
 
 /* ---------------- USB watch, for auto-open (CPPlugin) ---------------- */
 static volatile unsigned g_arrivals = 0;
@@ -2229,3 +3044,5 @@ int cicplay_apple_present(void) { return cp_usb_qnx_apple_present() || cp_rtl_qn
 int cicplay_wired_present(void) { return cp_usb_qnx_apple_present(); }
 /* 1 if USB hung in the last session: the next Connect restarts io-usb first. CPPlugin then connects again by itself. */
 int cicplay_usb_hung(void) { return cp_usb_qnx_dead(); }
+/* 1 if the last session ended because its Wi-Fi dongle was unplugged: CPPlugin connects again when it is back. */
+int cicplay_dongle_lost(void) { return g_dongle_lost; }

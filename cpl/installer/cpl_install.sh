@@ -3,25 +3,53 @@
 # CHANGED (1 when anything was installed; copie_scr.sh then reboots once). An error stops the rest of this part
 # (CPL_INSTALL_STOPPED, CPL_FAILED=1). prog "<pct> <text>" reports each step (copie_scr.sh's: the install menu's bar).
 #
-#   HDD   /mnt/hbdebug/cpl         : auxsrc, libcicplay.so, mfi/certificate.p7b + identity.pk8 (from the stick's MFI/)
+#   HDD   /mnt/hbdebug/cpl         : auxsrc, libcicplay.so, CPPlugin.xml, mfi/certificate.p7b + identity.pk8 (from the stick's MFI/)
 #   HDD   /mnt/hbdebug/cpl/icons   : OEM exit icon PNGs + optional label.txt (from the stick's ICONS/, if present)
 #   HDD   /mnt/hbdebug/cpl         : cicaalive, dspload, h264blob.bin and dvd_dm642_cpl.bin (cpl_dsp below)
-#   flash Plugins/CPL              : CPPlugin.so .xml .manifest
-#   alt   /mnt/hbuser/*/ro/Plugins/CPL (if present): CPPlugin.xml .manifest
+#   flash Plugins/CPL              : CPPlugin.so .manifest
+#   alt   /mnt/hbuser/*/ro/Plugins/CPL (if present): CPPlugin.manifest
 #   logs  /mnt/hbdebug/cpl/logs/*  -> stick CPLOGS/<n>/ (then deleted from the CIC), with sloginfo and a
 #         copy of /mnt/hbdebug/core (cpl_logs below)
 #   HDD   /mnt/hbdebug/cpl/<switch> : the files of $USB/CPLSET/ named in CPL_SWITCHES (below), as the stick says:
 #         one that is not on the stick is removed. Files not in the list (switch files no code reads any more) are
-#         never touched.
+#         never touched. When the CIC's persistency directory has no 00170001.swt (SVS FSC marker), nosvs.on is
+#         the installer's, whatever the stick has: it holds the path of the first file in that directory, which
+#         auxsrc nosvs points the speech check at (empty when there is none: auxsrc's own default).
 # The AirPlay/lockdown state in /mnt/hbdebug/cpl/state is never touched.
 
-# Switch files the stick sets. logs.on, name.txt, drive.txt and buttons.txt are only ever set from the stick, never
-# removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; without one on the stick the car keeps what it has).
-CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt"
-CPL_SWITCHES="nosvs.on"
+# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt, offdelay.txt and tank.txt are only ever set
+# from the stick, never removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; offdelay.txt: seconds from the
+# car switched off to CarPlay's disconnect; tank.txt: the tank's size in litres, 0 to learn it; without one on the stick
+# the car keeps what it has).
+CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt offdelay.txt tank.txt"
+# popups.on: the CIC's popups over a full-screen CarPlay (README, "CIC messages over CarPlay").
+CPL_SWITCHES="nosvs.on popups.on"
 [ -f "$USB/CPLSET/switches.list" ] && CPL_SWITCHES="$CPL_SWITCHES $(cat "$USB/CPLSET/switches.list")"
 
+# The stick can be pulled out at any moment. From then on none of its files is there, which must not read as "not on the
+# stick": nothing is removed from the car unless this still holds after the file was not found.
+cpl_here() {
+    [ -f "$USB/CPL/install.sh" ]
+}
+
 cpl_switches() {
+    AUTO_NOSVS=0
+    PDIR=
+    if [ -d /mnt/persistency ]; then
+        PDIR=/mnt/persistency
+    elif [ -d /mnt/HBpersistence ]; then
+        PDIR=/mnt/HBpersistence
+    fi
+    if [ -n "$PDIR" ]; then
+        if [ -f "$PDIR/00170001.swt" ]; then
+            echo "SVS_FSC_PRESENT $PDIR/00170001.swt"
+        else
+            echo "SVS_FSC_MISSING (no $PDIR/00170001.swt)"
+            AUTO_NOSVS=1
+        fi
+    else
+        echo "SVS_FSC_DIR_MISSING"
+    fi
     for N in $CPL_SET_ONLY; do
         [ -f "$USB/CPLSET/$N" ] || continue
         inst "$USB/CPLSET/$N" "$CDIR/$N" 644 && echo "SWITCH_SET $N"
@@ -32,13 +60,36 @@ cpl_switches() {
             continue
             ;;
         esac
-        if [ -f "$USB/CPLSET/$N" ]; then
+        if [ "$N" = nosvs.on ] && [ "$AUTO_NOSVS" = 1 ]; then
+            continue
+        elif [ -f "$USB/CPLSET/$N" ]; then
             inst "$USB/CPLSET/$N" "$CDIR/$N" 644 || echo "SWITCH_FAILED $N"
             echo "SWITCH_SET $N"
-        elif [ -f "$CDIR/$N" ]; then
+        elif [ -f "$CDIR/$N" ] && cpl_here; then
             rm -f "$CDIR/$N" && echo "SWITCH_REMOVED $N (not on stick)"
         fi
     done
+    if [ "$AUTO_NOSVS" = 1 ]; then
+        # the first file in the directory (auxsrc takes a path of up to 63 bytes)
+        SVS_FILE=
+        for F in "$PDIR"/*; do
+            if [ -f "$F" ] && [ ${#F} -le 63 ]; then
+                SVS_FILE=$F
+                break
+            fi
+        done
+        [ -n "$SVS_FILE" ] || echo "SVS_FSC_NO_FILE (no file in $PDIR for nosvs.on)"
+        OLD=
+        [ -f "$CDIR/nosvs.on" ] && { read -r OLD <"$CDIR/nosvs.on" || :; }
+        if [ -f "$CDIR/nosvs.on" ] && [ "$OLD" = "$SVS_FILE" ]; then
+            echo "SWITCH_KEEP nosvs.on $SVS_FILE (no 00170001.swt)"
+        elif echo "$SVS_FILE" >"$CDIR/nosvs.on" && chmod 644 "$CDIR/nosvs.on"; then
+            echo "SWITCH_AUTO nosvs.on $SVS_FILE (no 00170001.swt)"
+            CHANGED=1
+        else
+            echo "SWITCH_FAILED nosvs.on (auto, no 00170001.swt)"
+        fi
+    fi
 }
 
 # CarPlay's DSP pieces, in $CDIR. The blob first: dspload patch puts $CDIR/h264blob.bin into the image, so a
@@ -60,12 +111,12 @@ cpl_dsp() {
     echo "DSP_BLOB_FILE $SB"
     if [ -f "$SB" ]; then
         if "$V" blob "$SB"; then
-            inst "$SB" "$BLOB" 644 || rm -f "$BLOB"
-        else
+            inst "$SB" "$BLOB" 644 || { cpl_here && rm -f "$BLOB"; }
+        elif cpl_here; then
             echo "DSP_BLOB_BAD_ON_STICK (not installed)"
             rm -f "$BLOB"
         fi
-    elif [ -f "$BLOB" ]; then
+    elif [ -f "$BLOB" ] && cpl_here; then
         rm -f "$BLOB" && echo "DSP_BLOB_REMOVED (not on the stick)"
     fi
     "$V" patch /tmp/cpl_dsp.bin
@@ -98,7 +149,7 @@ cpl_icons() {
     for F in "$CDIR/icons"/*.png "$CDIR/icons"/*.PNG; do
         [ -f "$F" ] || continue
         N=${F##*/}
-        if [ ! -f "$IDIR/$N" ]; then
+        if [ ! -f "$IDIR/$N" ] && cpl_here; then
             rm -f "$F" && echo "ICON_REMOVED $N"
         fi
     done
@@ -110,7 +161,7 @@ cpl_icons() {
     done
     if [ -f "$IDIR/label.txt" ]; then
         inst "$IDIR/label.txt" "$CDIR/icons/label.txt" 644 && echo "ICON_LABEL_SET" || echo "ICON_LABEL_FAILED"
-    elif [ -f "$CDIR/icons/label.txt" ]; then
+    elif [ -f "$CDIR/icons/label.txt" ] && cpl_here; then
         rm -f "$CDIR/icons/label.txt" && echo "ICON_LABEL_REMOVED"
     fi
 }
@@ -142,6 +193,7 @@ cpl_install() {
     cpl_dsp || return 1
     prog "50 COPYING FILES"
     inst "$CPAY/libcicplay.so" "$CDIR/libcicplay.so" 644 || return 1
+    inst "$CPAY/CPPlugin.xml" "$CDIR/CPPlugin.xml" 644 || return 1
     inst "$CPAY/auxsrc" "$CDIR/auxsrc" 755 || return 1
     # The MFi identity, from the stick's MFI/: certificate.p7b and identity.pk8 (the key, PKCS#8 DER).
     MFI="$USB/MFI"
@@ -161,9 +213,20 @@ cpl_install() {
     prog "70 SETTINGS"
     cpl_icons
     cpl_switches
+    # The plugin by way of /tmp (RAM): the old one is only touched when the new one is complete in the car. Plain files:
+    # the CIC's /tmp has no directories ("mkdir: Function not implemented"). CPPlugin.xml is on the HDD, not here.
+    CTMP=/tmp/cpl_plugin
+    for S in so manifest; do
+        cp "$CPAY/CPPlugin.$S" "$CTMP.$S" && "$V" verify "$CTMP.$S" "$CPAY/CPPlugin.$S" || {
+            echo "CPL_PLUGIN_NOT_READ CPPlugin.$S (stick pulled out?): the installed plugin stays"
+            rm -f "$CTMP.so" "$CTMP.manifest"
+            return 1
+        }
+    done
     prog "80 INSTALLING PLUGIN"
     CCHG=0
-    for S in so xml manifest; do "$V" verify "$CTARGET/CPPlugin.$S" "$CPAY/CPPlugin.$S" || CCHG=1; done
+    for S in so manifest; do "$V" verify "$CTARGET/CPPlugin.$S" "$CTMP.$S" || CCHG=1; done
+    [ -f "$CTARGET/CPPlugin.xml" ] && CCHG=1
     if [ "$CCHG" = 1 ]; then
         flush
         mount -uw /mnt/EFS_RO || mount -u -w /dev/fs0p3 /mnt/EFS_RO || {
@@ -172,14 +235,19 @@ cpl_install() {
         }
         COK=1
         CGONE=
-        mkdir -p "$CTARGET" || COK=0
+        # One level at a time: the CIC's mkdir -p walks up to /mnt, which fails there.
+        [ -d "$PLUG" ] || mkdir "$PLUG" || COK=0
+        [ "$COK" = 1 ] && { [ -d "$CTARGET" ] || mkdir "$CTARGET" || COK=0; }
         rm -f "$CTARGET"/.CPPlugin.*.new
-        for S in so xml manifest; do
+        if [ -f "$CTARGET/CPPlugin.xml" ]; then
+            rm -f "$CTARGET/CPPlugin.xml" && echo "CPL_FLASH_XML_REMOVED"
+        fi
+        for S in so manifest; do
             [ "$COK" = 1 ] || break
-            "$V" verify "$CTARGET/CPPlugin.$S" "$CPAY/CPPlugin.$S" && continue
-            if cp "$CPAY/CPPlugin.$S" "$CTARGET/.CPPlugin.$S.new" && "$V" verify "$CTARGET/.CPPlugin.$S.new" "$CPAY/CPPlugin.$S"; then
+            "$V" verify "$CTARGET/CPPlugin.$S" "$CTMP.$S" && continue
+            if cp "$CTMP.$S" "$CTARGET/.CPPlugin.$S.new" && "$V" verify "$CTARGET/.CPPlugin.$S.new" "$CTMP.$S"; then
                 chmod 555 "$CTARGET/.CPPlugin.$S.new"
-                mv -f "$CTARGET/.CPPlugin.$S.new" "$CTARGET/CPPlugin.$S" && "$V" verify "$CTARGET/CPPlugin.$S" "$CPAY/CPPlugin.$S" || COK=0
+                mv -f "$CTARGET/.CPPlugin.$S.new" "$CTARGET/CPPlugin.$S" && "$V" verify "$CTARGET/CPPlugin.$S" "$CTMP.$S" || COK=0
             else
                 # Tight /mnt/EFS_RO NOR flash: remove the old file first so we do not need 2x live space at once,
                 # unless df shows that even then the new one would not fit (no df figure: try anyway).
@@ -188,7 +256,7 @@ cpl_install() {
                     cpl_free_kb "$CTARGET"
                     cpl_size_kb "$CTARGET/CPPlugin.$S"
                     OLDKB=$SZKB
-                    cpl_size_kb "$CPAY/CPPlugin.$S"
+                    cpl_size_kb "$CTMP.$S"
                     if [ -n "$FREEKB" ] && [ -n "$OLDKB" ] && [ -n "$SZKB" ] && [ $((FREEKB + OLDKB)) -lt "$SZKB" ]; then
                         echo "CPL_PLUGIN_NO_SPACE CPPlugin.$S (needs $SZKB KB, $FREEKB KB free + $OLDKB KB of the old file; old file kept)"
                         COK=0
@@ -197,7 +265,7 @@ cpl_install() {
                         rm -f "$CTARGET/CPPlugin.$S"
                         CGONE=1
                         flush
-                        cp "$CPAY/CPPlugin.$S" "$CTARGET/CPPlugin.$S" && chmod 555 "$CTARGET/CPPlugin.$S" && "$V" verify "$CTARGET/CPPlugin.$S" "$CPAY/CPPlugin.$S" || COK=0
+                        cp "$CTMP.$S" "$CTARGET/CPPlugin.$S" && chmod 555 "$CTARGET/CPPlugin.$S" && "$V" verify "$CTARGET/CPPlugin.$S" "$CTMP.$S" || COK=0
                     fi
                 else
                     COK=0
@@ -222,14 +290,16 @@ cpl_install() {
     else
         echo CPL_PLUGIN_SAME
     fi
+    rm -f "$CTMP.so" "$CTMP.manifest"
 
     for ALT in /mnt/hbuser/*/ro/Plugins; do
         [ -d "$ALT" ] || continue
-        mkdir -p "$ALT/CPL" || {
+        [ -d "$ALT/CPL" ] || mkdir "$ALT/CPL" || {
             echo "CPL_ALT_DIR_FAIL $ALT"
             continue
         }
-        for S in xml manifest; do inst "$CPAY/CPPlugin.$S" "$ALT/CPL/CPPlugin.$S" 644; done
+        rm -f "$ALT/CPL/CPPlugin.xml"
+        inst "$CPAY/CPPlugin.manifest" "$ALT/CPL/CPPlugin.manifest" 644
     done
     ls -l "$CTARGET" "$CDIR"
     return 0
@@ -309,7 +379,12 @@ cpl_info() {
         echo "== pidin"
         pidin -f nab
         echo "== ifconfig"
-        ifconfig -a | sed 's/address: .*/address: -/'
+        ifconfig -a | while IFS= read -r L || [ -n "$L" ]; do
+            case "$L" in
+            *"address: "*) echo "${L%%address: *}address: -" ;;
+            *) echo "$L" ;;
+            esac
+        done
         echo "== /proc/boot"
         ls -l /proc/boot
         for D in /lib/dll /usr/lib/dll /mnt/EFS_RO/lib/dll /mnt/EFS_RO/usr/lib/dll; do

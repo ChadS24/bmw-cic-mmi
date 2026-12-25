@@ -93,7 +93,12 @@ enum CplButtonAction {
     CPL_ACT_KNOB_LEFT = 23,    /* one step of CarPlay's knob, counter-clockwise */
     CPL_ACT_PAN = 24,          /* tilt only: held, pans the map its way */
     CPL_ACT_PAIR = 25,         /* one direction not set on its own: as its pair says (not a setting) */
-    CPL_ACT_COUNT = 26
+    /* Call commands that only go as iAP2 messages (CPLSET/callcontrol.on): no key says them. During a call. */
+    CPL_ACT_HOLD = 26,         /* the active call on hold, or the held one back */
+    CPL_ACT_DTMF_0 = 27,       /* a DTMF tone: dtmf_0 .. dtmf_9 */
+    CPL_ACT_DTMF_STAR = 37,
+    CPL_ACT_DTMF_HASH = 38,
+    CPL_ACT_COUNT = 39
 };
 
 enum CplButtonParseErr {
@@ -177,7 +182,9 @@ static const char* cpl_action_name(int act) {
         "siri",
         "play_pause", "play", "pause", "next", "prev",
         "call", "call_only", "call_accept", "call_end", "mute",
-        "skip", "select", "knob", "knob_right", "knob_left", "pan", "pair"
+        "skip", "select", "knob", "knob_right", "knob_left", "pan", "pair",
+        "hold", "dtmf_0", "dtmf_1", "dtmf_2", "dtmf_3", "dtmf_4", "dtmf_5", "dtmf_6", "dtmf_7", "dtmf_8", "dtmf_9",
+        "dtmf_star", "dtmf_hash"
     };
     return (act >= 0 && act < CPL_ACT_COUNT) ? kNames[act] : "?";
 }
@@ -294,6 +301,9 @@ static int cpl_button_parse_action(const char* s, unsigned len) {
     if (cpl_btn_eq_ci(s, len, "call_accept")) return CPL_ACT_CALL_ACCEPT;
     if (cpl_btn_eq_ci(s, len, "call_end")) return CPL_ACT_CALL_END;
     if (cpl_btn_eq_ci(s, len, "mute")) return CPL_ACT_MUTE;
+    for (i = CPL_ACT_HOLD; i <= CPL_ACT_DTMF_HASH; ++i) {
+        if (cpl_btn_eq_ci(s, len, cpl_action_name(i))) return i;
+    }
     if (cpl_btn_eq_ci(s, len, "skip")) return CPL_ACT_SKIP;
     if (cpl_btn_eq_ci(s, len, "select")) return CPL_ACT_SELECT;
     for (i = CPL_ACT_KNOB; i < CPL_ACT_PAIR; ++i) {

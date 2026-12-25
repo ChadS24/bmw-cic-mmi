@@ -39,7 +39,9 @@ without the DSP decoder blobs (the TI tools are then not needed).
 
 | HmiMain build                             | Date       | DSP image | Status |
 | ----------------------------------------- | ---------- | --------- | ------ |
+| `CIC_L6_Release B1108-520-0835C` Build 5  | 2008/08/25 | 2021600   | ❌     |
 | `CIC_L6_Release B0903-500-0846A` Build 43 | 2008/11/10 | 2021600   | ❌     |
+| `CIC_L6_Release B0909-500-0920E` Build 84 | 2009/05/27 | 2026684   | 🟡     |
 | `CIC_L6_Release B1003-500-0947B` Build 51 | 2009/11/13 | 2026684   | 🟡     |
 | `CIC_L6_1009 B1009-500-1019C` Build 91    | 2010/05/06 | 2356132   | ✅     |
 | `CIC_L6_1009 B1009-500-1023AJ` Build 100  | 2010/06/09 | 2356132   | 🟡     |
@@ -53,6 +55,7 @@ without the DSP decoder blobs (the TI tools are then not needed).
 | `CIC_L6_1107 B1107-501-1123C` Build 15    | 2011/07/12 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123I` Build 23    | 2011/08/31 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123L` Build 32    | 2011/10/21 | 2363004   | 🟡     |
+| `CIC_L6_1107 B1107-501-1123O` Build 38    | 2011/11/25 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123Q` Build 41    | 2012/01/12 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1123S` Build 46    | 2012/04/05 | 2363004   | ✅     |
 | `CIC_L6_1203 B1203-490-1135A` Build 68    | 2011/08/31 | 2363004   | 🟡     |
@@ -84,6 +87,69 @@ Wireless CarPlay needs a USB Wi-Fi + Bluetooth dongle with the Realtek **RTL8821
 T2UB Nano. Other RTL8821CU Wi-Fi + Bluetooth dongles should work but are untested. Dongles with other Realtek chips
 (RTL8811CU, RTL8812BU, RTL8188 and so on) are not supported.
 
+While wireless CarPlay runs, the logs can be fetched without the stick: open `http://192.168.50.1/logs` in the phone's
+browser. They contain the CarPlay Wi-Fi password and the phone's identifiers.
+
+`http://192.168.50.1/` shows the car's last known values in the CIC's language: range, mileage, location, fuel, and
+whether the trunk or the convertible top is open. It is one small page without scripts, so a phone shortcut can fetch
+it while CarPlay runs and keep it. Range, mileage and location come from BMW's own data models; fuel, trunk and top
+are only read in HmiMain 9283417A (E9x) and `B1107-501-1123S`. Units are the ones set in the car. A value the car has
+not told, or whose meaning is not known yet (trunk, and the top in any position but fully open), is shown as a dash.
+
+In `B1107-501-1123S` the page has one more card, "CarData": the signals HmiMain's own CarData service reads for BMW's
+apps (the front doors, the four windows, battery, parking brake, engine status), in English and as the car's own
+numbers, because what each number means has yet to be read in a car; `plugin.log` has a line for every change
+(`car: door, driver` ...). The tyre pressure row says OK or Warning, as HmiMain itself tells a warning from none. A
+row is only there once the car has sent its value.
+
+Two more cards come from the phone, in any HmiMain build, each only with what the phone has told. "Route", while a
+navigation app on the phone guides: the destination's name, the arrival (the page's own time plus the time left, so
+it is in the car's clock), the time left and the distance left, as the phone writes it or, without that, in the
+car's unit. "iPhone": its battery in percent, with "charging" or "charged", and the signal's bars out of 5 with the
+carrier's name. They go when the guidance ends and when the phone leaves. None of it is logged: `cicplay.log` only
+says once per session that it comes. The fields are read as iOS names them (see `src/cic/phone_status.h`), not yet
+from a capture of our own: a value that is not of its kind is left out, never shown as something else.
+
+With an empty file `cardata.on` in `CPLSET/` on the stick (a switch: the installer copies it and removes it again when
+the stick no longer has it), `http://192.168.50.1/cardata` lists everything HmiMain's CarData service tells of the
+car: every one of its properties that the car's variant has (up to 94: doors, windows, sunroof, lights, fuel, tyres,
+battery, temperatures, engine, gear, consumption, the navigation's destination, radio and media, the last call, VIN
+...), each with its name (`sensors.doors`) and its value as the JSON text BMW's own apps would get
+(`{"doors":{"driver":0,"passenger":0}}`). Only in HmiMain `B1107-501-1123S`, and off by default, because it does more
+inside HmiMain than the rest: it makes HmiMain's CarData objects the way HmiMain's own BMW Apps server makes them,
+asks the car for each value in turn (two every 2 s, so each about every minute and a half), and gives the objects back
+when the session ends. It checks the code it calls by fingerprint and stays off, with a line in `plugin.log`
+(`CarData: off, ...`), if HmiMain is not as it was read. The values are not logged. The page has no login: whoever is
+on the CarPlay Wi-Fi can read it.
+
+The car does not tell the size of its tank. Put it in litres, e.g. `55`, in `CPLSET/tank.txt` on the stick, and the
+fuel bar goes by that number. Without the file, or with `0`, full is the most that has been in the tank, and the bar
+appears after the first refuelling (at least 10 litres more than the last time the page was opened).
+
+## The car's range for the phone (`CPLSET/vehiclestatus.on`)
+
+With a file `vehiclestatus.on` in `CPLSET/` on the stick (a switch: the installer copies it, and removes it again when
+the stick no longer has it), the phone is told the car's range in km and, in HmiMain `B1107-501-1123S`, whether the
+fuel is in its reserve, as iAP2's vehicle status: the plugin declares it when it identifies itself over the CarPlay
+link (wired, and wireless once the session runs), the phone asks for it, and from then on it gets what changes, at
+most once a second. What the phone does with it is Apple's: a range warning is what lets Maps offer a fuel stop. It
+has not been seen in a car with this plugin yet.
+
+- An empty file tells the range and the warning. With `gasoline`, `diesel`, `electric` or `cng` as its first word the
+  phone is also told the engine's kind, which the car does not tell the plugin.
+- The range comes in every HmiMain build (it is the status page's). The reserve is read in `B1107-501-1123S` only, the
+  same value BMW's own apps get as `sensors.fuel.reserve`, and only 0 and 1 are passed on; `plugin.log` has
+  `car: fuel reserve` with the car's own number. The warning is declared once the reserve is known, so a first
+  session right after the CIC started may be without it. The outside temperature is not told: its signal is not read
+  yet.
+- It is off by default because it adds to what the plugin declares to the phone. Should a phone reject that
+  (`identification rejected with the vehicle's status declared` in `cicplay.log`), the plugin identifies again without
+  it in the same moment and leaves it out until the CIC restarts.
+- `cicplay.log`: `vehicle status: declared to the phone`, `iap2 rx=0xa100 start-vehicle-status-updates` when the phone
+  asks, `vehicle status: sent to the phone` with the first values.
+- Apple's rule for cars that tell a range warning is that the car does not offer its own fuel stop search while
+  CarPlay guides. BMW's own low-fuel message is not changed by this.
+
 ## Button remapping (`CPLSET/buttons.txt`)
 
 See [`CPLSET/buttons.txt`](stick/CPLSET/buttons.txt) on the USB stick. Defaults:
@@ -99,18 +165,200 @@ The scroll wheel as the iDrive knob: `mfl_wheel=knob`, `mfl_wheel_press=select`,
 
 If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_home` binding stay stock CIC so you cannot be stranded without a CIC Main Menu button.
 
+
+### Call commands as iAP2 messages (`CPLSET/callcontrol.on`)
+
+By default the call buttons go to the phone as keys of a telephony keypad (answer, hang up, mute), which is all such
+keys can say. With an empty file `callcontrol.on` in `CPLSET/` (a switch) the plugin declares iAP2's call commands when
+it identifies itself over the CarPlay link, and where the phone takes that:
+
+- `call`, `call_only`, `call_accept`, `call_end` and `mute` go as AcceptCall, EndCall and MuteStatusUpdate instead of
+  keys. Nothing else about them changes. The mute is told as a state, so the plugin follows the phone's own mute
+  status and sends the other one.
+- Two things there is no key for can be put on a button in `buttons.txt`: `hold` (the active call on hold, or the held
+  one back) and the DTMF tones `dtmf_0` ... `dtmf_9`, `dtmf_star`, `dtmf_hash`. They act during a call only; at other
+  times the button is the CIC's.
+
+Without the switch, or if the phone does not take the commands, the three keys work as before and `hold` and the
+tones do nothing (`cicplay.log` says so once). It is off by default because it adds to what is declared to the phone:
+should the phone reject that, the plugin identifies again in the same moment, first without the DTMF, then without the
+call commands, and leaves out what was rejected until the CIC restarts. `cicplay.log` has
+`iap2 tx=0x1d01 identification-information ... +call commands +DTMF` and, at the first use of each,
+`call accept: sent as an iAP2 message (0x415b), not as a key`.
+
+Accept, end, hold and mute are as iOS reads them (luka-dev/mib2q-carplay-rgi's notes, which also report them working
+in a car where the keys did not). The DTMF message's tone numbers are Apple's specification as remembered, found in
+no source at hand. None of it has been tried in a car with this plugin.
+
+## Dark mode
+
+**Apple CarPlay > Settings > Dark mode** sets when CarPlay is dark. The row shows the choice ("Dark mode: Never") and
+opens a page of four BMW radio buttons, the chosen one marked. A choice applies at once; only in a session that began
+with "Never" it applies from the next Connect. It is kept in `/mnt/hbdebug/cpl/dark.txt`, which the installer never
+touches; if it cannot be written, the mark stays on the choice before.
+
+- **Never** (default): CarPlay looks as it did without this setting.
+- **With lights on**: while the dipped beam is on, also in daylight when it rains.
+- **At night**: by the car's own day / night signal, which the CIC's map follows when its colours are automatic. A car that does not send it gets "With lights on".
+- **Always**.
+
+"With lights on" and "At night" need the car's signals. The line under the choices shows what the car says now.
+They are read in HmiMain `B1107-501-1123B`, `B1107-501-1123S` and `9283417A`; in other builds only "Always" works.
+
+## Settings on the CIC (Settings button)
+
+The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
+("Waiting" while there is nothing else to say). Settings opens a page with two rows, each with BMW's own checkbox, and
+the **Dark mode** row (see [Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
+open. Back goes to the CarPlay page:
+
+| Row | File in `/mnt/hbdebug/cpl` | Takes effect |
+| --- | --- | --- |
+| Logging | `logs.on` (on) | `plugin.log` at once, the session's logs (`cicplay.log` and the rest) from the next Connect |
+| Auto-open | `autostart.off` (off) | at once |
+
+The tick is how the setting really is: if its file cannot be written or removed, the setting and its tick stay as they
+were and the line under the rows says "Not saved". If auto-open cannot run, its row says why: "Auto-open (crash)",
+"(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
+same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
+`CPLSET/`). A stick installed later also sets these two: `autostart.off` as the stick has it, `logs.on` only when
+the stick has it.
+
+The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
+`PluginApp::updateModel(unsigned, bool)`), `textModel` the text. HmiMain does not move the tick when a row is pushed, it
+only shows the model. The blank line and the "Not saved" line are labels with property 2 (selectable) off, as in BMW's own
+pages, so the knob passes over them. The page's title is its hmiState's `textModel`, so it can be translated, with the English title in
+`text`. The texts and ticks come from libcicplay.so, which the Settings button loads as Connect does; should HmiMain lack
+that `updateModel`, a row that is on has a `*` before its name.
+
+## CIC messages over CarPlay
+
+An empty file `popups.on` in `CPLSET/` on the stick lets the CIC's own popups (Check Control messages, "Ignition
+switched on!", an incoming call) show over CarPlay. It is a switch: the installer copies it to
+`/mnt/hbdebug/cpl/` and removes it from there when the stick no longer has it. Off by default. While it is on and a
+CarPlay session is on screen:
+
+- HmiMain's menu layer stays shown above the CarPlay picture, so its popups draw over it.
+- Page 410 is put in the stock TerminalUI's whole-screen mode (`TERMINALUI_FULLSCREEN`, RHMI property 13 of the
+  terminalUI component), so HmiMain draws no left column, title, status bar or split-screen tab around it.
+- In that mode the stock TerminalUI background (`CPeerL6ToolTUIBackground`) would draw two side panels over CarPlay.
+  The plugin hooks that class's vtable in HmiMain's writable data (no code is patched) so that it neither loads nor
+  paints them. HmiMain calls these methods through the class's second base, so both parts of the vtable group are
+  hooked; before writing, the plugin checks every entry and the thunks' targets, and leaves everything as it is if
+  one does not match. Tried in a car on B1107-501-1121A; the layout is the same in B1107-501-1123C, B1107-501-1123S,
+  B1203-490-1135A and B1203-490-1215A.
+- MENU then reaches the page too and does what `buttons.txt` says (default `home`); `option` (`cic_home`) leaves.
+
+Off, none of this runs and nothing of HmiMain is hooked.
+
+## Turn arrows in the instrument cluster
+
+With the switch `CPLSET/arrows.on` (an empty file) the instrument cluster shows the next turn of the phone's route: an
+arrow, the distance and its unit, in the place where BMW's own navigation shows its arrow. The phone sends the route as
+iAP2 route guidance; nothing is read from the picture. Tested with Apple Maps only, in one car (F11, CIC with
+Professional navigation, HmiMain `B1107-501-1123B`, the standard instrument cluster, left-hand traffic).
+
+![The arrows: one picture for each maneuver kind of the phone](docs/cluster-arrows.png)
+
+The colour is the cluster's own (the same colour number as BMW's arrows); the orange of the picture is an example.
+
+- The phone names each maneuver by a kind (0 to 53: left, keep right, off ramp, roundabout exit 3, ...). The kind
+  decides the picture and its side. The angle the phone sends with it is used at roundabouts only, because it can point
+  to the other side of the kind.
+- BMW's navigation goes first: while its own guidance is on, nothing is drawn.
+- The arrows are sent through HmiMain to the cluster's drawing terminal (MOST FBlock `0x82`), into the areas BMW's
+  navigation made there.
+- The road after the turn, as the phone names it, goes into the area where BMW's navigation shows the coming street,
+  if the cluster has one and the car is coded to show it (`fCOMINGSTREET_KOMBI_HUD`). That area is in the first of the
+  two frames only, so then the first frame is used all along. A name longer than 24 characters is cut at a space. Not
+  tested in a car yet.
+
+The feature checks the car before it does anything, and stays off if a check fails. No version name is asked for:
+
+1. The code of HmiMain that it calls or wraps (12 functions) must be the same bytes as in `B1107-501-1123B` or
+   `B1107-501-1123S`, where it was read. Each address is first compared with the limits of HmiMain's code, so nothing outside of it is read.
+2. BMW's navigation program must be the build this was read from, and must have made the cluster's areas: their numbers
+   are read from it at each Connect. Without them nothing is drawn.
+3. The channel to the cluster must be connected.
+
+`plugin.log` says what was found (`cluster arrows ready`, `cluster arrows: areas from this cluster`, `cluster arrows:
+off, ...`). In practice the checks hold in `B1107-501-1123B` and in a build with the same code at the same places;
+reports and logs from other builds and other instrument clusters are welcome. With `CPLSET/arrowtest.on` a left arrow
+with "2" and then a right arrow with "1" show for 12 seconds each after a Connect, without a route: a test of the
+channel that needs no drive.
+
+### The two layouts
+
+BMW's navigation has two layouts in a cluster like the 6WA: far from a turn a small one, the arrow and the distance
+above the odometer, and near the turn the full one, with the next road's name, the lanes and the distance bar. It
+goes to the full one 450 before the maneuver (its `showVorhinweis`), unless the car is coded to stay in the full
+one. The plugin does the same with the phone's own distance: the small layout while the maneuver is more than 450 m
+away, the full one from there, and back to the small one after the turn once the next is more than 500 m away. The
+road's name and the lanes are in the full layout only, as BMW's. A phone that does not tell the distance in metres
+gets the full layout all along. How the car is coded (BMW's `GUIDING_TIMING_KM`: permanent, dynamic, not active or
+a distance) is in `plugin.log` as `cluster arrows: BMW's guiding timing coded=...`; with the permanent coding the
+plugin stays in the full layout, as BMW does. The other lines there: `cluster arrows: near the maneuver, the full frame; metres ...`,
+`cluster arrows: far from the maneuver, the small frame; metres ...`, `cluster arrows: now in frame area ...`.
+
+What is in the small layout is BMW's too, as far as the phone's data goes. BMW's navigation shows the next maneuver
+there as a small picture to the right of the distance, and under it a large hollow arrow that points to where that
+maneuver is. The plugin draws the small picture: the phone's maneuver, at the place and in the size BMW's has in
+photos of a 6WA cluster (measured there, not read from BMW's code). It does not draw the large arrow: the phone
+tells how far the maneuver is and what it is, not where, and an arrow that always pointed ahead would show something
+nobody knows. Near the maneuver the arrow is large, in the middle, as before. With `arrowtest.on` the test shows
+both: a small left arrow beside a `2` in the small layout, then a large right arrow and a `1` in the full one.
+A cluster with one layout only is as it was: the large arrow all along.
+
+### Lanes (`CPLSET/lanes.on`)
+
+With the switch `lanes.on` (an empty file) beside `arrows.on`, the cluster also shows the lanes before a maneuver, as
+the phone tells them: an arrow for each lane, thick for a lane the phone prefers, thinner for one that will do, thin
+for the others, with a lane's other directions as thin arms. At most six lanes are drawn; with more, the six around
+the preferred ones.
+
+- **The phone** is asked for its lane guidance when the plugin identifies itself over the CarPlay link (two more
+  numbers in the route guidance component, one more message). Should a phone reject that, the plugin identifies again
+  without it in the same moment and leaves it out until the CIC restarts. `cicplay.log`:
+  `identification-information ... +lane guidance`, then `route guidance: the phone sends lanes`.
+- **The cluster**: BMW's navigation shows its own lane recommendation in two areas of the display ("1.LaneGuidance",
+  "2.LaneGuidance"), filled through the same drawing commands as its arrows. The plugin draws its lanes there, into
+  the one not on show and then that one on show, as BMW does. They belong to the frame with the next road's name, so
+  lanes need a cluster whose guidance is in that frame. `plugin.log`: `cluster lanes: areas 9/10` (or why not), and
+  `cluster lanes: lanes 3 drawn 3 ...` for each picture.
+- **Where** is the one thing not read from BMW's code: its own lane pictures come from its map as vector graphics.
+  A photo of BMW's guidance in a 6WA cluster shows them as a flat strip right under the arrow, as wide as the picture
+  and under a fifth of its height, and BMW's code tells its lane drawer the same 226 x 160 display as its arrows'. So
+  by default the lanes go into that strip (`5 130 216 30`), counted from the display's corner. If a cluster counts
+  from the lane area's own corner instead, they are out of sight there: `CPLSET/lanes.txt` with `x y width height`
+  puts them elsewhere without a new build. With `arrowtest.on` the test after each Connect shows three lanes and a
+  ruler, a small square every 10 from 0,0 to 160,160 with a larger one every 50: which squares show, and where, tells
+  at one look how the area counts.
+
+What the phone sends is read as iOS names it (`src/cic/lane_guidance.h`), not yet from a capture of our own: that the
+lanes count from the left and a direction is in degrees clockwise from straight on is taken from there. Not tried in a
+car.
+
 ## Languages
 
-The CarPlay page follows the language set on the CIC: the button labels, the settings line under them and the status
-line are shown in English, German, French, Italian, Spanish, Dutch, Portuguese or Polish (any other language: English).
-CPPlugin.so reads the CIC's RHMI data model `mmi.language` the same way it reads `vehicle.location`, so no HmiMain
-addresses are involved and every supported build gets it; a language change shows up while the page is open. Texts go
-to the CIC as UTF-16, so accents and Polish letters come out right.
+The CarPlay page follows the language set on the CIC: the button labels, the settings page with its title and the
+status line are shown in English, German, French, Italian, Spanish, Dutch, Portuguese or Polish (any other language:
+English).
+CPPlugin.so looks once a second, and when the page opens, at which language HmiMain shows its own menus in, so a
+language that is known late or changed shows up while the page is open. It finds this through HmiMain's exported symbols
+(`TextDatabaseSubsystem::m_pInstance` and the vtables of the objects behind it), not by address, and checks the objects'
+classes before reading; the layout behind them was checked on B1107-501-1123S only. If it is not found,
+CPPlugin.so uses the RHMI data model `mmi.language`, read like `vehicle.location` and asked for when the page opens, on
+Connect and on Settings and its rows until the CIC has sent it once. Texts go to the CIC as UTF-16, so accents and
+Polish letters come out right (should HmiMain lack the functions for that, as Latin-1, with the Polish letters written without their accents).
 
 The English texts are in `src/cic/cpl_messages.h`, their translations in `src/cic/cpl_i18n.h`. CPPlugin.so (NOR flash)
-holds only the button labels and the settings words; every other text is translated by libcicplay.so, so a status
+holds only the button labels and the idle status "Waiting"; every other text is translated by libcicplay.so, so a status
 shown before libcicplay.so is loaded (for example "Corrupt Install") stays English. `plugin.log` is always English and
-records the CIC's language number (`mmi.language=`).
+records both language numbers and every request, answer and page update.
+
+## Phones
+
+**Apple CarPlay > Phones** lists the phones paired for wireless CarPlay, in the order they are called: the main phone (if one is chosen), then the one used last, then the rest. Press a phone to connect it now, make it the main phone or remove it; "Add a phone" calls nobody until a new one has paired. A phone that is removed must also forget the car before it can pair again. The list is `/mnt/hbdebug/cpl/state/bt_bonds.txt`. By cable the phone that is plugged in is used.
 
 ## Android Auto on the same CIC
 
@@ -147,8 +395,7 @@ Known limitations (Android Auto itself does not check for CarPlay):
 
 ## Troubleshooting
 
-- **No call or Siri audio (voice connection refused):** Create an empty file named `nosvs.on` inside `CPLSET/` on the USB stick
-  and reinstall.
+- **No call or Siri audio (voice connection refused):** open an issue with `CPLINSTALL.TXT` from the stick.
 
 ## Licence
 

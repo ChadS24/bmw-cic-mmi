@@ -3,7 +3,7 @@
  * aap_paths.h, with its own directory so both plugins can be installed side
  * by side. Written under CPL_DIR at runtime: logs (only while CPL_LOGS_ON
  * exists), the AirPlay pairing state (CPL_STATE_DIR), the mode file of the
- * plugin's Auto-open button (autostart.off) and the auto-open marker
+ * plugin's Auto-open setting (autostart.off) and the auto-open marker
  * (autostart.run, only around an automatic start). */
 #ifndef CPL_PATHS_H
 #define CPL_PATHS_H
@@ -11,13 +11,17 @@
  * CPPlugin), sent to the phone as the accessory's firmware version, written to
  * the stick's VERSION by cpl/tools/build.py (the installer's first line). Set
  * it for every stick. */
-#define CPL_VERSION "2026.12.16"
+#define CPL_VERSION "2026.12.24"
 #define CPL_DIR                                                                \
   "/mnt/hbdebug/cpl" /* HDD: binaries + MFi identity (installer) */
 #define CPL_LOGS_ON CPL_DIR "/logs.on" /* exists = logging enabled */
 #define CPL_LOGDIR CPL_DIR "/logs" /* log files (only when enabled) */
 #define CPL_LIB CPL_DIR "/libcicplay.so"
+#define CPL_XML CPL_DIR "/CPPlugin.xml" /* HMI menu description (HDD, loaded on deferred plugin start) */
 #define CPL_MFI_DIR CPL_DIR "/mfi" /* certificate.p7b + identity.pk8 */
+/* iAP2 PowerSourceUpdate: current (mA) offered to the iPhone over USB (standard
+ * USB 2.0 data-port maximum). */
+#define CPL_CHARGE_MA 500
 #define CPL_ICONS_DIR                                                          \
   CPL_DIR "/icons" /* OEM exit icon PNGs + optional label.txt (installer) */
 #define CPL_OEM_LABEL "BMW" /* default oemIconLabel without icons/label.txt */
@@ -78,8 +82,11 @@
  * the CIC being switched off. The first one is tried again (CPL_AUTO_RETRY takes
  * the marker's place until an automatic start finishes). A second in a row, or a
  * new CPL_HMI_CORE since the marker, counts as a crash: the marker stays, and
- * auto-open stays off until the Auto-open button is pressed. */
+ * auto-open stays off until Auto-open is set to On. */
 #define CPL_AUTO_OFF CPL_DIR "/autostart.off"
+#define CPL_TANK_TXT CPL_DIR "/tank.txt" /* the tank's size in litres, from the stick, for the status page (net/cp_carstatus.c); none or 0: learned */
+#define CPL_TANK_SEEN_TXT CPL_DIR "/tank_seen.txt" /* what it has learned: the fullest the tank has been */
+#define CPL_DARK_TXT CPL_DIR "/dark.txt" /* the choice made on the "Dark mode" page (dark_mode.h); none: never */
 #define CPL_AUTO_MARK CPL_DIR "/autostart.run"
 #define CPL_AUTO_RETRY CPL_DIR "/autostart.retry"
 #define CPL_HMI_CORE "/mnt/hbdebug/core/HmiMain.core" /* its newest crash dump */
@@ -125,6 +132,9 @@
 #define CPL_USB_AGAIN_MAX                                                      \
   3 /* automatic Connects after a USB hang, per CIC start */
 #define CPL_USB_AGAIN_GIVE_UP_MS 30000
+/* Clamp R on after the session it ended: the automatic Connect is given up this long after (the old session's close
+ * and the cooldown come first). */
+#define CPL_CLAMP_AGAIN_GIVE_UP_MS 60000
 
 /* The media engine's owner's manual sync, paused while CarPlay starts (auto-open
  * thread, only while Auto-open is on; once per CIC start). Both libraries are
@@ -227,6 +237,10 @@
 #define CPL_DSPLOAD CPL_DIR "/dspload"
 #define CPL_DSP_IMG CPL_DIR "/dvd_dm642_cpl.bin"
 #define CPL_LIVE_STOP "/dev/shmem/cpl.live.stop"
+/* cicaalive's exit status when the DSP is stuck (a stream buffer never given back, or stream 0x20 still held by an
+ * earlier session): only a DSP reboot frees it, so the next session reboots the DSP (dsp_patch_ensure). The same
+ * value as cicaalive's aap_paths.h AAP_EXIT_DSP_STUCK: change them together. */
+#define CPL_LIVE_EXIT_DSP_STUCK 3
 #define CPL_LIVE_RING "/cpl_live"
 #define CPL_AA_LIVE_RING "/cicaa_live"
 #define CPL_LIVE_MAGIC                                                         \
@@ -270,6 +284,11 @@
  * path adds its 200 ms FIFO, up to 147 ms with the DSP (pull) and the DSP's own
  * buffer (not measured). What iOS does with a non-zero value is not known. */
 #define CPL_MEDIA_LATENCY_US 0
+
+/* Switch: with popups.on (CPLSET on the stick) the HMI menu layer (cid 256) stays, while CarPlay is shown, in the
+ * show list, above L1, instead of alpha 0 and the list {CPL_L1_CID_NONE}, so HmiMain's popups show over CarPlay; page
+ * 410 is put in TUI full screen meanwhile (cpl_hmi.cpp, fs_request). Read when CarPlay is shown. */
+#define CPL_POPUPS_ON CPL_DIR "/popups.on"
 
 /* Native 1280x480 route, the only CarPlay video route: the phone is offered
  * 1280x480 (one 1280x480 view area, CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on
@@ -324,10 +343,20 @@
  * LHD, 1 RHD; missing or anything else = 0. Set from the stick
  * (CPLSET/drive.txt), read by libcicplay at each Connect. */
 #define CPL_DRIVE_TXT CPL_DIR "/drive.txt"
+/* Seconds between the car switched off (Clamp R off) and CarPlay's disconnect, 0 to 30 in steps of 5; the phone is paused
+ * meanwhile and plays again if the car comes back on. No file: 5. Set by the install menu's Config (Disconnect delay)
+ * and from the stick (CPLSET/offdelay.txt), read at each Connect. */
+#define CPL_OFF_DELAY_TXT CPL_DIR "/offdelay.txt"
+#define CPL_OFF_DELAY_DEFAULT_S 5
+#define CPL_OFF_DELAY_MAX_S 30
 /* Configurable button-hook mappings (key=action per line, cpl_buttons.h). Set
  * from the stick (CPLSET/buttons.txt), read by cpl_hmi at each Connect. */
 #define CPL_BUTTONS_TXT CPL_DIR "/buttons.txt"
 #define CICPLAY_IN_BUTTON 3 /* a = enum airplay_button, b = 1 down / 0 up */
+/* Beyond enum airplay_button: call commands there is no key for. They go as iAP2 messages, with callcontrol.on
+ * and a phone that took it; else nothing happens. */
+#define CICPLAY_BTN_HOLD 100 /* the active call on hold, or the held one back */
+#define CICPLAY_BTN_DTMF 110 /* + 0..9 the digit, 10 the star, 11 the hash */
 #define CICPLAY_IN_BYEBYE 7 /* Disconnect button: end the CarPlay session */
 #define CICPLAY_IN_LOCATION                                                    \
   9 /* a = latitude, b = longitude, CIC units (2^32 = 360 deg) */
@@ -376,4 +405,77 @@ struct cpl_location {
   unsigned char minute;
   unsigned char second;
 };
+#define CPL_ARROWS_ON CPL_DIR "/arrows.on" /* exists = the phone's turn arrows in the instrument cluster */
+/* exists = every value of HmiMain's CarData service on the status page's /cardata (cpl_hmi.cpp, cds_tick) */
+#define CPL_CARDATA_ON CPL_DIR "/cardata.on"
+/* The phone is told the car's range and, where it is read, the fuel's reserve as its range warning (iAP2 vehicle
+ * status). Its first word may name the engine: gasoline, diesel, electric or cng. */
+#define CPL_VEHICLESTATUS_ON CPL_DIR "/vehiclestatus.on"
+/* Answer, end and mute go to the phone as iAP2 messages instead of telephony keys, and hold and DTMF tones can be
+ * sent (buttons.txt: hold, dtmf_0 ...). */
+#define CPL_CALLCONTROL_ON CPL_DIR "/callcontrol.on"
+/* The phone is asked for its lane guidance, and the cluster shows the lanes in BMW's lane areas (with arrows.on). */
+#define CPL_LANES_ON CPL_DIR "/lanes.on"
+/* Where the lanes are drawn in the cluster's lane area, if not where they are by default: "x y width height". */
+#define CPL_LANES_TXT CPL_DIR "/lanes.txt"
+/* HmiMain's CarData properties as libcicplay keeps them for the page (cicplay_car_text): their numbers are below
+ * CP_CDS_MAX (HmiMain has 1..94), a name and its JSON text are cut to these sizes. */
+#define CP_CDS_MAX 96
+#define CP_CDS_NAME 48
+#define CP_CDS_TEXT 256
+#define CPL_ARROWTEST_ON CPL_DIR "/arrowtest.on" /* for a test: two arrows without a route after each Connect */
+
+/* The phone's route guidance (iAP2 0x5201 / 0x5202), cicplay_guidance(). type: the maneuver's kind as the phone numbers
+ * it; angle: the way out, clockwise from straight on; unit: 0 km, 1 mi, 2 m, 3 yd, 4 ft; road: the road after the
+ * maneuver as the phone names it (UTF-8, "" if none). */
+#define CPL_ROAD_BYTES 96
+struct cpl_guidance {
+    int active, type, has_angle, angle, left_hand, unit;
+    char distance[12];
+    char road[CPL_ROAD_BYTES];
+  /* How far the maneuver is, in metres, as the phone counts it (0x5201 parameter 10); -1: not told. */
+  int metres;
+  /* The lanes before the maneuver, from the left, where the phone tells them (iAP2 0x5204, lane_guidance.h) and
+   * CPLSET/lanes.on asked for them: lanes of them (0: none to show), each with its status (0 not good, 1 good,
+   * 2 preferred, -1 not told), its main direction in degrees clockwise from straight on (1000: none) and up to
+   * two more. */
+  int lanes;
+  struct {
+    signed char status;
+    unsigned char more;
+    short angle, other[2];
+  } lane[8];
+};
+
+
+/* The car's values for the status page, from the plugin through cicplay_car() (optional export). v < 0: not known. */
+enum cp_car_value {
+  CP_CAR_RANGE,   /* km */
+  CP_CAR_MILEAGE, /* km */
+  CP_CAR_FUEL,    /* litres */
+  CP_CAR_TRUNK,   /* enum cp_car_lid */
+  CP_CAR_TOP,     /* enum cp_car_lid */
+  CP_CAR_HAS_TOP, /* 1 coded as a convertible, 0 not */
+  /* What HmiMain's CarData properties read, from the same signals (cpl_hmi.cpp, car_more). The numbers are the car's own:
+   * what each one means has yet to be read in a car. Only the tyres' is known, from HmiMain's sensors.tirePressureWarning:
+   * 0 no warning, 1 a warning. The front windows' positions are HmiMain's (the signal's byte halved). */
+  CP_CAR_DOOR_DRIVER,
+  CP_CAR_DOOR_PASSENGER,
+  CP_CAR_WIN_DF_POS,
+  CP_CAR_WIN_DF,
+  CP_CAR_WIN_PF_POS,
+  CP_CAR_WIN_PF,
+  CP_CAR_WIN_DR,
+  CP_CAR_WIN_PR,
+  CP_CAR_TYRES,
+  CP_CAR_BATTERY,
+  CP_CAR_PARKING_BRAKE,
+  CP_CAR_ENGINE,
+  CP_CAR_RESERVE, /* the fuel's reserve as HmiMain's sensors.fuel tells it: 0, or 1 in the reserve */
+  CP_CAR_LANG,    /* CPL_LANG_* (cpl_i18n.h) */
+  CP_CAR_UNIT_FUEL,     /* as set in the car: 2 UK gallons, 3 US gallons, else litres */
+  CP_CAR_UNIT_DISTANCE, /* 2 miles, else km */
+  CP_CAR_VALUES
+};
+enum cp_car_lid { CP_CAR_CLOSED, CP_CAR_OPEN };
 #endif
