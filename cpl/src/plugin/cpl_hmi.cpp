@@ -4402,11 +4402,12 @@ static void hud_state_log(const char* when, const unsigned char* o) {
 static void* hud_look_thread(void*) {
     static unsigned char block[16384], o[HUDR_BYTES];
     static const unsigned char code[8] = {0x86, 0x2f, 0x53, 0x68, 0x96, 0x2f, 0x63, 0x69};   /* at 0x089cda2c: this program, this build */
-    int fd = -1, found = 0; long t0 = mono_ms(); unsigned long read_kb = 0;
+    int fd = -1, found = 0, kept = 0, opened = 0; long t0 = mono_ms(), t_found = 0; unsigned long read_kb = 0;
     if (g_hud_nav_pid) {
         fd = hud_open_as(g_hud_nav_pid);
         found = fd >= 0 && g_hud_nav_at && hud_peek(fd, g_hud_nav_at, o, sizeof o) == (int)sizeof o && hud_is_renderer(o);
         if (!found) { if (fd >= 0) close(fd); fd = -1; g_hud_nav_pid = 0; g_hud_nav_at = 0; }
+        kept = found;                                      /* the place of the last Connect still holds */
     }
     /* Every process /proc lists (cp_proc_pids): a QNX pid is not small (the slot's generation is in its upper bits, as
      * 4099, 8196...). HmiMain itself is among them: its bytes there are its own code, not the marker. */
@@ -4417,11 +4418,13 @@ static void* hud_look_thread(void*) {
         unsigned char c[8] = {0};
         int f = hud_open_as(pid);
         if (f < 0) continue;
+        ++opened;
         int same = hud_peek(f, 0x089cda2cUL, c, 8) == 8;
         for (int i = 0; i < 8; ++i) same &= c[i] == code[i];
         if (same) { fd = f; g_hud_nav_pid = pid; } else close(f);
     }
     if (fd < 0) clog(npids < 0 ? "cluster arrows: /proc not readable" : "cluster arrows: BMW's navigation program not found in /proc");
+    t_found = mono_ms() - t0;                              /* to here: finding the program */
     unsigned misses = 0;
     for (unsigned long at = 0x0a000000UL; fd >= 0 && !found && at < 0x14000000UL;) {
         int n = hud_peek(fd, at, block, sizeof block);
@@ -4502,7 +4505,12 @@ static void* hud_look_thread(void*) {
     if (g_logs) {
         char t[240]; unsigned n = put_str(t, 0, "cluster arrows: BMW's navigation pid="); n = put_int(t, n, g_hud_nav_pid);
         n = put_str(t, n, " object="); n = put_hex(t, n, g_hud_nav_at); n = put_str(t, n, " ms="); n = put_int(t, n, (int)(mono_ms() - t0));
-        n = put_str(t, n, " KB="); n = put_int(t, n, (int)read_kb); t[n] = 0; clog(t);
+        n = put_str(t, n, " KB="); n = put_int(t, n, (int)read_kb);
+        /* where the time went: kept (the last Connect's place still held), the processes opened to find the program
+         * and the ms that took, the empty 4 KB pages probed in the scan */
+        n = put_str(t, n, " kept="); n = put_int(t, n, kept); n = put_str(t, n, " processes="); n = put_int(t, n, opened);
+        n = put_str(t, n, " find_ms="); n = put_int(t, n, (int)t_found); n = put_str(t, n, " empty_pages="); n = put_int(t, n, (int)misses);
+        t[n] = 0; clog(t);
         if (found) {
             n = put_str(t, 0, "cluster arrows: BMW's areas kind="); n = put_int(t, n, o[HUDR_KIND]);
             n = put_str(t, n, " connected="); n = put_int(t, n, (int)hud_word(o + 2848)); n = put_str(t, n, " areas=");

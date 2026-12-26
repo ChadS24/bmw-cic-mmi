@@ -15,6 +15,7 @@
 #include <time.h>
 
 #include "mbedtls/ctr_drbg.h"
+#include "cp_drbg.h"
 #include "mbedtls/entropy.h"
 
 #include "bt/bt_stack.h"
@@ -774,8 +775,7 @@ static void *keys_main(void *arg)
      * source. Needed at every start, a stored password or not: the GTK and
      * the ANonces come from it too. */
     for (int attempt = 0; attempt < 5 && !w->rng_ready; attempt++) {
-        if (mbedtls_ctr_drbg_seed(&w->drbg, mbedtls_entropy_func, &w->entropy,
-                                  (const unsigned char *)"bmw-cic-wifi", 12) == 0) {
+        if (cp_drbg_seed(&w->drbg, &w->entropy, (const unsigned char *)"bmw-cic-wifi", 12, "Wi-Fi keys") == 0) {
             w->rng_ready = 1;
             break;
         }

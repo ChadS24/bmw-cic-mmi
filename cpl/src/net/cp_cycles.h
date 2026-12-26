@@ -36,6 +36,11 @@
 
 #define CP_CYCLES_MHZ 594
 
+/* Whether TMU1's rate was measured against the tick time and agreed (cp_cycles_setup_line, run by cp_net.c in a wired
+ * session): 1 it agreed, 0 it did not, -1 not measured in this process. Each translation unit keeps its own
+ * calibration, so a timing line elsewhere uses this to say whether its numbers rest on a checked rate. */
+extern volatile int cp_cycles_rate_ok;
+
 /* What a TMU can count at: Pck/4 (startup-sh7785's TCR = 0) or a coarser prescaler, Pck being tens of MHz. */
 #define CP_CYCLES_HZ_MIN 500000u
 #define CP_CYCLES_HZ_MAX 200000000u

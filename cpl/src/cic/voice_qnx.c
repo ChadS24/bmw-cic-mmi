@@ -33,6 +33,7 @@
 #include "cp_log.h"
 #include "opus_codec.h"
 #include "pcm_resample.h"
+#include "net/cp_cycles.h"
 
 #define TAG "voice"
 
@@ -1663,7 +1664,9 @@ struct mic_state {
     int16_t *aec_mic, *aec_ref, *aec_out, *ref_blk;
     unsigned long aec_frames, aec_far, ref_samples, ref_got;
     double aec_e_mic, aec_e_out;   /* energy of the frames with far-end sound, before and after */
-    uint64_t aec_us;               /* time spent in process */
+    uint64_t aec_us;               /* time spent in process (cycle clock, ns / 1000) */
+    uint64_t aec_max_ns, aec_min_ns; /* the longest and the shortest frame (wall time: preemption counts in) */
+    uint64_t dt_ns;                /* time spent in the delay tracker (aec_delay_push) */
     struct timeline cap_tl;        /* where each FACBMIC block was captured (cap_main) */
     struct aec_delay *dt;          /* where the echo is (aec_delay.h): fed the raw mic and the reference as placed */
     int16_t *ref_raw;              /* the reference as placed, for the tracker */
@@ -1764,6 +1767,8 @@ static void aec_stats_reset(struct mic_state *m)
     m->aec_frames = m->aec_far = m->ref_samples = m->ref_got = 0;
     m->aec_e_mic = m->aec_e_out = 0;
     m->aec_us = 0;
+    m->aec_max_ns = m->dt_ns = 0;
+    m->aec_min_ns = ~(uint64_t)0;
 }
 
 /* At the start of an uplink; siri: not a call, no canceller (siri_mute). */
@@ -1861,7 +1866,9 @@ static void aec_run(struct mic_state *m, int16_t *mono, int n, uint64_t slot)
     int i = 0, F = m->aec_frame;
     if (slot) {
         (void)aec_ref_get(slot, m->ref_raw, n);
+        uint64_t d0 = cp_cycles_ns();
         (void)aec_delay_push(m->dt, mono, m->ref_raw, n);
+        m->dt_ns += cp_cycles_diff(cp_cycles_ns(), d0);
         echo_follow(m);
         m->ref_got += (unsigned long)aec_ref_get((uint64_t)((int64_t)slot - (int64_t)m->ref_shift), m->ref_blk, n);
     }
@@ -1876,14 +1883,19 @@ static void aec_run(struct mic_state *m, int16_t *mono, int n, uint64_t slot)
         i += k;
         if (m->aec_in == F) {
             int16_t *out = m->aec_out + m->aec_outn;
-            uint64_t t0 = now_us();
+            uint64_t t0 = cp_cycles_ns(), dt;
             if (g_aec_ops->process(m->aec, m->aec_mic, m->aec_ref, out) != 0) {
                 LOGW(TAG, "echo canceller %s failed after %lu frames: off for this uplink", g_aec_ops->name,
                      m->aec_frames);
                 aec_stop(m);
                 return;            /* mono goes on as it is */
             }
-            m->aec_us += now_us() - t0;
+            dt = cp_cycles_diff(cp_cycles_ns(), t0);
+            m->aec_us += dt / 1000u;
+            if (dt > m->aec_max_ns)
+                m->aec_max_ns = dt;
+            if (dt < m->aec_min_ns)
+                m->aec_min_ns = dt;
             m->aec_frames++;
             if (vq_peak(m->aec_ref, F) > AEC_REF_ACTIVE) {
                 m->aec_far++;
@@ -1914,7 +1926,7 @@ static void siri_mute(struct mic_state *m, int16_t *mono, int n, uint64_t slot)
 
 static void aec_log(struct mic_state *m)
 {
-    char extra[160], delay[256];
+    char extra[400], delay[256];
     double db = 0;
     if (!m->aec)
         return;
@@ -1925,6 +1937,20 @@ static void aec_log(struct mic_state *m)
     if (m->aec_e_out > 0 && m->aec_e_mic > 0)
         db = 10.0 * log10(m->aec_e_mic / m->aec_e_out);
     echo_text(m, delay, sizeof(delay));
+    /* what the canceller and the delay tracker cost, of the time the sound takes (a frame is 8 ms). Wall time on the
+     * capture thread: higher-priority threads that run meanwhile count in, which is why the shortest frame is given */
+    if (m->aec_frames) {
+        unsigned long per = (unsigned long)(m->aec_us / m->aec_frames);
+        unsigned long span_us = (unsigned long)(m->aec_frames * (uint64_t)m->aec_frame * 1000000u / VQ_RATE);
+        LOGI(TAG, "echo canceller %s cost: %lu.%lu %% of the time (%lu us a frame, the shortest %lu us, the longest "
+                  "%lu us), delay tracker %lu.%lu %% (%s)",
+             g_aec_ops->name, per * 1000u / (m->aec_frame * 1000000u / VQ_RATE) / 10u,
+             per * 1000u / (m->aec_frame * 1000000u / VQ_RATE) % 10u, per, (unsigned long)(m->aec_min_ns / 1000u),
+             (unsigned long)(m->aec_max_ns / 1000u),
+             span_us ? (unsigned long)(m->dt_ns / 1000u * 1000u / span_us / 10u) : 0ul,
+             span_us ? (unsigned long)(m->dt_ns / 1000u * 1000u / span_us % 10u) : 0ul,
+             !cp_cycles_valid() ? "1 ms clock" : cp_cycles_rate_ok == 1 ? "cycle clock" : "cycle clock, rate not checked");
+    }
     LOGI(TAG, "echo canceller %s: %lu frames (%lu us each), %lu with far-end sound: %.1f dB less on those; reference "
               "%lu of %lu samples (FABSDS played); %s; %s; mic timeline placed again after %lu xruns (locked, the queue "
               "said %+ld..%+ld ms from it)",

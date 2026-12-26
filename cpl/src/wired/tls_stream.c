@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include <mbedtls/ctr_drbg.h>
+#include "cp_drbg.h"
 #include <mbedtls/entropy.h>
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h> /* MBEDTLS_ERR_NET_* only; net_sockets.c is not built on the CIC */
@@ -172,8 +173,7 @@ struct cp_stream *tls_stream_start(struct cp_stream *mux, const char *cert_pem, 
     c[cert_len] = '\0';
     memcpy(k, key_pem, key_len);
     k[key_len] = '\0';
-    if ((rc = mbedtls_ctr_drbg_seed(&t->drbg, mbedtls_entropy_func, &t->entropy,
-                                    (const unsigned char *)"cp-tls", 6)) != 0) {
+    if ((rc = cp_drbg_seed(&t->drbg, &t->entropy, (const unsigned char *)"cp-tls", 6, "wired TLS")) != 0) {
         log_err("random generator", rc);
         goto fail;
     }

@@ -5,6 +5,7 @@
 #ifndef CIC_AEC_SSE_FUSE_H
 #define CIC_AEC_SSE_FUSE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Fused and masked kernels (aec_sse_fuse_sh4.S on SH4, C reference in aec_sse_fuse.c elsewhere).
@@ -23,6 +24,12 @@ int aec_k_calc_g_masked(float *g, const float *e, const float *ref_pow, const fl
 void aec_k_copy_masked(float *dst, const float *src, const uint32_t mask[3], int n);
 int aec_k_peak_bin_adapt(float *const *w, const float *const *xa, const float *g_bin, int off_bytes, int max_blocks);
 int aec_k_peak_bin(float *const *w, int off_bytes, int max_blocks);
+
+/* Where the fused frames' time went since the last call, stage by stage (every 64th frame timed), as one line for
+ * the log; resets the counts. */
+void aec_fuse_timing_line(char *buf, size_t cap);
+/* Zeroes those counts: at each new canceller instance. */
+void aec_fuse_timing_reset(void);
 
 /* Hook implementations bound by aec_sse_fast.c. */
 void aec_fuse_filter(float *const *x, float *const *w, float *y, int at, int n, int blocks);

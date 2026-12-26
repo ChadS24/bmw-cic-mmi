@@ -20,6 +20,7 @@
 
 #include "aec_fast.h"
 #include "aec_sse_fast.h"
+#include "aec_sse_fuse.h"
 
 #define SSE_FRAME 128                       /* 8 ms at 16 kHz: the library's hands-free default */
 
@@ -257,8 +258,10 @@ static struct aec *sse_open_with(int filt)
     a = calloc(1, sizeof(*a));
     if (!a)
         return NULL;
-    if (S.fast)                             /* nothing left over from an instance before this one */
+    if (S.fast) {                           /* nothing left over from an instance before this one */
         aec_sse_fast_forget();
+        aec_fuse_timing_reset();
+    }
     err[0] = 0;
     rc = S.create(&a->h, err);
     if (rc) {
@@ -346,10 +349,17 @@ static void sse_stats(struct aec *a, char *buf, int cap)
 {
     int16_t align = 0;
     uint32_t size = sizeof(align);
+    int at;
     if (S.get(a->h, SSE_AECEchoAlign, -1, &size, &align) == 0 && size == sizeof(align))
-        snprintf(buf, (size_t)cap, "echo alignment %d", (int)align);
+        at = snprintf(buf, (size_t)cap, "echo alignment %d; ", (int)align);
     else
-        snprintf(buf, (size_t)cap, "echo alignment not readable");
+        at = snprintf(buf, (size_t)cap, "echo alignment not readable; ");
+    if (at > 0 && at < cap) {
+        if (S.fast)
+            aec_fuse_timing_line(buf + at, (size_t)(cap - at));    /* the fused path's stages (aec_sse_fuse.c) */
+        else
+            snprintf(buf + at, (size_t)(cap - at), "fused hooks not installed (the stock libsse)");
+    }
 }
 
 const struct aec_ops aec_sse_ops = {"libsse", sse_open, sse_frame, sse_process, sse_stats, sse_close, sse_prepare};
