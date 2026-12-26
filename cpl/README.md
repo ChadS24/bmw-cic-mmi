@@ -3,6 +3,81 @@
 CPPlugin and libcicplay: wired and wireless Apple CarPlay on the CIC HIGH head unit (QNX 6.3.2, SH4), with its
 installer and the stick's settings. It is installed by its own USB stick and leaves Android Auto (`../aa/`) alone.
 
+## What it does
+
+Apple CarPlay on the CIC's own screen, through its sound system and with its controls, from an iPhone on the USB
+cable or, with a Wi-Fi + Bluetooth dongle, without the cable. What is under "Always there" comes with the install.
+The rest is switched on: on the CIC's Settings page, or with a file in `CPLSET/` on the stick
+([Settings from the stick](#settings-from-the-stick-cplset)). Some of it is read from one HmiMain build only and stays
+off in every other; the tables say which. Much of what has a switch was read from BMW's code and has not been seen
+in a car yet: each section says how far it has been tried.
+
+### Always there
+
+- **Wired and wireless CarPlay.** Wireless needs a USB dongle with the RTL8821CU chip ([Wireless](#wireless)). Up to
+  16 phones are remembered for it, one of them the main phone ([Phones](#phones)).
+- **The picture** fills the CIC's wide screen, 1280 x 480, and is decoded by the CIC's own video DSP
+  ([Picture and sound](#picture-and-sound)).
+- **The sound** plays as an entertainment source of the car. Navigation prompts come over the music; on an Asian CIC
+  only with the experimental switch `apnnav.on` ([Troubleshooting](#troubleshooting)). Siri and phone calls use the
+  car's microphone and speakers, calls with the car's own echo canceller.
+- **The iDrive controller and the steering wheel** operate CarPlay: the knob, its push and its tilt (which pans the
+  map), MENU (CarPlay's home screen), BACK, MEDIA, TEL and NAV (CarPlay's Now Playing, Phone and Maps), the voice
+  key for Siri, the telephone key, the skip keys and the scroll wheel. Each can be given another action
+  ([Button remapping](#button-remapping-cplsetbuttonstxt)).
+- **It gives way and comes back.** OPTION leaves CarPlay for the CIC's main menu with the music playing on; the
+  reversing camera and PDC take the screen and give it back; another source ends it; mute pauses the phone
+  ([Starting, leaving and ending CarPlay](#starting-leaving-and-ending-carplay)).
+- **It starts and ends with the car.** It disconnects a few seconds after the car is switched off, and connects again
+  after a USB hang or a dongle that was pulled. With Auto-open on (a setting; off with the stick as built) it also
+  starts by itself when an iPhone is plugged in, and connects again when the car is switched on again.
+- **Screen mirroring** beside wireless CarPlay: the car is in the iPhone's Screen Mirroring list
+  ([Screen mirroring](#screen-mirroring)).
+- **The car's position** goes to the phone ([What the phone is told about the car](#what-the-phone-is-told-about-the-car)).
+- **On the CIC's own pages:** the Apple CarPlay page in ten languages ([Languages](#languages)); CarPlay's car icon
+  leads back to the CIC's main menu; in most builds "CarPlay" in the multimedia status bar and the playing track on
+  the entertainment details page of the split screen.
+- **Web pages on the CarPlay Wi-Fi:** `http://192.168.50.1/` with the car's range, mileage and location (and its fuel
+  in HmiMain `B1107-501-1123L` and `B1107-501-1123S`), the phone's route and arrival, its battery and signal;
+  `http://192.168.50.1/logs` with the logs ([Wireless](#wireless)).
+- **Beside Android Auto** on the same CIC ([Android Auto on the same CIC](#android-auto-on-the-same-cic)).
+
+### Set on the CIC
+
+**Apple CarPlay > Settings** ([Settings on the CIC](#settings-on-the-cic-settings-button)):
+
+| Setting | What it does | With the stick as built |
+| --- | --- | --- |
+| Logging | `plugin.log`, `cicplay.log` and the other logs; the install stick moves them to `CPLOGS/` on the stick the next time it is plugged in | on |
+| Auto-open | CarPlay starts by itself when an iPhone is plugged in, or wirelessly when the dongle is in and no iPhone is on the cable; also when the car is switched on again | off |
+| CIC messages | The CIC's own messages show over CarPlay ([CIC messages over CarPlay](#cic-messages-over-carplay)) | off |
+| Dark mode | CarPlay dark never, with the lights on, at night, or always ([Dark mode](#dark-mode)). By the lights and at night only in HmiMain `B1107-501-1123B`, `B1107-501-1123L` (`9283417A` in `plugin.log`) and `B1107-501-1123S` | never |
+
+### Switched on from the stick
+
+Each is an empty file in `CPLSET/` (`vehiclestatus.on` may hold one word), and none of them is on the stick as built.
+
+| Switch | What it adds | Needs |
+| --- | --- | --- |
+| [`arrows.on`](#turn-arrows-in-the-instrument-cluster) | The phone's next turn in the instrument cluster: an arrow, the distance and the next road's name. A small layout far from the turn and the full one near it ([The two layouts](#the-two-layouts)), placed for the cluster's own display or the head-up display, whichever is in use ([A car with a head-up display](#a-car-with-a-head-up-display)) | HmiMain `B1107-501-1123B` or `B1107-501-1123S`, and BMW's navigation program as it was read, with the cluster's areas it made (looked for at each Connect; without them the arrows stay off) |
+| [`junction.on`](#the-junctions-other-roads-cplsetjunctionon) | The junction's other roads in the turn's picture | `arrows.on` |
+| [`bar.on`](#the-distance-bar-cplsetbaron) | BMW's distance bar beside the turn, counted as BMW's navigation counts it | `arrows.on` |
+| [`lanes.on`](#lanes-cplsetlaneson) | The lanes before the turn, the ones to take drawn thicker | `arrows.on` |
+| [`arrival.on`](#arrival-time-and-distance-in-the-on-board-computer-cplsetarrivalon) | The phone's arrival time and distance in the cluster's on-board computer | `arrows.on`, `B1107-501-1123S` |
+| [`tracklist.on`](#the-playing-track-in-the-cluster-cplsettrackliston) | The playing track in the cluster when a steering-wheel key skips or pauses | `B1107-501-1123S` |
+| [`songlist.on`](#the-songs-of-the-playing-album-or-playlist-in-the-cluster-cplsetsongliston) | The songs of the playing album or playlist in the cluster, to scroll through and pick with the scroll wheel | `B1107-501-1123S` |
+| [`calllist.on`](#calls-and-the-phones-call-list-in-the-cluster-cplsetcallliston) | Calls in the cluster, and the phone's recent calls to scroll through and call | `B1107-501-1123S` |
+| [`vehiclestatus.on`](#the-cars-range-for-the-phone-cplsetvehiclestatuson) | The car's range for the phone, and its low-fuel warning | the warning: `B1107-501-1123S` |
+| [`callcontrol.on`](#call-commands-as-iap2-messages-cplsetcallcontrolon) | Answer, hang up and mute as CarPlay's own call commands; hold and DTMF tones on a button | |
+| [`cardata.on`](#wireless) | Every value the car's CarData service tells, on `http://192.168.50.1/cardata` | `B1107-501-1123S` |
+| [`arrowtest.on`](#turn-arrows-in-the-instrument-cluster) | A test without a route: two arrows and a chart of the cluster's colours after each Connect | `arrows.on` |
+| [`apnnav.on`](#troubleshooting) | Navigation prompts on an Asian CIC (experimental; also "ASN nav prompts" in the install menu's Config) | an Asian CIC |
+
+### Not offered
+
+A touch screen (the CIC has none), HEVC video, CarPlay's own screen in the instrument cluster (the cluster is fed
+from the phone's route guidance instead) and sound with more than two channels.
+
 ## Getting the sources
 
 ```
@@ -82,6 +157,99 @@ If your HmiMain or DSP image is not listed:
 3. Open an issue with `HmiMain`, `dvd_dm642.bin`, `CICVER/L6Version.txt`, `INSTMENU.TXT`, and your `plugin.log`. Do not share `fs0.img` itself:
    it contains private vehicle and owner data.
 
+## Starting, leaving and ending CarPlay
+
+The plugin is the entry **Apple CarPlay** in the CIC's Multimedia menu. Its page has four buttons, Connect,
+Disconnect, Phones and Settings, and a status line that says what is going on ("Connect iPhone via USB", "Tap Trust
+on iPhone", "CarPlay running") or what went wrong ("No iPhone in CarPlay mode", "Unsupported Version", "No picture: timeout").
+
+- **Connect** starts a session, or brings one that runs in the background back to the screen. With an iPhone on the
+  cable it is a wired session; without one, and with the dongle, a wireless one. **Disconnect** ends it. While a
+  disc is the car's playing source CarPlay's picture does not start, and the status line says "Disc playing, pick
+  another source": pick another source, then press Connect.
+- **The first time on the cable** the iPhone asks whether to trust the car; the status line says "Unlock iPhone" or
+  "Tap Trust on iPhone". After that the phone is remembered.
+- **Auto-open** (Settings) starts CarPlay by itself when an iPhone is plugged in, or is already on the cable when
+  the CIC starts. With the dongle in the car and no iPhone on the cable it starts a wireless session in the same
+  way. On the cable it reacts to iPhones only; Connect also takes other Apple devices. It starts nothing while the
+  car is switched off. After a session, also one ended with Disconnect, it starts the next one only after the
+  iPhone and the dongle were unplugged, or as under "Connecting again by itself" below.
+- **OPTION** leaves CarPlay for the CIC's main menu (MENU is CarPlay's own home screen while CarPlay is shown;
+  `buttons.txt` can change both). That, or any other page of the CIC, hides only the picture: the music plays on,
+  and calls and Siri still work. The Apple CarPlay entry, or Connect, brings the picture back. CarPlay's own car
+  icon leaves for the CIC's main menu in the same way.
+- **Another source** picked on the CIC (radio, CD ...) ends CarPlay's picture and sound. CarPlay does not take the
+  sound back by itself.
+- **The reversing camera, PDC, top and side view and night vision** take the screen at once, and CarPlay's picture
+  returns when they are over. The CIC's own video comes first as well.
+- **Mute** (the volume knob pushed) pauses the phone, and it plays again when the mute is over. Not during a call.
+- **The car switched off:** the phone is paused, and CarPlay disconnects after a delay: 5 seconds, or what
+  `CPLSET/offdelay.txt` or the install menu's Config says (0 to 30 in steps of 5). During a call the delay begins
+  when the call ends. Switched on again within the delay, the session stays and the phone plays on.
+- **Connecting again by itself:** after a USB hang in a session that had shown its picture (at most three times
+  until the CIC restarts), and when a dongle that was pulled during a session is back within ten minutes (not while
+  an iPhone is on the cable); and, with Auto-open on, once after a wireless session that failed, and when the car
+  is switched on again after it was off, also when no session was running then. Never while the car is switched
+  off. Connect or Disconnect ends the waiting.
+
+## Picture and sound
+
+- **The picture** is CarPlay's layout for a screen of 1280 x 480 that is operated with a knob: the CIC has no touch
+  screen, and the phone is told so. The phone's H.264 video is decoded by the CIC's own video DSP with this project's
+  decoder ([`com/c64avc`](../com/c64avc/README.md)), which the installer builds into a copy of the car's DSP image.
+  The DSP runs that copy only until the CIC restarts; the car's own DSP image in the flash is never changed.
+- **The frame rate** asked of the phone is the number in `CPLSET/maxfps.txt`, 5 to 60, in steps of 5: a number in
+  between is rounded, below 30 down and from 30 to the nearest step. The stick as built says 25; without the file
+  it is 10.
+- **Music and other media** play through the car's sound system as its AUX entertainment source, with the car's
+  volume. By cable the phone sends them uncompressed, over Wi-Fi as AAC, both at 48 kHz in stereo. About 0.3 s of
+  sound are kept ready against a stall. Once CarPlay has been started, the car's AUX source plays CarPlay's sound
+  and no longer the AUX socket, until the CIC restarts. CarPlay does not start while a disc is playing (the status
+  line says "Disc playing, pick another source") or while the AUX source is already on ("Video source in use, pick
+  another source").
+- **Navigation prompts and alerts** play on the channel of BMW's navigation voice, over the music, which the car
+  turns down meanwhile. The ring tone of a call is not among them: it plays on the voice output like the call
+  itself, with the music silent. While a CarPlay session lasts, from its first picture on, BMW's own navigation
+  voice is not heard, also with the picture hidden: CarPlay keeps that channel until the session ends. An Asian
+  CIC refuses the channel; with `apnnav.on` ([Troubleshooting](#troubleshooting)) CarPlay takes it there for each
+  prompt only.
+- **Siri and phone calls** use the car's microphone and voice output, also while the picture is hidden; the music is
+  silent meanwhile and comes back after. In a call the microphone goes through the car's own hands-free echo
+  canceller. While Siri speaks the phone gets silence instead of the microphone, so that Siri does not hear itself;
+  the voice key still interrupts it. Voice needs the coding `SVS`
+  ([Required CIC coding](../README.md#required-cic-coding)). A CIC without the enabling code for voice control (no
+  `00170001.swt`) gets a file `nosvs.on` from the installer by itself; with it the plugin points the CIC's check for
+  that code at another file at each CIC start, in RAM only.
+
+## Settings from the stick (`CPLSET/`)
+
+Everything that is set from the stick is a file in `CPLSET/`, but for the label under CarPlay's car icon: the first
+line of `ICONS/label.txt`, 1 to 31 plain characters (without the file "BMW"), which follows the stick both ways. The
+installer copies the `CPLSET/` files to `/mnt/hbdebug/cpl` on the CIC, and `ICONS/` to `/mnt/hbdebug/cpl/icons`.
+There are two kinds. The files named in [`CPLSET/switches.list`](stick/CPLSET/switches.list), and `nosvs.on`, which
+the installer adds itself, follow the stick both ways: put on the CIC when the stick has them, taken off it when the
+stick does not. The others are only ever set, so a stick without them leaves the CIC's as they are. The install
+menu's Config sets some of them too ([`com/instmenu`](../com/instmenu/README.md)).
+
+| File | What it sets | Values; without the file | Follows the stick |
+| --- | --- | --- | --- |
+| `logs.on` | Logging | the file is there or not; off. The stick as built has it | set only |
+| `autostart.off` | Auto-open off | the file is there or not; Auto-open on. The stick as built has it | both ways |
+| `popups.on` | [CIC messages over CarPlay](#cic-messages-over-carplay) | the file is there or not; off | set only |
+| `maxfps.txt` | The highest frame rate asked of the phone ([Picture and sound](#picture-and-sound)) | a number from 5 to 60; 10. The stick as built: 25 | both ways |
+| `name.txt` | The car's name on the phone ([What the phone is told about the car](#what-the-phone-is-told-about-the-car)) | its first line, 1 to 31 plain characters; "BMW CIC". The stick as built: "BMW" | set only |
+| `drive.txt` | The driver's side | `0` left, `1` right; left. The stick as built: `0`, so each install from it sets left again | set only |
+| `offdelay.txt` | Seconds from the car switched off to the disconnect | 0 to 30 in steps of 5; 5 | set only |
+| `buttons.txt` | [Button remapping](#button-remapping-cplsetbuttonstxt) | see the file; the built-in defaults. The stick as built has it with the defaults written out, so each install from it puts them back | set only |
+| `tank.txt` | The tank's size for the status page's fuel bar ([Wireless](#wireless)) | litres; learned from the fullest the tank has been | set only |
+| `apnnav.on` | Navigation prompts on an Asian CIC ([Troubleshooting](#troubleshooting)) | the file is there or not; off | set only |
+| `lanes.txt` | Where the lanes are drawn in the cluster ([Lanes](#lanes-cplsetlaneson)) | `x y width height`; BMW's place for them | both ways |
+| `arrows.on`, `junction.on`, `bar.on`, `lanes.on`, `arrival.on`, `tracklist.on`, `songlist.on`, `calllist.on`, `vehiclestatus.on`, `callcontrol.on`, `cardata.on`, `arrowtest.on` | The switches of [Switched on from the stick](#switched-on-from-the-stick) | the file is there or not; off. `vehiclestatus.on` may also hold a word for the engine's kind ([The car's range for the phone](#the-cars-range-for-the-phone-cplsetvehiclestatuson)) | both ways |
+| `nosvs.on` | See [Picture and sound](#picture-and-sound) | not on the stick as built; made by the installer where the CIC needs it | both ways on a CIC that has `00170001.swt`; never taken off one that has not |
+
+The Dark mode choice is not on the stick: it is kept on the CIC (`dark.txt`) and no installer touches it. Neither are
+the paired phones.
+
 ## Wireless
 
 Wireless CarPlay needs a USB Wi-Fi + Bluetooth dongle with the Realtek **RTL8821CU** chip. Tested: TP-Link Archer
@@ -126,6 +294,37 @@ on the CarPlay Wi-Fi can read it.
 The car does not tell the size of its tank. Put it in litres, e.g. `55`, in `CPLSET/tank.txt` on the stick, and the
 fuel bar goes by that number. Without the file, or with `0`, full is the most that has been in the tank, and the bar
 appears after the first refuelling (at least 10 litres more than the last time the page was opened).
+
+### The CarPlay Wi-Fi
+
+The dongle opens a network of its own for the session: 5 GHz, WPA2, named after the car, with a random password of
+16 characters that the phone gets over Bluetooth and that is made anew whenever a phone pairs. It takes one device.
+The CIC is `192.168.50.1` on it. The phone gets an address but no router and no DNS server, so it keeps its mobile
+data for the internet; nothing is passed on through the car.
+
+While CarPlay runs with one phone no other can connect. A phone that drops out of wireless CarPlay is called again
+over Bluetooth, and Connect calls it at once; a phone on which CarPlay was ended on the phone is left alone until
+Connect.
+
+### Screen mirroring
+
+In a wireless session the car is also in the iPhone's Control Centre under Screen Mirroring, as the car's name with
+"Mirror" after it. The mirrored screen takes the place of CarPlay's picture, and CarPlay's picture comes back when
+the mirroring ends. A phone held upright is shown turned on its side, so that its picture fills the screen's height;
+held sideways it is shown in the middle of the screen. Its sound is heard while CarPlay plays no music of its own.
+Not in a wired session.
+
+## What the phone is told about the car
+
+- **Its position:** the CIC's own position, with speed and heading, goes to the phone when it asks for it, in every
+  session. There is no switch for it.
+- **Its name:** the first line of `CPLSET/name.txt`, 1 to 31 plain characters, is the name the iPhone shows for the
+  car (CarPlay, Bluetooth pairing, the Wi-Fi). Without the file it is "BMW CIC"; the stick as built says "BMW".
+- **The driver's side:** `CPLSET/drive.txt` with `0` (left) or `1` (right), or Drive side in the install menu's
+  Config. iOS puts CarPlay's dock on the driver's side.
+- **Its screen and controls:** 1280 x 480, operated with a knob, with a microphone.
+- **Charging:** by cable the phone is told it may draw 500 mA.
+- **Its range and low-fuel warning**, with a switch: see the next section.
 
 ## The car's range for the phone (`CPLSET/vehiclestatus.on`)
 
@@ -506,7 +705,8 @@ car.
 The CarPlay page follows the language set on the CIC: the button labels, the settings page with its title and the
 status line are shown in English, German, French, Italian, Spanish, Dutch, Portuguese, Polish, Russian,
 Simplified Chinese (mmi.language 11; any other language, including Traditional Chinese: English).
-CPPlugin.so looks once a second, and when the page opens, at which language HmiMain shows its own menus in, so a
+CPPlugin.so looks once a second until it knows a language and every 5 seconds after that, and when the page opens, at
+which language HmiMain shows its own menus in, so a
 language that is known late or changed shows up while the page is open. It finds this through HmiMain's exported symbols
 (`TextDatabaseSubsystem::m_pInstance` and the vtables of the objects behind it), not by address, and checks the objects'
 classes before reading; the layout behind them was checked on B1107-501-1123S only. If it is not found,

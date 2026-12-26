@@ -10,7 +10,7 @@ Each plugin's README says how to build it.
 | Path                                  | What                                                    |
 | ------------------------------------- | ------------------------------------------------------- |
 | [`aa/`](aa/README.md)                 | AAPlugin: Android Auto                                  |
-| [`cpl/`](cpl/README.md)               | CPPlugin: Apple CarPlay                                 |
+| [`cpl/`](cpl/README.md)               | CPPlugin: Apple CarPlay ([what it does](cpl/README.md#what-it-does)) |
 | [`com/c64avc/`](com/c64avc/README.md) | H.264 High-profile decoder blob for the CIC's DM642 DSP |
 | `com/wireless/realtek/`               | Realtek's RTL8821CU Wi-Fi and Bluetooth firmware        |
 | [`com/instmenu/`](com/instmenu/README.md) | One stick for both plugins, chosen with the iDrive knob |
