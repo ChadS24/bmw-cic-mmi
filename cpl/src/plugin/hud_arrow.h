@@ -64,6 +64,51 @@ static unsigned hud_word(const unsigned char* p) { return p[0] | p[1] << 8 | p[2
 static int hud_is_renderer(const unsigned char* o) {
     return hud_word(o) == HUDR_VPTR && hud_word(o + 24) == HUDR_VPTR24 && hud_word(o + 76) == HUDR_VPTR76;
 }
+/* Where that object is looked for in BMW's navigation, and in which order. It is an allocation of its own (operator new
+ * of 0xe64 bytes at 0x0805a478 in CicHighEceUsaSecond, the only place that calls its constructor 0x089d19ec), so its
+ * address differs from one CIC start to the next: the car's log showed 0x0b93d194 .. 0x0c018194 in seven starts, no two
+ * alike, so a kept address would find nothing. How often that place runs in one process was not read. From the lowest
+ * address up that was 25 to 32 MB to read. So: pieces of HUD_SCAN_PIECE, the one that holds the hint first, then the
+ * next below, the next above, and so on; when one side is used up the other goes on. Every piece of lo .. hi once
+ * (hi - lo is a multiple of step). A hint outside lo .. hi: from lo up. The first object met that passes
+ * hud_is_renderer is taken, as it was when the look went from the lowest address up. */
+enum { HUD_SCAN_LO = 0x0a000000, HUD_SCAN_HI = 0x14000000, HUD_SCAN_PIECE = 0x40000,
+       HUD_SCAN_TYPICAL = 0x0bd80000,   /* the middle one of the seven: where the look begins if no file says another */
+       HUD_SCAN_FAR = 0x800000 };       /* found this far from the hint or further: kept as the next hint (CPL_HUD_SCAN_TXT) */
+struct HudScan { unsigned long lo, hi, step, up, down; int turn; };
+static void hud_scan_begin(HudScan* s, unsigned long lo, unsigned long hi, unsigned long step, unsigned long hint) {
+    if (hint < lo || hint >= hi) hint = lo;
+    s->lo = lo; s->hi = hi; s->step = step; s->turn = 0;
+    s->up = s->down = lo + (hint - lo) / step * step;
+}
+/* 1: *at is the next piece's first address; 0: all done. */
+static int hud_scan_next(HudScan* s, unsigned long* at) {
+    int up = s->up < s->hi, down = s->down > s->lo;
+    if (!up && !down) return 0;
+    if (up && (!down || !s->turn)) { *at = s->up; s->up += s->step; s->turn = 1; }
+    else { s->down -= s->step; *at = s->down; s->turn = 0; }
+    return 1;
+}
+/* The hint file's text: 8 hex digits, then the end, a line end or a blank; an address in lo .. hi, a multiple of 4.
+ * 0: not that (*to untouched). */
+static int hud_scan_hint_from(const char* s, int n, unsigned long lo, unsigned long hi, unsigned long* to) {
+    unsigned long v = 0;
+    if (n < 8) return 0;
+    for (int i = 0; i < 8; ++i) {
+        char c = s[i];
+        unsigned d = c >= '0' && c <= '9' ? (unsigned)(c - '0') : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10)
+                   : c >= 'A' && c <= 'F' ? (unsigned)(c - 'A' + 10) : 16u;
+        if (d > 15) return 0;
+        v = v << 4 | d;
+    }
+    if (n > 8 && s[8] != '\n' && s[8] != '\r' && s[8] != ' ') return 0;
+    if (v < lo || v >= hi || (v & 3)) return 0;
+    *to = v;
+    return 1;
+}
+static int hud_scan_far(unsigned long hint, unsigned long found, unsigned long far) {
+    return (found > hint ? found - hint : hint - found) >= far;
+}
 /* For which of the cluster's displays BMW's navigation draws. Read in CicHighEceUsaSecond:
  *  - The cluster tells which of its displays is in use (onKombi_DisplaySelectionUpdate 0x089cc790), kept as a byte at
  *    +2976: 2 is "Kombi" in BMW's log, any other "HUD". It is 0 from the start (0x089d1b90) until the cluster tells.

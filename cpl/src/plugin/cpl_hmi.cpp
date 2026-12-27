@@ -4378,6 +4378,17 @@ static int g_hud_nav_pid = 0; static unsigned long g_hud_nav_at = 0;
 static int hud_peek(int fd, unsigned long at, void* to, unsigned n) {
     return lseek(fd, (long)at, 0) == (long)at ? read(fd, to, n) : -1;
 }
+/* Where the look for BMW's object begins (hud_arrow.h hud_scan_*), if not where it usually is: the address it was last
+ * found at when that was far from where the look began, 8 hex digits. Written here, as dark_save writes: beside the old
+ * one first. Only a place to begin: what is found there is checked as ever. No installer touches it. */
+#define CPL_HUD_SCAN_TXT CPL_DIR "/hudscan.txt"
+static int hud_scan_save(unsigned long at) {
+    char w[10]; unsigned n = put_hex(w, 0, at); w[n++] = '\n';
+    int f = open(CPL_HUD_SCAN_TXT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (f < 0) return 0;
+    int ok = write(f, w, n) == (int)n; fsync(f); close(f);
+    return ok && rename(CPL_HUD_SCAN_TXT ".new", CPL_HUD_SCAN_TXT) == 0;
+}
 static int hud_open_as(int pid) {
     char p[32]; unsigned n = put_str(p, 0, "/proc/"); n = put_int(p, n, pid); n = put_str(p, n, "/as"); p[n] = 0;
     return open(p, 0 /* O_RDONLY */);
@@ -4425,20 +4436,38 @@ static void* hud_look_thread(void*) {
     }
     if (fd < 0) clog(npids < 0 ? "cluster arrows: /proc not readable" : "cluster arrows: BMW's navigation program not found in /proc");
     t_found = mono_ms() - t0;                              /* to here: finding the program */
-    unsigned misses = 0;
-    for (unsigned long at = 0x0a000000UL; fd >= 0 && !found && at < 0x14000000UL;) {
-        int n = hud_peek(fd, at, block, sizeof block);
-        if (n < 4) {                                           /* nothing there: most of the range, so not in one go */
-            at += 4096;
-            if (!(++misses & 255)) { struct timespec ts = {0, 5000000}; nanosleep(&ts, 0); }
-            continue;
+    /* The scan, in the order hud_scan_next gives: outward from where the object usually is, or from where the file says
+     * it was on this car. The file is read only when a scan is needed, and it only says where to begin: every candidate
+     * is read whole and checked. An object that lies across two pieces is found by its first word, which is in one. */
+    unsigned misses = 0, pieces = 0; unsigned long from = 0, hint = HUD_SCAN_TYPICAL; int hint_file = 0, scanned = 0;
+    if (fd >= 0 && !found) {
+        char t[16]; int f = open(CPL_HUD_SCAN_TXT, 0 /* O_RDONLY */), got = f < 0 ? 0 : read(f, t, sizeof t);
+        if (f >= 0) {
+            close(f);
+            if (hud_scan_hint_from(t, got < 0 ? 0 : got, HUD_SCAN_LO, HUD_SCAN_HI, &hint)) hint_file = 1;
+            else clog("cluster arrows: " CPL_HUD_SCAN_TXT " ignored (want 8 hex digits, an address BMW's object can be at): the look begins where it usually is");
         }
-        for (int i = 0; i + 4 <= n && !found; i += 4)
-            if (hud_word(block + i) == HUDR_VPTR && hud_peek(fd, at + i, o, sizeof o) == (int)sizeof o && hud_is_renderer(o)) {
-                found = 1; g_hud_nav_at = at + i;
+        HudScan s; hud_scan_begin(&s, HUD_SCAN_LO, HUD_SCAN_HI, HUD_SCAN_PIECE, hint);
+        from = s.up; scanned = 1;
+        unsigned long at = 0;
+        while (!found && hud_scan_next(&s, &at)) {
+            ++pieces;
+            for (unsigned long end = at + HUD_SCAN_PIECE; !found && at < end;) {
+                unsigned want = end - at < sizeof block ? (unsigned)(end - at) : (unsigned)sizeof block;   /* never past its piece */
+                int n = hud_peek(fd, at, block, want);
+                if (n < 4) {                                   /* nothing there: most of the range, so not in one go */
+                    at += 4096;
+                    if (!(++misses & 255)) { struct timespec ts = {0, 5000000}; nanosleep(&ts, 0); }
+                    continue;
+                }
+                for (int i = 0; i + 4 <= n && !found; i += 4)
+                    if (hud_word(block + i) == HUDR_VPTR && hud_peek(fd, at + i, o, sizeof o) == (int)sizeof o && hud_is_renderer(o)) {
+                        found = 1; g_hud_nav_at = at + i;
+                    }
+                at += n & ~3; read_kb += n >> 10;
+                if (!(read_kb & 255)) { struct timespec ts = {0, 5000000}; nanosleep(&ts, 0); }
             }
-        at += n & ~3; read_kb += n >> 10;
-        if (!(read_kb & 255)) { struct timespec ts = {0, 5000000}; nanosleep(&ts, 0); }
+        }
     }
     int frame = found ? hud_frame_of(o) : 1, own = 0;
     for (int i = 0; found && i < 2; ++i) {
@@ -4507,9 +4536,12 @@ static void* hud_look_thread(void*) {
         n = put_str(t, n, " object="); n = put_hex(t, n, g_hud_nav_at); n = put_str(t, n, " ms="); n = put_int(t, n, (int)(mono_ms() - t0));
         n = put_str(t, n, " KB="); n = put_int(t, n, (int)read_kb);
         /* where the time went: kept (the last Connect's place still held), the processes opened to find the program
-         * and the ms that took, the empty 4 KB pages probed in the scan */
+         * and the ms that took, the empty 4 KB pages probed in the scan; from: where the scan began (0: none was
+         * needed), by the file's hint or the usual place; pieces: the 256 KB pieces it took */
         n = put_str(t, n, " kept="); n = put_int(t, n, kept); n = put_str(t, n, " processes="); n = put_int(t, n, opened);
         n = put_str(t, n, " find_ms="); n = put_int(t, n, (int)t_found); n = put_str(t, n, " empty_pages="); n = put_int(t, n, (int)misses);
+        n = put_str(t, n, " from="); n = put_hex(t, n, from); n = put_str(t, n, " hint="); n = put_str(t, n, !scanned ? "none" : hint_file ? "file" : "usual");
+        n = put_str(t, n, " pieces="); n = put_int(t, n, (int)pieces);
         t[n] = 0; clog(t);
         if (found) {
             n = put_str(t, 0, "cluster arrows: BMW's areas kind="); n = put_int(t, n, o[HUDR_KIND]);
@@ -4543,6 +4575,12 @@ static void* hud_look_thread(void*) {
         n = put_str(t, 0, middle ? "cluster arrows: drawn around " : "cluster arrows: drawn, not read, around "); n = put_int(t, n, g_hud_at.cx);
         n = put_str(t, n, ","); n = put_int(t, n, g_hud_at.cy); n = put_str(t, n, " display="); n = put_int(t, n, (int)hud_word(size));
         n = put_str(t, n, "x"); n = put_int(t, n, (int)hud_word(size + 4)); t[n] = 0; clog(t);
+    }
+    /* Before g_hud_look is 2: no second look can be writing the file meanwhile. */
+    if (scanned && found && hud_scan_far(hint, g_hud_nav_at, HUD_SCAN_FAR)) {
+        int ok = hud_scan_save(g_hud_nav_at);
+        clog(ok ? "cluster arrows: BMW's object was far from where the look began: the next CIC start begins there (" CPL_HUD_SCAN_TXT ")"
+                : "cluster arrows: " CPL_HUD_SCAN_TXT " not written: the next CIC start looks as long again");
     }
     if (fd >= 0) close(fd);
     g_hud_look = 2;
