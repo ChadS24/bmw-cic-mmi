@@ -56,8 +56,10 @@
 
 #include "airplay/airplay.h"
 #include "airplay/ap_mirror.h"
+#include "cp_drbg.h"
 #include "cp_log.h"
 #include "cp_mfi.h"
+#include "cp_atomic.h"   /* cp_atomic_exchange: g_request_ui and g_busy, so the HMI thread never takes g_lock */
 #include "cpl_messages.h"
 #include "cpl_paths.h"
 #include "../plugin/dark_mode.h"
@@ -3597,11 +3599,13 @@ static void on_usb_restart(int up)
         LOGW(TAG, "no watch for the wireless dongle after the new connection to io-usb");
 }
 
-/* Starts watching io-usb for an Apple phone or RTL8821CU wireless dongle.
+/* Starts watching io-usb for an Apple phone or RTL8821CU wireless dongle, and the seed of the process's random
+ * generator (cp_drbg.h) on a thread of its own, which logs and so comes after log_setup.
  * 0, or -1 if io-usb cannot be reached. */
 int cicplay_watch_start(void)
 {
     log_setup();
+    cp_drbg_warm();   /* its seed (timer jitter, a part of a second) is then done by Connect */
     int rc_apple = cp_usb_qnx_watch_start(on_apple_arrived, NULL);
     int rc_rtl = cp_rtl_qnx_watch_start(on_apple_arrived, NULL);
     g_rtl_watch = rc_rtl == 0;
