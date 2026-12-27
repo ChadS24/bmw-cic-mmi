@@ -889,9 +889,16 @@ static unsigned hud_lanes_sig(const HudLane* l, int n, const HudLaneBox* b, int 
 #undef HUD_SIG
     return h ? h : 1;
 }
-/* The lanes into the lane area that does not hold them, then the other one emptied (b 0: there is only one, drawn in
- * place). Both areas come on show with the first lanes and stay so, as BMW has them. Returns the area that holds the
- * lanes. A point left or above the area is put on its edge. */
+/* The lanes into the lane area that does not hold them, then the switch from the other area to it, then the other one
+ * emptied (b 0: there is only one, drawn in place). Both areas come on show with the first lanes and stay so, as BMW
+ * has them. Returns the area that holds the lanes. A point left or above the area is put on its edge.
+ * The switch is what BMW ends every lane picture with, read in CicHighEceUsaSecond: actDrawLG (0x089c5320) clears the
+ * area, draws into it and last calls 0x089c4978, which sends SwitchVisibility (0x20e) from the other lane area to the
+ * drawn one (0x089d5774 -> 0x089e6e2c); the first picture goes into 9, from 10. The two areas being on show (0x204) is
+ * apart from that (setDistance 0x089cbc14). Without the switch a 6WA cluster showed nothing of 28 shapes sent into an
+ * area that was on show (26 Dec 2026); that the switch is what it waits for is taken from BMW's sequence, the
+ * cluster's own code not being at hand. BMW also sends a line width and a line colour before each clear (0x219,
+ * 0x218) and an empty request on 0x20e after the switch; neither is sent here, as the arrows show without them. */
 static unsigned hud_lanes_send(HudQueue* q, unsigned holds, unsigned a, unsigned b, const HudLanePicture* d) {
     unsigned next = b && holds == a ? b : a;
     int colour = -1;
@@ -903,6 +910,7 @@ static unsigned hud_lanes_send(HudQueue* q, unsigned holds, unsigned a, unsigned
         hud_u16(c, i + 1); hud_u8(c, 3); hud_u8(c, d->p[i].n);
         for (int k = 0; k < 2 * d->p[i].n; ++k) hud_u16(c, d->p[i].xy[k] > 0 ? d->p[i].xy[k] : 0);
     }
+    if (b) hud_switch(q, next == a ? b : a, next);
     if (holds && holds != next) hud_clear(q, holds);
     return next;
 }
