@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include <mbedtls/ctr_drbg.h>
+#include "cp_drbg.h"
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/pk.h>
@@ -139,7 +140,7 @@ struct cp_mfi *cp_mfi_local_load(const char *directory)
         LOGE(TAG, "no certificate.p7b in %s", directory);
         goto fail;
     }
-    if (mbedtls_ctr_drbg_seed(&m->drbg, mbedtls_entropy_func, &m->entropy, NULL, 0) != 0 ||
+    if (cp_drbg_seed(&m->drbg, &m->entropy, NULL, 0, "MFi identity") != 0 ||
         mbedtls_ecp_group_load(&m->grp, MBEDTLS_ECP_DP_SECP256R1) != 0) {
         LOGE(TAG, "DRBG seed or P-256 group load failed");
         goto fail;

@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include <mbedtls/ctr_drbg.h>
+#include "cp_drbg.h"
 #include <mbedtls/entropy.h>
 
 #include "cp_log.h"
@@ -104,7 +105,7 @@ static int system_buid(const char *dir, char out[37])
     unsigned char r[16];
     mbedtls_entropy_init(&e);
     mbedtls_ctr_drbg_init(&d);
-    int rc = mbedtls_ctr_drbg_seed(&d, mbedtls_entropy_func, &e, (const unsigned char *)"buid", 4);
+    int rc = cp_drbg_seed(&d, &e, (const unsigned char *)"buid", 4, "wired pairing id");
     if (rc == 0)
         rc = mbedtls_ctr_drbg_random(&d, r, sizeof(r));
     mbedtls_ctr_drbg_free(&d);

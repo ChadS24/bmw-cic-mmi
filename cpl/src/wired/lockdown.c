@@ -12,6 +12,7 @@
 
 #include <mbedtls/asn1write.h>
 #include <mbedtls/ctr_drbg.h>
+#include "cp_drbg.h"
 #include <mbedtls/entropy.h>
 #include <mbedtls/oid.h>
 #include <mbedtls/pk.h>
@@ -325,8 +326,7 @@ int pair_record_generate(struct pair_record *pr, const uint8_t *device_public_ke
         }
     }
 #endif
-    if ((rc = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
-                                    (const unsigned char *)"cp-pair", 7)) != 0 || (++step, 0) ||
+    if ((rc = cp_drbg_seed(&drbg, &entropy, (const unsigned char *)"cp-pair", 7, "wired pairing keys")) != 0 || (++step, 0) ||
         (rc = mbedtls_pk_parse_public_key(&device, dev, len + 1)) != 0 || (++step, 0) ||
         (rc = make_rsa(&root, &drbg)) != 0 || (++step, 0) ||
         (rc = make_rsa(&host, &drbg)) != 0 || (++step, 0) ||

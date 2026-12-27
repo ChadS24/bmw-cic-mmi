@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "aec_fast.h"
+#include "net/cp_cycles.h"
 #include "aec_sse_lib.h"
 
 #define MAX_BLOCKS 64
@@ -703,6 +704,14 @@ void aec_fuse_track_peak(float *const *w, int bin_lo, int bin_hi, int count,
     *avg = a;
 }
 
+/* Where a frame's time goes, for the log (aec_fuse_timing_line). Every TIMING_EVERY-th fused frame is timed, stage by
+ * stage, with the cycle clock (net/cp_cycles.h): a few clock reads in 61 frames, nothing on the others. One canceller
+ * runs at a time (the capture thread), so plain counters do. */
+#define TIMING_EVERY 61               /* not a power of two: the timed frames go through every phase of the library's counters */
+enum { ST_ANA_MIC, ST_ANA_REF, ST_AEC, ST_SPEC, ST_VAD, ST_NR, ST_SYN, ST_N };
+static uint64_t g_st_ns[ST_N];
+static uint32_t g_st_timed, g_st_fused, g_st_fallback, g_st_tick;
+
 static int __attribute__((noinline))
 fuse_process_fallback(void *h_v, void *res_v, int16_t **mic_in, int16_t **recv_in, int16_t **ref_in)
 {
@@ -726,6 +735,7 @@ static inline int16_t round_to_i16(float v)
     return (int16_t)(int)(v < 0.0f ? (v - 0.5f) : (v + 0.5f));
 }
 
+#define ST_MARK(s) do { if (timed) { t1 = cp_cycles_ns(); g_st_ns[s] += cp_cycles_diff(t1, t); t = t1; } } while (0)
 int aec_fuse_process(void *h_v, void *res_v, int16_t **mic_in, int16_t **recv_in, int16_t **ref_in)
 {
     typedef void (*vad1_fn_t)(void *, int, void *, void *);
@@ -742,6 +752,8 @@ int aec_fuse_process(void *h_v, void *res_v, int16_t **mic_in, int16_t **recv_in
     int16_t **send_out;
     const float *out_spec;
     int16_t clip_pct, clip_hold, countdown;
+    int timed;
+    uint64_t t = 0, t1;
 
     if (!h || !res || h[0] != 0x00e6702fu || !mic_in || !mic_in[0] || !ref_in || !ref_in[0] || recv_in != NULL ||
         !res[2] || !((int16_t **)(uintptr_t)res[2])[0] ||
@@ -754,7 +766,16 @@ int aec_fuse_process(void *h_v, void *res_v, int16_t **mic_in, int16_t **recv_in
         *(const uint16_t *)(hb + 0x104) != 1 || *(const uint16_t *)(hb + 0x108) != 1 ||
         *(const int16_t *)(hb + 0xec) != *(const int16_t *)(hb + 0x20) ||
         h[0xaf] != 0u || hb[0x201] != 0 || hb[0x203] != 0)
+    {
+        ++g_st_fallback;
         return fuse_process_fallback(h_v, res_v, mic_in, recv_in, ref_in);
+    }
+    ++g_st_fused;
+    timed = ++g_st_tick >= TIMING_EVERY;
+    if (timed) {
+        g_st_tick = 0;
+        t = cp_cycles_ns();
+    }
 
     /* Keep error string at "no error" without dirtying the cache line every frame. */
     if (hb[300] != 'n' || hb[301] != 'o' || hb[302] != ' ' || hb[303] != 'e' ||
@@ -792,11 +813,13 @@ int aec_fuse_process(void *h_v, void *res_v, int16_t **mic_in, int16_t **recv_in
     *(int16_t *)(fi + 0x3e) = clip_pct > 0 ? clip_pct : 0;
     *(int16_t *)(fi + 0x40) = clip_hold > 0 ? clip_hold : 0;
     fi[0x62] = (uint8_t)ana_out[3];
+    ST_MARK(ST_ANA_MIC);
 
     aec_lib_analysis(ref_in[0], 0, ((void **)(uintptr_t)h[0x85])[0], ((void **)(uintptr_t)h[0x87])[0]);
     ref_out = ((uint32_t **)(uintptr_t)h[0x87])[0];
     ref_spec[0] = (float *)(uintptr_t)ref_out[0];
     fi[0x66] = (uint8_t)ref_out[3];
+    ST_MARK(ST_ANA_REF);
 
     /* AEC main frame (0x0e828). */
     aec_lib_aec_process(mic_spec, ref_spec, fi, (void *)(uintptr_t)h[0xa0], (void *)(uintptr_t)h[0xa1]);
@@ -809,6 +832,7 @@ int aec_fuse_process(void *h_v, void *res_v, int16_t **mic_in, int16_t **recv_in
     *(uint32_t *)(fi + 0x30) = *(const uint32_t *)(aec_out + 0x20);
     *(uint32_t *)(fi + 0x34) = *(const uint32_t *)(aec_out + 0x24);
     *(uint32_t *)(fi + 0x1c) = *(const uint32_t *)(aec_out + 0x04);
+    ST_MARK(ST_AEC);
 
     /* Spectral power/mag/log (0x28308) and noise floor estimator (0x29268). */
     aec_lib_spec_stats(mic_spec[0], fi, ((void **)(uintptr_t)h[0x8c])[0], ((void ***)(uintptr_t)h[0x8d])[0]);
@@ -823,6 +847,7 @@ int aec_fuse_process(void *h_v, void *res_v, int16_t **mic_in, int16_t **recv_in
     local_dc[1] = noise_out[2];
     local_dc[2] = noise_out[0];
     local_dc[7] = noise_out[3];
+    ST_MARK(ST_SPEC);
 
     /* Zero-delay pointer bind into frame info. */
     ((uint32_t *)(void *)fi)[0] = (uint32_t)(uintptr_t)mic_spec[0];
@@ -850,6 +875,7 @@ int aec_fuse_process(void *h_v, void *res_v, int16_t **mic_in, int16_t **recv_in
     *(int16_t *)(fi + 0x48) = *(const int16_t *)(vad_out + 0x14);
     *(int16_t *)(fi + 0x42) = *(const int16_t *)(vad_out + 0x16);
     fi[0x58] = vad_out[0x1d];
+    ST_MARK(ST_VAD);
 
     /* Advance frame counter and startup countdown. */
     *(uint32_t *)(fi + 0x28) = h[0x47];
@@ -865,6 +891,7 @@ int aec_fuse_process(void *h_v, void *res_v, int16_t **mic_in, int16_t **recv_in
                        fi, (void *)(uintptr_t)h[0x9e], (float **)(uintptr_t)h[0x9f]);
         out_spec = *(float *const *)(uintptr_t)h[0x9f];
     }
+    ST_MARK(ST_NR);
     send_out = (int16_t **)(uintptr_t)res[2];
     if (*(const uint32_t *)((const uint8_t *)(uintptr_t)h[0x88] + 0x04) == (uint32_t)(*(const uint16_t *)(hb + 0xe2)) &&
         *(void *const *)((const uint8_t *)(uintptr_t)h[0x88] + 0x8c) == NULL) {
@@ -876,7 +903,39 @@ int aec_fuse_process(void *h_v, void *res_v, int16_t **mic_in, int16_t **recv_in
         memcpy(send_out[0], *(const void *const *)(uintptr_t)h[0x89], (size_t)(*(const uint16_t *)(hb + 0xe2)) * 2u);
     }
     hb[0x207] = 0;
+    ST_MARK(ST_SYN);
+    if (timed)
+        ++g_st_timed;
     return 0;
+}
+#undef ST_MARK
+
+void aec_fuse_timing_reset(void)
+{
+    int i;
+    for (i = 0; i < ST_N; i++)
+        g_st_ns[i] = 0;
+    g_st_timed = g_st_fused = g_st_fallback = g_st_tick = 0;
+}
+
+void aec_fuse_timing_line(char *buf, size_t cap)
+{
+    static const char *const name[ST_N] = {"analysis mic", "analysis ref", "echo filter", "spectrum+noise", "VAD",
+                                            "NR+RAE", "synthesis"};
+    unsigned long n = g_st_timed ? g_st_timed : 1, sum = 0, us;
+    size_t at;
+    int i;
+    at = (size_t)snprintf(buf, cap, "fused %lu frames, library's own path %lu; us a frame", (unsigned long)g_st_fused,
+                          (unsigned long)g_st_fallback);
+    for (i = 0; i < ST_N && at < cap; i++) {
+        us = (unsigned long)(g_st_ns[i] / 1000u / n);
+        sum += us;
+        at += (size_t)snprintf(buf + at, cap - at, "%s %s %lu", i ? "," : ":", name[i], us);
+    }
+    if (at < cap)
+        snprintf(buf + at, cap - at, " = %lu (of %lu timed, %s)", sum, (unsigned long)g_st_timed,
+                 !cp_cycles_valid() ? "1 ms clock" : cp_cycles_rate_ok == 1 ? "cycle clock" : "cycle clock, rate not checked");
+    aec_fuse_timing_reset();
 }
 
 #ifndef __SH4__

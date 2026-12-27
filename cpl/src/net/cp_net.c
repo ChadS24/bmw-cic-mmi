@@ -789,6 +789,7 @@ static void bench_fmt(char *out, size_t len, unsigned *v, int k)
 }
 
 static volatile u16_t bench_sink;
+volatile int cp_cycles_rate_ok = -1;
 
 /* Once, in the reader at its start: what the per-frame operations cost on this machine, in cycles (best/median;
  * each sample includes one cp_cycles_ns reading, given first). Prices a kernel call on the car
@@ -863,6 +864,88 @@ static void bench_line(char *buf, size_t len)
              clk, sig, prot, mono, warm, warm_med * 10u / 1440u / 10u, warm_med * 10u / 1440u % 10u, cold);
 }
 
+/* A plain copy by 32-bit words, to compare libc's memcpy with (aligned, a multiple of 4 bytes). */
+static void __attribute__((noinline)) bench_words(uint32_t *d, const uint32_t *s, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n / 4; i++)
+        d[i] = s[i];
+}
+
+/* Once per process, after bench_line (wired sessions only, where this reader runs): what a copy costs here, in cycles per byte (best/median, tenths), for the sizes the receive
+ * paths copy (1536 B: a frame; 16 KB: a bulk IN transfer). "warm": source and destination in the cache; "cold": 64 KB
+ * written in between (twice the operand cache), as for a copy out of a fresh USB buffer into a pool buffer. The same
+ * cold copy by 32-bit words tells whether libc's memcpy does better than the obvious loop (an SH4 memcpy that does not
+ * fetch the destination's lines, with movca.l, would be well under it). */
+static void memcpy_line(char *buf, size_t len)
+{
+    enum { BIG = 16384, SMALL = 1536 };
+    unsigned v[BENCH_N], k;
+    char w1[24], c1[24], w16[24], c16[24], cw16[24];
+    uint32_t *src, *dst;
+    uint8_t *junk;
+    uint64_t t0;
+    int i;
+    if (!cp_cycles_valid()) {
+        snprintf(buf, len, "memcpy bench: not timed (no valid cycle clock)");
+        return;
+    }
+    src = malloc(BIG + 32);
+    dst = malloc(BIG + 32);
+    junk = malloc(65536);
+    if (!src || !dst || !junk) {
+        free(src);
+        free(dst);
+        free(junk);
+        snprintf(buf, len, "memcpy bench: not timed (no memory)");
+        return;
+    }
+    memset(src, 0x5a, BIG);
+    memset(dst, 0, BIG);
+#define CPB(sz) (v[i] = bench_cyc(cp_cycles_ns(), t0) * 10u / (sz))
+    for (i = 0; i < BENCH_N; i++) {
+        t0 = cp_cycles_ns();
+        memcpy(dst, src, SMALL);
+        CPB(SMALL);
+    }
+    bench_fmt(w1, sizeof(w1), v, BENCH_N);
+    for (i = 0; i < BENCH_N; i++) {
+        t0 = cp_cycles_ns();
+        memcpy(dst, src, BIG);
+        CPB(BIG);
+    }
+    bench_fmt(w16, sizeof(w16), v, BENCH_N);
+    for (i = 0; i < BENCH_COLD; i++) {
+        memset(junk, i, 65536);
+        t0 = cp_cycles_ns();
+        memcpy(dst, src, SMALL);
+        CPB(SMALL);
+    }
+    bench_fmt(c1, sizeof(c1), v, BENCH_COLD);
+    for (i = 0; i < BENCH_COLD; i++) {
+        memset(junk, i, 65536);
+        t0 = cp_cycles_ns();
+        memcpy(dst, src, BIG);
+        CPB(BIG);
+    }
+    bench_fmt(c16, sizeof(c16), v, BENCH_COLD);
+    for (i = 0; i < BENCH_COLD; i++) {
+        memset(junk, i, 65536);
+        t0 = cp_cycles_ns();
+        bench_words(dst, src, BIG);
+        CPB(BIG);
+    }
+    bench_fmt(cw16, sizeof(cw16), v, BENCH_COLD);
+#undef CPB
+    k = dst[BIG / 8];                                     /* keep the copies */
+    bench_sink = (u16_t)k;
+    free(src);
+    free(dst);
+    free(junk);
+    snprintf(buf, len, "memcpy bench, cycles per byte x10 best/median (each with one cp_cycles_ns): 1536 B warm %s "
+                       "cold %s, 16 KB warm %s cold %s; 16 KB cold by 32-bit words %s", w1, c1, w16, c16, cw16);
+}
+
 static void *reader_main(void *arg)
 {
     struct cp_net *n = arg;
@@ -871,8 +954,15 @@ static void *reader_main(void *arg)
         char line[512];
         cp_cycles_setup_line(line, sizeof(line));
         LOGI(TAG, "%s", line);
+        cp_cycles_rate_ok = cp_cycles_valid();
         bench_line(line, sizeof(line));
         LOGI(TAG, "%s", line);
+        static int copied;                    /* the copies cost tens of ms: once per process, not at every Connect */
+        if (!copied) {
+            copied = 1;
+            memcpy_line(line, sizeof(line));
+            LOGI(TAG, "%s", line);
+        }
     }
     n->rxt.start_us = now_us();
     n->rxt.cyc0 = cp_cycles_ns();

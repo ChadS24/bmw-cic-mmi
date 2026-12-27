@@ -7,6 +7,7 @@
 #include <mbedtls/aes.h>
 #include <mbedtls/bignum.h>
 #include <mbedtls/ctr_drbg.h>
+#include "cp_drbg.h"
 #include <mbedtls/entropy.h>
 #include <mbedtls/hkdf.h>
 #include <mbedtls/md.h>
@@ -34,8 +35,7 @@ void ap_random(uint8_t *out, size_t len)
     if (!rng_ready) {
         mbedtls_entropy_init(&rng_entropy);
         mbedtls_ctr_drbg_init(&rng_drbg);
-        if (mbedtls_ctr_drbg_seed(&rng_drbg, mbedtls_entropy_func, &rng_entropy,
-                                  (const unsigned char *)"airplay", 7) != 0) {
+        if (cp_drbg_seed(&rng_drbg, &rng_entropy, (const unsigned char *)"airplay", 7, "AirPlay") != 0) {
             LOGE(TAG, "random generator could not be seeded");
             abort();
         }
