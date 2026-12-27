@@ -552,9 +552,12 @@ announcement (a table in its code: 400, 320 or 230 m, in its first row 800 or 10
 comes on show, 450 m before the maneuver or nearer, or with the next maneuver's picture, and there is no bar further
 away than that (BMW's has none before its announcement either). And BMW knows the next
 maneuver by its number; the plugin takes a distance that is 50 m or more further than the last as the next one.
+No bar is shown for the phone's "start" maneuver, which has no turn to count down to; the next maneuver begins its
+own.
 
 In a photo of BMW's guidance 100 ft before a turn the top tenth of the bar is still white, which fits. `plugin.log`:
-`cluster bar: area 22` (or why not), `cluster bar: begins, its range in metres ...`, `cluster bar: value of 255 ...`.
+`cluster bar: area 22` (or why not), `cluster bar: begins, its range in metres ...`, `cluster bar: value of 255 ...`,
+`cluster bar: none for the phone's start maneuver (kind 11)`.
 Not seen in a car yet.
 
 ### Arrival time and distance in the on-board computer (`CPLSET/arrival.on`)
@@ -697,7 +700,7 @@ the preferred ones.
   area shown and the other hidden and in the arrows' colour, the second with both areas on show but without the
   switch between them, which BMW's code turned out to send after every lane picture. With `arrowtest.on` the test after each Connect now draws, beside three lanes, what tells
   at one look where the lane area is and which colours it has: its edges (the upper and the left one in the arrows'
-  colour, the lower and the right one in the lanes') and six blocks down its right side in the colours 2 to 7.
+  colour, the lower and the right one in the lanes') and six blocks in the lanes' strip, in the colours 2, 3, 4 left of the lanes and 5, 6, 7 right of them.
 
 What the phone sends is read as iOS names it (`src/cic/lane_guidance.h`), not yet from a capture of our own: that the
 lanes count from the left and a direction is in degrees clockwise from straight on is taken from there. Not tried in a

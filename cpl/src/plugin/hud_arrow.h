@@ -688,6 +688,9 @@ static int hud_bar_step(HudBar* b, int metres, int fresh) {
     int left = b->d - HUD_BAR_END_M;
     return left <= 0 ? 0 : left * HUD_BAR_FULL / b->range;         /* d is never over the range here: under 255 */
 }
+/* The distance the bar is counted from. The phone's "start" (maneuver kind 11) gives 0 or a few yards to the road and
+ * no turn to count down to: as not told how far, so no bar is on show and none runs (the next maneuver begins its own). */
+static int hud_bar_metres(int type, int metres) { return type == 11 ? -1 : metres; }
 static void hud_bargraph(HudQueue* q, unsigned area, int value) {
     HudCmd* c = hud_cmd(q, 0x227, area);
     hud_u16(c, value >> 16 & 0xffff); hud_u16(c, value & 0xffff); hud_u8(c, 2);
@@ -714,10 +717,10 @@ static void hud_bargraph(HudQueue* q, unsigned area, int value) {
  * BMW's own lane pictures come from its map and are not copied: here a strip for the road's surface, as BMW's, and on
  * it an arrow for each lane, from the lane's foot up and then the way the lane goes, thick for a preferred lane,
  * thinner for a good one, thin for the others; a lane with no direction told is a short stem. The other directions of
- * a lane are thin arms.
+ * a lane are thin arms. A lane is 46 of the box's 196 wide (hud_lane_cell).
  * The test (arrowtest.on) draws, beside three lanes, what tells the area's place and its colours at one look: the
  * area's edges (the upper and the left one in the arrows' colour 4, the lower and the right one in 7) and six blocks
- * down its right side in the colours 2, 3, 4, 5, 6, 7 from the top. */
+ * in the lanes' strip, in the colours 2, 3, 4 left of the lanes and 5, 6, 7 right of them. */
 #define HUD_LANE_BOX {15, 130, 196, 30}
 enum { HUD_LANE_W = 226, HUD_LANE_H = 160, HUD_LANE_SURFACE = 3, HUD_LANE_MARK = 7,
        HUD_LANE_BOX_MIN_W = 12, HUD_LANE_BOX_MIN_H = 16 };         /* the least box that holds lanes (hud_lanes_draw) */
@@ -781,7 +784,19 @@ static HudShape hud_shape_for(HudDisplay d, int display_w, int display_h, HudLan
     s.lanes = lane_user ? lane_own : hud_lane_box_for(lane_own, hud_lanes_for(d));
     return s;
 }
-enum { HUD_LANES_MAX = 6, HUD_LANE_POLYS = 30, HUD_LANE_NONE = 1000, HUD_LANE_CELL = 30 };
+/* A lane's width. BMW's lanes in a cluster's own display, by a trace of its lane picture (approximate): the surface's
+ * lower edge is 50, 96, 142, 188 wide for 1 to 4 lanes, 46 a lane and 2 each side, in the middle; from 5 lanes on they
+ * share about 190. So 46 of the box's 196 (HUD_LANE_BOX), by the box's width for another display or a box of
+ * lanes.txt; never under 30, which it was for every box before (a box under 128 wide has its lanes as it had them);
+ * never more than the box holds. */
+enum { HUD_LANES_MAX = 6, HUD_LANE_POLYS = 30, HUD_LANE_NONE = 1000,
+       HUD_LANE_CELL = 46, HUD_LANE_CELL_BOX = 196, HUD_LANE_CELL_MIN = 30 };
+static int hud_lane_cell(int w, int m) {
+    if (m < 1 || w < 1) return 0;
+    int cell = w * HUD_LANE_CELL / HUD_LANE_CELL_BOX;      /* w is 1000 at most (hud_lane_box_from) */
+    if (cell < HUD_LANE_CELL_MIN) cell = HUD_LANE_CELL_MIN;
+    return w / m < cell ? w / m : cell;
+}
 struct HudLanePicture { int n; unsigned char now; HudPoly p[HUD_LANE_POLYS]; unsigned char c[HUD_LANE_POLYS]; };   /* now: the colour of what is added next */
 static HudPoly* hud_lane_add(HudLanePicture* d) {
     if (d->n >= HUD_LANE_POLYS) return 0;
@@ -825,7 +840,15 @@ static int hud_lanes_from(const HudLane* l, int n) {
     if (from > n - HUD_LANES_MAX) from = n - HUD_LANES_MAX;
     return from;
 }
-enum { HUD_TEST_BLOCKS = 6, HUD_TEST_POLYS = 4 + HUD_TEST_BLOCKS };
+/* The test's colour blocks, i = 0 .. 5 for the colours 2 .. 7: in the strip a 6WA cluster shows of the lane area (the
+ * edges' lines were seen from about 129 down only, the upper edge not at all, 26 Dec 2026; the blocks, then at 8 .. 112,
+ * were not seen), three left of the lanes and three right of them. */
+enum { HUD_TEST_BLOCKS = 6, HUD_TEST_POLYS = 4 + HUD_TEST_BLOCKS,
+       HUD_TEST_BLOCK_W = 9, HUD_TEST_BLOCK_STEP = 11, HUD_TEST_BLOCK_Y0 = 134, HUD_TEST_BLOCK_Y1 = 154 };
+static void hud_test_block(HudLanePicture* d, int i) {
+    int x = i < 3 ? 6 + HUD_TEST_BLOCK_STEP * i : HUD_LANE_W - 37 + HUD_TEST_BLOCK_STEP * (i - 3);
+    hud_lane_rect(d, 2 + i, x, HUD_TEST_BLOCK_Y0, x + HUD_TEST_BLOCK_W, HUD_TEST_BLOCK_Y1);
+}
 /* The picture of n lanes, from the left, in the box. test: the area's edges and the colour blocks too, whatever the
  * box. The colours come in an order that changes them seldom, the surface before what is on it. Returns how many
  * lanes are in it. */
@@ -833,15 +856,13 @@ static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudL
     const int W = HUD_LANE_W, H = HUD_LANE_H;
     int lanes = n > 0 && b->w >= HUD_LANE_BOX_MIN_W && b->h >= HUD_LANE_BOX_MIN_H;
     int from = lanes ? hud_lanes_from(l, n) : 0, m = !lanes ? 0 : n < HUD_LANES_MAX ? n : HUD_LANES_MAX;
-    int cell = !m ? 0 : b->w / m < HUD_LANE_CELL ? b->w / m : HUD_LANE_CELL;
+    int cell = hud_lane_cell(b->w, m);
     int x0 = b->x + (b->w - cell * m) / 2, foot = b->y + b->h - 2, high = b->h - 4;
     int stem = high * 45 / 100, arm = high * 30 / 100;
     d->n = 0; d->now = HUD_LANE_MARK;
     if (test) {
         hud_lane_rect(d, 4, 0, 0, W - 1, 2); hud_lane_rect(d, 4, 0, 0, 2, H - 1);
-        hud_lane_rect(d, 4, W - 42, 8 + 18 * 2, W - 12, 22 + 18 * 2);
-        hud_lane_rect(d, 2, W - 42, 8, W - 12, 22);
-        hud_lane_rect(d, 3, W - 42, 8 + 18, W - 12, 22 + 18);
+        hud_test_block(d, 2); hud_test_block(d, 0); hud_test_block(d, 1);
     }
     if (m) {                                               /* the road's surface: wider below, as BMW's */
         d->now = HUD_LANE_SURFACE;
@@ -855,9 +876,7 @@ static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudL
         }
     }
     if (test) {
-        hud_lane_rect(d, 5, W - 42, 8 + 18 * 3, W - 12, 22 + 18 * 3);
-        hud_lane_rect(d, 6, W - 42, 8 + 18 * 4, W - 12, 22 + 18 * 4);
-        hud_lane_rect(d, 7, W - 42, 8 + 18 * 5, W - 12, 22 + 18 * 5);
+        hud_test_block(d, 3); hud_test_block(d, 4); hud_test_block(d, 5);
         hud_lane_rect(d, 7, 0, H - 3, W - 1, H - 1); hud_lane_rect(d, 7, W - 3, 0, W - 1, H - 1);
     }
     d->now = HUD_LANE_MARK;

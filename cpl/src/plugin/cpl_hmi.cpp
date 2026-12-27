@@ -4724,7 +4724,9 @@ static void hud_tick(long now) {
             }
             if (g_hud_bar_id && g_hud_at.area == g_hud_frames[0].area) {     /* the bar: how near the maneuver is */
                 int began = g_hud_bar_run.range;
-                int v = g_hud_test == 2 ? 160 : hud_bar_step(&g_hud_bar_run, g.metres, g_hud_bar_new);
+                static int starts = 0;      /* said as its picture comes, or as a bar goes for it; before g_hud_bar_new is cleared */
+                if (g_logs && g_hud_test != 2 && g.type == 11 && (g_hud_bar_new || g_hud_bar >= 0) && starts < 20) { ++starts; clog("cluster bar: none for the phone's start maneuver (kind 11)"); }
+                int v = g_hud_test == 2 ? 160 : hud_bar_step(&g_hud_bar_run, hud_bar_metres(g.type, g.metres), g_hud_bar_new);
                 g_hud_bar_new = 0;
                 static int ranges = 0;
                 if (g_logs && g_hud_test != 2 && g_hud_bar_run.range && g_hud_bar_run.range != began && ranges < 60) { ++ranges; clog_val("cluster bar: begins, its range in metres", g_hud_bar_run.range); }
