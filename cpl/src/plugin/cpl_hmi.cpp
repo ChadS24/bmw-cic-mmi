@@ -424,6 +424,8 @@ static int g_lib_ready = 0;
 static volatile int g_cp_polling = 0;
 static volatile int g_live_disp = 0;      /* CarPlay video on screen */
 static void fs_off();                     /* page 410 back in its frame (popups.on); HMI thread */
+static void fs_page_open();               /* the picture is on: page 410 full screen if it shows already; HMI thread */
+static int g_page410_vis = -1;            /* page 410's last visibility event: 1 shown, 0 hidden, -1 none yet */
 static volatile int g_live_user = 0;      /* user wants CarPlay on screen */
 static volatile int g_screen_vis = -1;    /* last visibility sent to libcicplay (-1 = not sent yet) */
 static void screen_visible_sync() {
@@ -2256,6 +2258,7 @@ static int disp_show(void* app, long now) {
     src_away_clear();
     clog("display ON again (from background audio)");
     cam_event(app, EVENT_OPEN_CP);
+    fs_page_open();
     return 1;
 }
 struct NativeBackend {
@@ -2309,6 +2312,7 @@ struct NativeBackend {
             src_away_clear();
             clog("display ON");
             cam_event(app, EVENT_OPEN_CP);
+            fs_page_open();
         } else if (g_live_disp && (str_eq(s, CPL_MSG_PLAYER_STOPPED) || str_eq(s, CPL_MSG_PLAYER_ERROR) || str_eq(s, CPL_MSG_PLAYER_STOPPING))) {
             g_live_disp = 0; clog("display OFF");
             fs_off();
@@ -6434,6 +6438,14 @@ static void fs_visible(int vis) {
     if (vis == 1 && !g_fs.on && g_cp_polling && file_exists(CPL_POPUPS_ON)) fs_request(1);
     else if (vis == 0 && g_fs.on) fs_request(0);
 }
+/* Opening page 410 when it already shows sends no visibility event, so fs_visible() would not run: so it is with
+ * Auto-open when the CIC woke up on the CarPlay page. The page then kept its frame over the picture (its title bar
+ * and side panel). */
+static void fs_page_open() {
+    if (g_page410_vis != 1 || g_fs.on) return;
+    clog("popups.on: page 410 already shows as the picture comes on");
+    fs_visible(1);
+}
 static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int* steps) {
     unsigned k = key & 0xffffu;
     int btn = cpl_button_from_tui_key(k);
@@ -8175,6 +8187,7 @@ static void hmi_on_focus(int gained, int has_val) {
     focus_event(gained, has_val);
 }
 static void hmi_on_visible(int vis) {
+    if (vis >= 0) g_page410_vis = vis;
     visible_event(vis);
     fs_visible(vis);
 }
