@@ -56,8 +56,10 @@
 
 #include "airplay/airplay.h"
 #include "airplay/ap_mirror.h"
+#include "cp_drbg.h"
 #include "cp_log.h"
 #include "cp_mfi.h"
+#include "cp_atomic.h"   /* cp_atomic_exchange: g_request_ui and g_busy, so the HMI thread never takes g_lock */
 #include "cpl_messages.h"
 #include "cpl_paths.h"
 #include "../plugin/dark_mode.h"
@@ -93,7 +95,7 @@
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_status[128] = "not started";
 static char g_result[192] = "";
-static volatile int g_busy = 0;
+static volatile int g_busy = 0;            /* every write goes through cp_atomic_exchange */
 static volatile int g_stop = 0;
 static volatile int g_closed = 0;          /* the wired iAP2 link ended */
 static volatile int g_video_ready = 0;     /* codec configuration seen this session */
@@ -103,7 +105,9 @@ static volatile int g_location_wanted = 0;
 static volatile int g_vs_range = -1, g_vs_reserve = -1;
 static volatile int g_vs_wanted = 0;       /* the phone asked for them */
 static volatile int g_vs_dirty = 0;        /* 1 something changed, 2 the phone asked: all that is known */
-static volatile int g_request_ui = 0;      /* phone -> car requestUI (OEM exit icon tapped) */
+/* phone -> car requestUI (OEM exit icon tapped). Set and taken with cp_atomic_exchange only, never under g_lock:
+ * cicplay_take_request_ui runs on the HMI thread every tick. */
+static volatile int g_request_ui = 0;
 static volatile int g_call_mode = 0;       /* modesChanged appStateID==2 (phoneCall) */
 static volatile int g_telephony_open = 0;  /* stream 100 audio_type=="telephony" open */
 static volatile int g_alert_open = 0;      /* stream 100 audio_type=="alert" open */
@@ -1251,9 +1255,7 @@ static void on_command(void *user, const char *type, const char *params)
     (void)user;
     LOGI(TAG, "phone command \"%s\" %s", type, params ? params : "");
     if (type && strcmp(type, "requestUI") == 0) {
-        pthread_mutex_lock(&g_lock);
-        g_request_ui = 1;
-        pthread_mutex_unlock(&g_lock);
+        (void)cp_atomic_exchange(&g_request_ui, 1);
         LOGI(TAG, "phone requested car UI (OEM exit icon)");
     } else if (type && strcmp(type, "disableBluetooth") == 0) {
         LOGI(TAG, "phone sent disableBluetooth: dropping BT bootstrap link");
@@ -2936,9 +2938,7 @@ static void *worker(void *arg)
     rg_clear();
     /* Before the receiver: its callbacks may open voice streams at once. */
     voice_start();
-    pthread_mutex_lock(&g_lock);
-    g_request_ui = 0;
-    pthread_mutex_unlock(&g_lock);
+    (void)cp_atomic_exchange(&g_request_ui, 0);
     g_call_mode = 0;
     g_telephony_open = 0;
     g_alert_open = 0;
@@ -3331,7 +3331,7 @@ out:
     g_last_end = (wireless ? CICPLAY_END_WIRELESS : 0) |
                  (g_stop ? CICPLAY_END_STOPPED : end ? end : g_closed ? CICPLAY_END_LINK : CICPLAY_END_OTHER);
     status(CPL_MSG_SESSION_ENDED);
-    g_busy = 0;
+    (void)cp_atomic_exchange(&g_busy, 0);
     return NULL;
 }
 
@@ -3341,10 +3341,9 @@ int cicplay_start(void)
     pthread_attr_t a;
     pthread_t t;
     int busy;
-    pthread_mutex_lock(&g_lock);         /* called from the HMI thread and from the plugin's auto-open thread */
-    busy = g_busy;
-    g_busy = 1;
-    pthread_mutex_unlock(&g_lock);
+    /* Called from the HMI thread and from the plugin's auto-open thread: exactly one of two callers gets 0. Not
+     * under g_lock, which a sender may hold across a blocking send. */
+    busy = cp_atomic_exchange(&g_busy, 1);
     if (busy)
         return 1;
     g_stop = 0;
@@ -3359,7 +3358,7 @@ int cicplay_start(void)
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&a, 512 * 1024);
     if (pthread_create(&t, &a, worker, NULL) != 0) {
-        g_busy = 0;
+        (void)cp_atomic_exchange(&g_busy, 0);
         snprintf(g_status, sizeof(g_status), "error creating thread");
         return -1;
     }
@@ -3476,15 +3475,13 @@ int cicplay_dra300_probe(void)
 int cicplay_audio_state(void) { return dra_out_state(); }
 
 /* CPPlugin (HMI thread, polled): 1 if the phone sent requestUI (OEM exit icon selected)
- * since the last call, clearing the pending flag; 0 otherwise. */
+ * since the last call, clearing the pending flag; 0 otherwise. Never takes g_lock (a sender may hold it across a
+ * blocking send). */
 int cicplay_take_request_ui(void)
 {
-    int pending;
-    pthread_mutex_lock(&g_lock);
-    pending = g_request_ui;
-    g_request_ui = 0;
-    pthread_mutex_unlock(&g_lock);
-    return pending;
+    if (!g_request_ui)          /* nearly every tick: one aligned load, no lock */
+        return 0;
+    return cp_atomic_exchange(&g_request_ui, 0);
 }
 
 /* Plugin thread (HMI). Queues the input and returns at once: 0 queued, -1
@@ -3597,11 +3594,13 @@ static void on_usb_restart(int up)
         LOGW(TAG, "no watch for the wireless dongle after the new connection to io-usb");
 }
 
-/* Starts watching io-usb for an Apple phone or RTL8821CU wireless dongle.
+/* Starts watching io-usb for an Apple phone or RTL8821CU wireless dongle, and the seed of the process's random
+ * generator (cp_drbg.h) on a thread of its own, which logs and so comes after log_setup.
  * 0, or -1 if io-usb cannot be reached. */
 int cicplay_watch_start(void)
 {
     log_setup();
+    cp_drbg_warm();   /* its seed (timer jitter, a part of a second) is then done by Connect */
     int rc_apple = cp_usb_qnx_watch_start(on_apple_arrived, NULL);
     int rc_rtl = cp_rtl_qnx_watch_start(on_apple_arrived, NULL);
     g_rtl_watch = rc_rtl == 0;

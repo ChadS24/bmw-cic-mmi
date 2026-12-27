@@ -764,12 +764,13 @@ int cp_wireless_rotate_if_paired(struct cp_wireless *w)
     return 1;
 }
 
-/* The random generator's seed (timer jitter, ~0.25 s on the CIC), the passphrase and the WPA2 key made of it (PBKDF2,
- * 0.3 s of the CPU): none needs the radio. */
+/* The random generator's seed, the passphrase and the WPA2 key made of it (PBKDF2, 0.3 s of the CPU): none needs the
+ * radio. The seed is taken from the process generator (cp_drbg.h) and waits for no entropy once that one is seeded;
+ * if it is not yet, this thread waits for that seed or makes it (timer jitter, a part of a second). */
 static void *keys_main(void *arg)
 {
     struct cp_wireless *w = arg;
-    /* Seed the CTR_DRBG from the entropy source. On the CIC entropy comes from
+    /* Seed the CTR_DRBG from the process generator, whose own seed is the CIC's
      * timer jitter and can be briefly unavailable, so retry a few times with a
      * short wait before giving up, rather than ever falling back to a weak
      * source. Needed at every start, a stored password or not: the GTK and

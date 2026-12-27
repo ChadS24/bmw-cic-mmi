@@ -1878,6 +1878,7 @@ static void route_set(int on) {
 
 /* ---------------- automatic flow (start -> playing -> stop) ---------------- */
 #include "auto_player.h"
+#include "auto_wait.h"
 static unsigned long g_auto_mtx[16];
 static int g_auto_ready = 0, g_auto_shutdown = 1, g_auto_worker = 0, g_auto_joinable = 0, g_auto_tid = 0;
 static int g_auto_command = 0, g_auto_need_tick = 0, g_auto_abort = 0;
@@ -1912,6 +1913,12 @@ static void auto_publish(const char* s) {
     copy_str(g_auto_text, s, sizeof g_auto_text);
     pthread_mutex_unlock(g_auto_mtx);
     if (changed) clog(s);
+}
+/* The worker's text is taken back when what it said is no longer so (it stays if another text has replaced it). */
+static void auto_retract(const char* s) {
+    pthread_mutex_lock(g_auto_mtx);
+    if (str_eq(g_auto_text, s)) g_auto_text[0] = 0;
+    pthread_mutex_unlock(g_auto_mtx);
 }
 static void auto_fail_control(const char* s) {
     pthread_mutex_lock(g_auto_mtx); g_auto_abort = 1; g_auto_need_tick = 0; g_auto_command = 0; g_hmi_jobs = 0; g_auto_phase_seen = AUTO_IDLE; pthread_mutex_unlock(g_auto_mtx);
@@ -2580,6 +2587,9 @@ static void auto_tick(void* app) {
         } else if (close_left()) { g_auto_player.phase = AUTO_BLOCKED; auto_publish(CPL_MSG_CIC_NOT_RESPONDING_RETRY); }
     }
     else {
+        /* This job runs, not given up: the executor answers. The worker's "Not responding" (a display start it waited
+           on, or an earlier give-up) is no longer so. */
+        auto_retract(CPL_MSG_CIC_NOT_RESPONDING);
         /* A display start waits for the answer to a voice request on its way and
            until a close still running has finished; one while starting or playing is
            a duplicate. */
@@ -2674,26 +2684,42 @@ static void auto_tick(void* app) {
  * Nor while the automatic Connect waits and its session, started ahead, is alive (ao_waits(): the phone connects meanwhile;
  * the auto-open thread has the limit).
  * Nor while the job waited on is only the display preparation (JOB_PREP, player idle, no command): nobody waits on it,
- * and it lands in the CIC's start-up load, where jobs have waited over 20 s. A command that comes meanwhile (the display
- * start) gets its own 15 s from its arrival. */
+ * and it lands in the CIC's start-up load, where jobs have waited over 20 s.
+ * Nor while a display start waits (command 1, player idle at the last tick, the session alive): nothing of a display is
+ * held yet, so a give-up would close nothing and only lose the start; the poll thread asks once per want (live_req), so
+ * the session then ran without its picture until Connect was pressed (seen: a job waited 37.7 s in the CIC's start-up
+ * load, the start was given up after 15 s, the picture came 150 s later). The late job starts the display as any other
+ * would: auto_tick decides again on the HMI thread (session_over(), the voice wait, ent_clear, the preflight). After 15 s
+ * the status says "Not responding" until a job of ours runs (auto_tick takes it back). The hold ends with the session
+ * (Disconnect, Clamp R, the phone gone) or when the poll thread replaces the start (the user left: 4 or 5); the 15 s
+ * then start anew, as they do when the display prep's hold becomes the display start's.
+ * The decision is auto_wait.h's auto_wait_hold(), the new 15 s its auto_wait_anew(). */
 static int ao_waits();
 static void* auto_worker(void*) {
-    struct timespec pause = {0, 250000000}; long waiting = 0; int queue_failed = 0, told_late = 0, prep_wait = 0;
+    struct timespec pause = {0, 250000000}; long waiting = 0; int queue_failed = 0, told_late = 0, held = 0;
     for (;;) {
         pthread_mutex_lock(g_auto_mtx); int shutdown = g_auto_shutdown, need = g_auto_need_tick || g_auto_command || g_hmi_jobs; pthread_mutex_unlock(g_auto_mtx);
         int finish = shutdown;
         if (!shutdown && !need && !auto_pending()) finish = 1;
         if (!finish && auto_pending()) {
             pthread_mutex_lock(g_auto_mtx);
-            int idle = !g_auto_command && g_auto_phase_seen == AUTO_IDLE && !g_auto_abort;
-            int prep_only = idle && g_hmi_jobs == JOB_PREP, connect = idle && (g_hmi_jobs & JOB_CONNECT_AUTO) != 0;
+            int command = g_auto_command, seen = g_auto_phase_seen, aborted = g_auto_abort, jobs = g_hmi_jobs;
             pthread_mutex_unlock(g_auto_mtx);
-            if (connect && ao_waits()) prep_only = 1; else connect = 0;
-            if (!waiting || (prep_wait && !prep_only)) { waiting = mono_ms(); told_late = 0; }
-            prep_wait = prep_only;
-            if ((unsigned long)(mono_ms() - waiting) > 15000UL && prep_only) {
-                if (!told_late) { told_late = 1; clog(connect ? "HMI executor: the automatic Connect has waited 15 s; its session is alive, so no give-up: it waits on"
-                                                              : "HMI executor: the display prep's job has waited 15 s; nothing waits on it, so no give-up: it waits on"); }
+            int has_connect = (jobs & JOB_CONNECT_AUTO) != 0;
+            /* ao_waits() and session_over() read flags only; they are called with the lock released, and only for the
+               case that asks them. */
+            int hold = auto_wait_hold(command, seen == AUTO_IDLE, aborted, jobs == JOB_PREP, has_connect,
+                                      has_connect && ao_waits(), command == 1 && !session_over());
+            if (!waiting || auto_wait_anew(held, hold)) { waiting = mono_ms(); told_late = 0; }
+            held = hold;
+            if ((unsigned long)(mono_ms() - waiting) > 15000UL && hold) {
+                if (!told_late) {
+                    told_late = 1;
+                    clog(hold == AUTO_HOLD_CONNECT ? "HMI executor: the automatic Connect has waited 15 s; its session is alive, so no give-up: it waits on"
+                       : hold == AUTO_HOLD_PREP ? "HMI executor: the display prep's job has waited 15 s; nothing waits on it, so no give-up: it waits on"
+                       : "HMI executor: the display start's job has waited 15 s; nothing of a display is held and the session is alive, so no give-up: it waits on");
+                    if (hold == AUTO_HOLD_START) auto_publish(CPL_MSG_CIC_NOT_RESPONDING);
+                }
             } else if ((unsigned long)(mono_ms() - waiting) > 15000UL) {
                 pthread_mutex_lock(g_auto_mtx);
                 int playing = g_auto_phase_seen == AUTO_PLAYING && !g_auto_abort;
@@ -2703,7 +2729,7 @@ static void* auto_worker(void*) {
                 else if (!told_late) { told_late = 1; clog("HMI executor: our job has waited 15 s; CarPlay is playing, so no give-up: it waits on"); }
             }
         } else if (!finish) {
-            waiting = 0; told_late = 0; prep_wait = 0;
+            waiting = 0; told_late = 0; held = 0;
             if (!iba_queue()) { if (++queue_failed >= 4) { auto_publish(CPL_MSG_CIC_NO_COMMUNICATION); finish = 1; } }
             else queue_failed = 0;
         }
@@ -4378,6 +4404,17 @@ static int g_hud_nav_pid = 0; static unsigned long g_hud_nav_at = 0;
 static int hud_peek(int fd, unsigned long at, void* to, unsigned n) {
     return lseek(fd, (long)at, 0) == (long)at ? read(fd, to, n) : -1;
 }
+/* Where the look for BMW's object begins (hud_arrow.h hud_scan_*), if not where it usually is: the address it was last
+ * found at when that was far from where the look began, 8 hex digits. Written here, as dark_save writes: beside the old
+ * one first. Only a place to begin: what is found there is checked as ever. No installer touches it. */
+#define CPL_HUD_SCAN_TXT CPL_DIR "/hudscan.txt"
+static int hud_scan_save(unsigned long at) {
+    char w[10]; unsigned n = put_hex(w, 0, at); w[n++] = '\n';
+    int f = open(CPL_HUD_SCAN_TXT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (f < 0) return 0;
+    int ok = write(f, w, n) == (int)n; fsync(f); close(f);
+    return ok && rename(CPL_HUD_SCAN_TXT ".new", CPL_HUD_SCAN_TXT) == 0;
+}
 static int hud_open_as(int pid) {
     char p[32]; unsigned n = put_str(p, 0, "/proc/"); n = put_int(p, n, pid); n = put_str(p, n, "/as"); p[n] = 0;
     return open(p, 0 /* O_RDONLY */);
@@ -4425,20 +4462,38 @@ static void* hud_look_thread(void*) {
     }
     if (fd < 0) clog(npids < 0 ? "cluster arrows: /proc not readable" : "cluster arrows: BMW's navigation program not found in /proc");
     t_found = mono_ms() - t0;                              /* to here: finding the program */
-    unsigned misses = 0;
-    for (unsigned long at = 0x0a000000UL; fd >= 0 && !found && at < 0x14000000UL;) {
-        int n = hud_peek(fd, at, block, sizeof block);
-        if (n < 4) {                                           /* nothing there: most of the range, so not in one go */
-            at += 4096;
-            if (!(++misses & 255)) { struct timespec ts = {0, 5000000}; nanosleep(&ts, 0); }
-            continue;
+    /* The scan, in the order hud_scan_next gives: outward from where the object usually is, or from where the file says
+     * it was on this car. The file is read only when a scan is needed, and it only says where to begin: every candidate
+     * is read whole and checked. An object that lies across two pieces is found by its first word, which is in one. */
+    unsigned misses = 0, pieces = 0; unsigned long from = 0, hint = HUD_SCAN_TYPICAL; int hint_file = 0, scanned = 0;
+    if (fd >= 0 && !found) {
+        char t[16]; int f = open(CPL_HUD_SCAN_TXT, 0 /* O_RDONLY */), got = f < 0 ? 0 : read(f, t, sizeof t);
+        if (f >= 0) {
+            close(f);
+            if (hud_scan_hint_from(t, got < 0 ? 0 : got, HUD_SCAN_LO, HUD_SCAN_HI, &hint)) hint_file = 1;
+            else clog("cluster arrows: " CPL_HUD_SCAN_TXT " ignored (want 8 hex digits, an address BMW's object can be at): the look begins where it usually is");
         }
-        for (int i = 0; i + 4 <= n && !found; i += 4)
-            if (hud_word(block + i) == HUDR_VPTR && hud_peek(fd, at + i, o, sizeof o) == (int)sizeof o && hud_is_renderer(o)) {
-                found = 1; g_hud_nav_at = at + i;
+        HudScan s; hud_scan_begin(&s, HUD_SCAN_LO, HUD_SCAN_HI, HUD_SCAN_PIECE, hint);
+        from = s.up; scanned = 1;
+        unsigned long at = 0;
+        while (!found && hud_scan_next(&s, &at)) {
+            ++pieces;
+            for (unsigned long end = at + HUD_SCAN_PIECE; !found && at < end;) {
+                unsigned want = end - at < sizeof block ? (unsigned)(end - at) : (unsigned)sizeof block;   /* never past its piece */
+                int n = hud_peek(fd, at, block, want);
+                if (n < 4) {                                   /* nothing there: most of the range, so not in one go */
+                    at += 4096;
+                    if (!(++misses & 255)) { struct timespec ts = {0, 5000000}; nanosleep(&ts, 0); }
+                    continue;
+                }
+                for (int i = 0; i + 4 <= n && !found; i += 4)
+                    if (hud_word(block + i) == HUDR_VPTR && hud_peek(fd, at + i, o, sizeof o) == (int)sizeof o && hud_is_renderer(o)) {
+                        found = 1; g_hud_nav_at = at + i;
+                    }
+                at += n & ~3; read_kb += n >> 10;
+                if (!(read_kb & 255)) { struct timespec ts = {0, 5000000}; nanosleep(&ts, 0); }
             }
-        at += n & ~3; read_kb += n >> 10;
-        if (!(read_kb & 255)) { struct timespec ts = {0, 5000000}; nanosleep(&ts, 0); }
+        }
     }
     int frame = found ? hud_frame_of(o) : 1, own = 0;
     for (int i = 0; found && i < 2; ++i) {
@@ -4507,9 +4562,12 @@ static void* hud_look_thread(void*) {
         n = put_str(t, n, " object="); n = put_hex(t, n, g_hud_nav_at); n = put_str(t, n, " ms="); n = put_int(t, n, (int)(mono_ms() - t0));
         n = put_str(t, n, " KB="); n = put_int(t, n, (int)read_kb);
         /* where the time went: kept (the last Connect's place still held), the processes opened to find the program
-         * and the ms that took, the empty 4 KB pages probed in the scan */
+         * and the ms that took, the empty 4 KB pages probed in the scan; from: where the scan began (0: none was
+         * needed), by the file's hint or the usual place; pieces: the 256 KB pieces it took */
         n = put_str(t, n, " kept="); n = put_int(t, n, kept); n = put_str(t, n, " processes="); n = put_int(t, n, opened);
         n = put_str(t, n, " find_ms="); n = put_int(t, n, (int)t_found); n = put_str(t, n, " empty_pages="); n = put_int(t, n, (int)misses);
+        n = put_str(t, n, " from="); n = put_hex(t, n, from); n = put_str(t, n, " hint="); n = put_str(t, n, !scanned ? "none" : hint_file ? "file" : "usual");
+        n = put_str(t, n, " pieces="); n = put_int(t, n, (int)pieces);
         t[n] = 0; clog(t);
         if (found) {
             n = put_str(t, 0, "cluster arrows: BMW's areas kind="); n = put_int(t, n, o[HUDR_KIND]);
@@ -4543,6 +4601,12 @@ static void* hud_look_thread(void*) {
         n = put_str(t, 0, middle ? "cluster arrows: drawn around " : "cluster arrows: drawn, not read, around "); n = put_int(t, n, g_hud_at.cx);
         n = put_str(t, n, ","); n = put_int(t, n, g_hud_at.cy); n = put_str(t, n, " display="); n = put_int(t, n, (int)hud_word(size));
         n = put_str(t, n, "x"); n = put_int(t, n, (int)hud_word(size + 4)); t[n] = 0; clog(t);
+    }
+    /* Before g_hud_look is 2: no second look can be writing the file meanwhile. */
+    if (scanned && found && hud_scan_far(hint, g_hud_nav_at, HUD_SCAN_FAR)) {
+        int ok = hud_scan_save(g_hud_nav_at);
+        clog(ok ? "cluster arrows: BMW's object was far from where the look began: the next CIC start begins there (" CPL_HUD_SCAN_TXT ")"
+                : "cluster arrows: " CPL_HUD_SCAN_TXT " not written: the next CIC start looks as long again");
     }
     if (fd >= 0) close(fd);
     g_hud_look = 2;
@@ -4724,7 +4788,9 @@ static void hud_tick(long now) {
             }
             if (g_hud_bar_id && g_hud_at.area == g_hud_frames[0].area) {     /* the bar: how near the maneuver is */
                 int began = g_hud_bar_run.range;
-                int v = g_hud_test == 2 ? 160 : hud_bar_step(&g_hud_bar_run, g.metres, g_hud_bar_new);
+                static int starts = 0;      /* said as its picture comes, or as a bar goes for it; before g_hud_bar_new is cleared */
+                if (g_logs && g_hud_test != 2 && g.type == 11 && (g_hud_bar_new || g_hud_bar >= 0) && starts < 20) { ++starts; clog("cluster bar: none for the phone's start maneuver (kind 11)"); }
+                int v = g_hud_test == 2 ? 160 : hud_bar_step(&g_hud_bar_run, hud_bar_metres(g.type, g.metres), g_hud_bar_new);
                 g_hud_bar_new = 0;
                 static int ranges = 0;
                 if (g_logs && g_hud_test != 2 && g_hud_bar_run.range && g_hud_bar_run.range != began && ranges < 60) { ++ranges; clog_val("cluster bar: begins, its range in metres", g_hud_bar_run.range); }
