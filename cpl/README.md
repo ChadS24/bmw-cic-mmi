@@ -692,9 +692,10 @@ the preferred ones.
   low in it. Its own lane pictures come from its map, so their exact place is measured in a photo of a 6WA cluster:
   a strip in the middle, about 196 wide, from 130 down to the lower edge (`15 130 196 30`). `CPLSET/lanes.txt` with
   `x y width height` puts them elsewhere without a new build.
-- **Not seen in a car yet.** Two tries showed nothing in a 6WA cluster: the first with one area shown and the other
-  hidden and in the arrows' colour, the second with both areas on show but without the switch between them, which
-  BMW's code turned out to send after every lane picture. With `arrowtest.on` the test after each Connect now draws, beside three lanes, what tells
+- **Seen in a 6WA cluster** with the test (26 Dec 2026): the road's surface and the three lanes' arrows under the
+  turn's picture. Not yet with a phone's own lanes on a drive. Two earlier tries showed nothing: the first with one
+  area shown and the other hidden and in the arrows' colour, the second with both areas on show but without the
+  switch between them, which BMW's code turned out to send after every lane picture. With `arrowtest.on` the test after each Connect now draws, beside three lanes, what tells
   at one look where the lane area is and which colours it has: its edges (the upper and the left one in the arrows'
   colour, the lower and the right one in the lanes') and six blocks down its right side in the colours 2 to 7.
 

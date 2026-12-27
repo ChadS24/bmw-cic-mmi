@@ -896,8 +896,7 @@ static unsigned hud_lanes_sig(const HudLane* l, int n, const HudLaneBox* b, int 
  * area, draws into it and last calls 0x089c4978, which sends SwitchVisibility (0x20e) from the other lane area to the
  * drawn one (0x089d5774 -> 0x089e6e2c); the first picture goes into 9, from 10. The two areas being on show (0x204) is
  * apart from that (setDistance 0x089cbc14). Without the switch a 6WA cluster showed nothing of 28 shapes sent into an
- * area that was on show (26 Dec 2026); that the switch is what it waits for is taken from BMW's sequence, the
- * cluster's own code not being at hand. BMW also sends a line width and a line colour before each clear (0x219,
+ * area that was on show; with it the lanes are there (seen in the car, 26 Dec 2026). BMW also sends a line width and a line colour before each clear (0x219,
  * 0x218) and an empty request on 0x20e after the switch; neither is sent here, as the arrows show without them. */
 static unsigned hud_lanes_send(HudQueue* q, unsigned holds, unsigned a, unsigned b, const HudLanePicture* d) {
     unsigned next = b && holds == a ? b : a;
