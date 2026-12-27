@@ -1878,6 +1878,7 @@ static void route_set(int on) {
 
 /* ---------------- automatic flow (start -> playing -> stop) ---------------- */
 #include "auto_player.h"
+#include "auto_wait.h"
 static unsigned long g_auto_mtx[16];
 static int g_auto_ready = 0, g_auto_shutdown = 1, g_auto_worker = 0, g_auto_joinable = 0, g_auto_tid = 0;
 static int g_auto_command = 0, g_auto_need_tick = 0, g_auto_abort = 0;
@@ -1912,6 +1913,12 @@ static void auto_publish(const char* s) {
     copy_str(g_auto_text, s, sizeof g_auto_text);
     pthread_mutex_unlock(g_auto_mtx);
     if (changed) clog(s);
+}
+/* The worker's text is taken back when what it said is no longer so (it stays if another text has replaced it). */
+static void auto_retract(const char* s) {
+    pthread_mutex_lock(g_auto_mtx);
+    if (str_eq(g_auto_text, s)) g_auto_text[0] = 0;
+    pthread_mutex_unlock(g_auto_mtx);
 }
 static void auto_fail_control(const char* s) {
     pthread_mutex_lock(g_auto_mtx); g_auto_abort = 1; g_auto_need_tick = 0; g_auto_command = 0; g_hmi_jobs = 0; g_auto_phase_seen = AUTO_IDLE; pthread_mutex_unlock(g_auto_mtx);
@@ -2580,6 +2587,9 @@ static void auto_tick(void* app) {
         } else if (close_left()) { g_auto_player.phase = AUTO_BLOCKED; auto_publish(CPL_MSG_CIC_NOT_RESPONDING_RETRY); }
     }
     else {
+        /* This job runs, not given up: the executor answers. The worker's "Not responding" (a display start it waited
+           on, or an earlier give-up) is no longer so. */
+        auto_retract(CPL_MSG_CIC_NOT_RESPONDING);
         /* A display start waits for the answer to a voice request on its way and
            until a close still running has finished; one while starting or playing is
            a duplicate. */
@@ -2674,26 +2684,42 @@ static void auto_tick(void* app) {
  * Nor while the automatic Connect waits and its session, started ahead, is alive (ao_waits(): the phone connects meanwhile;
  * the auto-open thread has the limit).
  * Nor while the job waited on is only the display preparation (JOB_PREP, player idle, no command): nobody waits on it,
- * and it lands in the CIC's start-up load, where jobs have waited over 20 s. A command that comes meanwhile (the display
- * start) gets its own 15 s from its arrival. */
+ * and it lands in the CIC's start-up load, where jobs have waited over 20 s.
+ * Nor while a display start waits (command 1, player idle at the last tick, the session alive): nothing of a display is
+ * held yet, so a give-up would close nothing and only lose the start; the poll thread asks once per want (live_req), so
+ * the session then ran without its picture until Connect was pressed (seen: a job waited 37.7 s in the CIC's start-up
+ * load, the start was given up after 15 s, the picture came 150 s later). The late job starts the display as any other
+ * would: auto_tick decides again on the HMI thread (session_over(), the voice wait, ent_clear, the preflight). After 15 s
+ * the status says "Not responding" until a job of ours runs (auto_tick takes it back). The hold ends with the session
+ * (Disconnect, Clamp R, the phone gone) or when the poll thread replaces the start (the user left: 4 or 5); the 15 s
+ * then start anew, as they do when the display prep's hold becomes the display start's.
+ * The decision is auto_wait.h's auto_wait_hold(), the new 15 s its auto_wait_anew(). */
 static int ao_waits();
 static void* auto_worker(void*) {
-    struct timespec pause = {0, 250000000}; long waiting = 0; int queue_failed = 0, told_late = 0, prep_wait = 0;
+    struct timespec pause = {0, 250000000}; long waiting = 0; int queue_failed = 0, told_late = 0, held = 0;
     for (;;) {
         pthread_mutex_lock(g_auto_mtx); int shutdown = g_auto_shutdown, need = g_auto_need_tick || g_auto_command || g_hmi_jobs; pthread_mutex_unlock(g_auto_mtx);
         int finish = shutdown;
         if (!shutdown && !need && !auto_pending()) finish = 1;
         if (!finish && auto_pending()) {
             pthread_mutex_lock(g_auto_mtx);
-            int idle = !g_auto_command && g_auto_phase_seen == AUTO_IDLE && !g_auto_abort;
-            int prep_only = idle && g_hmi_jobs == JOB_PREP, connect = idle && (g_hmi_jobs & JOB_CONNECT_AUTO) != 0;
+            int command = g_auto_command, seen = g_auto_phase_seen, aborted = g_auto_abort, jobs = g_hmi_jobs;
             pthread_mutex_unlock(g_auto_mtx);
-            if (connect && ao_waits()) prep_only = 1; else connect = 0;
-            if (!waiting || (prep_wait && !prep_only)) { waiting = mono_ms(); told_late = 0; }
-            prep_wait = prep_only;
-            if ((unsigned long)(mono_ms() - waiting) > 15000UL && prep_only) {
-                if (!told_late) { told_late = 1; clog(connect ? "HMI executor: the automatic Connect has waited 15 s; its session is alive, so no give-up: it waits on"
-                                                              : "HMI executor: the display prep's job has waited 15 s; nothing waits on it, so no give-up: it waits on"); }
+            int has_connect = (jobs & JOB_CONNECT_AUTO) != 0;
+            /* ao_waits() and session_over() read flags only; they are called with the lock released, and only for the
+               case that asks them. */
+            int hold = auto_wait_hold(command, seen == AUTO_IDLE, aborted, jobs == JOB_PREP, has_connect,
+                                      has_connect && ao_waits(), command == 1 && !session_over());
+            if (!waiting || auto_wait_anew(held, hold)) { waiting = mono_ms(); told_late = 0; }
+            held = hold;
+            if ((unsigned long)(mono_ms() - waiting) > 15000UL && hold) {
+                if (!told_late) {
+                    told_late = 1;
+                    clog(hold == AUTO_HOLD_CONNECT ? "HMI executor: the automatic Connect has waited 15 s; its session is alive, so no give-up: it waits on"
+                       : hold == AUTO_HOLD_PREP ? "HMI executor: the display prep's job has waited 15 s; nothing waits on it, so no give-up: it waits on"
+                       : "HMI executor: the display start's job has waited 15 s; nothing of a display is held and the session is alive, so no give-up: it waits on");
+                    if (hold == AUTO_HOLD_START) auto_publish(CPL_MSG_CIC_NOT_RESPONDING);
+                }
             } else if ((unsigned long)(mono_ms() - waiting) > 15000UL) {
                 pthread_mutex_lock(g_auto_mtx);
                 int playing = g_auto_phase_seen == AUTO_PLAYING && !g_auto_abort;
@@ -2703,7 +2729,7 @@ static void* auto_worker(void*) {
                 else if (!told_late) { told_late = 1; clog("HMI executor: our job has waited 15 s; CarPlay is playing, so no give-up: it waits on"); }
             }
         } else if (!finish) {
-            waiting = 0; told_late = 0; prep_wait = 0;
+            waiting = 0; told_late = 0; held = 0;
             if (!iba_queue()) { if (++queue_failed >= 4) { auto_publish(CPL_MSG_CIC_NO_COMMUNICATION); finish = 1; } }
             else queue_failed = 0;
         }
