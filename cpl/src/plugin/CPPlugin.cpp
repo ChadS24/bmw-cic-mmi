@@ -1085,7 +1085,7 @@ static unsigned long g_ptt_h = 0;
 static void ptt_stock_capture(void* self) {
     const unsigned long* vt = self ? (const unsigned long*)dlsym(self, CPL_PTT_VTABLE_SYM) : 0;
     unsigned long h = vt ? vt[PROP_HANDLER_SLOT] : 0;                       /* vtable symbol + 32 bytes */
-    if (vt && stock_code_ptr(h)) { g_ptt_vt = vt; g_ptt_h = h; }
+    if (vt && hmi_code_ptr(h)) { g_ptt_vt = vt; g_ptt_h = h; }
 }
 static int ptt_stock_write() {
     if (!g_ptt_vt) return 1;

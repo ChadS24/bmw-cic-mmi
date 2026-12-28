@@ -102,12 +102,6 @@ static void mute_pause_seen() {
     }
 }
 /* ---- the single buttons: when CarPlay takes them, press, release, hook, install ---- */
-static int tui_code_ptr(unsigned long a) {
-#ifdef __SH__
-    if (a & 1UL) return 0;
-#endif
-    return a >= HMI_CODE_LO && a < HMI_CODE_HI;
-}
 static int g_tk_appmgr_ready();
 /* Whether CarPlay takes a steering-wheel button set to act now. */
 static int btn_act_ready(int act) {
@@ -279,13 +273,13 @@ static void mfl_btn_install(MflBtnState* st, int btn_id, const char* vtable_sym,
     PttFns f = {0, 0, 0, 0};
     unsigned long stock = h, next = 0, c = 0;
     int other_hook = 0;                                    /* the entry holds another plugin's hook (not HmiMain code) */
-    int why = tui_code_ptr(h) ? ptt_scan((const unsigned char*)h, PTT_SCAN_BYTES, h, &f) : -1;
+    int why = hmi_code_ptr(h) ? ptt_scan((const unsigned char*)h, PTT_SCAN_BYTES, h, &f) : -1;
     if (why == PTT_SCAN_OK) {
         if (stock_path) stock_save(stock_path, vt, h);
     } else if (stock_path && vt && h && !(h & 1UL)) {
-        other_hook = !tui_code_ptr(h);
+        other_hook = !hmi_code_ptr(h);
         c = stock_load(stock_path, vt);
-        if (c && c != h && tui_code_ptr(c) && ptt_scan((const unsigned char*)c, PTT_SCAN_BYTES, c, &f) == PTT_SCAN_OK) {
+        if (c && c != h && hmi_code_ptr(c) && ptt_scan((const unsigned char*)c, PTT_SCAN_BYTES, c, &f) == PTT_SCAN_OK) {
             stock = c; next = h; why = PTT_SCAN_OK;
         }
     }
@@ -477,7 +471,7 @@ static int tui_go_cic_home(const char* why) {
         return 0;
     }
     unsigned long fn = ((const unsigned long*)g_tk.appmgr_vptr)[iba_lay()->appmgr_set];
-    if (!tui_code_ptr(fn)) {
+    if (!hmi_code_ptr(fn)) {
         clog("[cpl.tui_key.appmgr_fn] CIC Home aborted: bad setActiveApp slot");
         return 0;
     }
@@ -501,7 +495,7 @@ static unsigned long tui_appmgr_fn(void** mgr_out, unsigned word) {
     void* mgr = ((GetAppMgr)g_tk.get_appmgr)();
     if (!mgr || *(unsigned long*)mgr != g_tk.appmgr_vptr) return 0;
     unsigned long fn = ((const unsigned long*)g_tk.appmgr_vptr)[word];
-    if (!tui_code_ptr(fn)) return 0;
+    if (!hmi_code_ptr(fn)) return 0;
     *mgr_out = mgr;
     return fn;
 }

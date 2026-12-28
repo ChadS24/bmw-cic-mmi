@@ -142,7 +142,7 @@ static void fs_lookup() {
     unsigned long* base = (unsigned long*)dlsym(self, "_ZTV21CPeerL6ToolBackground");
     unsigned long* bmp = (unsigned long*)dlsym(self, "_ZTV10CGfxBitmap");
     if (!tui) { clog("popups.on: no TUI background class in this HmiMain (B1009 and older): no side panels to hide"); return; }
-    if (bmp && tui_code_ptr(bmp[VTABLE_HEAD_WORDS + FS_BMP_ALPHA])) g_fs.bmp_vptr = (unsigned long)(bmp + VTABLE_HEAD_WORDS);   /* objects point 8 in */
+    if (bmp && hmi_code_ptr(bmp[VTABLE_HEAD_WORDS + FS_BMP_ALPHA])) g_fs.bmp_vptr = (unsigned long)(bmp + VTABLE_HEAD_WORDS);   /* objects point 8 in */
     else clog("popups.on: CGfxBitmap's vtable not found: pictures not made transparent");
     int ok = base != 0;
     /* B1103: the second base's offset-to-top is at 60, not 61. Both tables are then read from a word earlier, which
@@ -153,8 +153,8 @@ static void fs_lookup() {
     for (int part = 0; ok && part < 2; ++part)
         for (int i = 0; ok && i < FS_SLOTS; ++i) {
             int k = kFsSlot[part][i], s0 = kFsSame[part][i][0], s1 = kFsSame[part][i][1];
-            ok = tui[s0] == base[s0] && tui[s1] == base[s1] && tui[k] != base[k] && tui_code_ptr(tui[k]) &&
-                 tui_code_ptr(base[k]);
+            ok = tui[s0] == base[s0] && tui[s1] == base[s1] && tui[k] != base[k] && hmi_code_ptr(tui[k]) &&
+                 hmi_code_ptr(base[k]);
         }
     unsigned long got = ok ? fs_got(tui[kFsSlot[0][FS_PAINT]]) : 0;
     ok = ok && got && got == fs_got(base[kFsSlot[0][FS_PAINT]]);
@@ -302,14 +302,14 @@ static void tui_key_install(void* self) {
     void* ctrl_ev = self ? dlsym(self, kMainMenuCtrlEv) : 0;
     unsigned long* appvt = self ? (unsigned long*)dlsym(self, kAppMgrVtable) : 0;
     unsigned long ce = (unsigned long)ctrl_ev;
-    if (tui_code_ptr(ce) && appvt && !((unsigned long)appvt & 3UL)) {
+    if (hmi_code_ptr(ce) && appvt && !((unsigned long)appvt & 3UL)) {
         int arc = tui_key_scan_appmgr_at((const unsigned char*)ce, TUI_APPMGR_SCAN_BYTES, ce, &get_inst, 4 * iba_lay()->appmgr_get);
-        if (arc == TUI_SCAN_OK && tui_code_ptr(get_inst)) {
+        if (arc == TUI_SCAN_OK && hmi_code_ptr(get_inst)) {
             typedef void* (*GetAppMgr)();
             void* mgr = ((GetAppMgr)get_inst)();
             appmgr_vptr = (unsigned long)(appvt + VTABLE_HEAD_WORDS);
             unsigned long set_fn = mgr && *(unsigned long*)mgr == appmgr_vptr ? appvt[VTABLE_HEAD_WORDS + iba_lay()->appmgr_set] : 0;
-            if (tui_code_ptr(set_fn)) appmgr_ok = 1;
+            if (hmi_code_ptr(set_fn)) appmgr_ok = 1;
             else {
                 n = put_str(t, 0, "[cpl.tui_key.no_appmgr] CIC Home disabled: mgr=");
                 n = put_hex(t, n, (unsigned long)mgr); n = put_str(t, n, " vptr=");
@@ -336,7 +336,7 @@ static void tui_key_install(void* self) {
     unsigned long* vt = self ? (unsigned long*)dlsym(self, kTuiKeyVtable) : 0;
     unsigned long* slot = vt ? vt + TUI_KEY_HANDLER_WORD : 0;   /* _ZTV23CTerminalUIInputHandler + 0x14 */
     unsigned long h = slot ? *slot : 0;
-    if (!tui_code_ptr(h)) {
+    if (!hmi_code_ptr(h)) {
         n = put_str(t, 0, "[cpl.tui_key.no_vtable] tui key hook disabled: vt="); n = put_hex(t, n, (unsigned long)vt);
         n = put_str(t, n, " slot="); n = put_hex(t, n, h); t[n] = 0; clog(t);
         return;

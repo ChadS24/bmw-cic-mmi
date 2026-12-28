@@ -344,7 +344,7 @@ static void roller_install(void* self) {
         unsigned long* vt = self ? (unsigned long*)dlsym(self, kRollerVtable[k]) : 0;
         unsigned long* slot = vt ? vt + PROP_HANDLER_SLOT : 0;             /* vtable symbol + 32 bytes */
         unsigned long h = slot ? *slot : 0;
-        int ok = h >= HMI_LINK_ADDR + ROLLER_GETTER_BYTES && h < HMI_CODE_HI && !(h & 1) &&
+        int ok = h >= HMI_LINK_ADDR + ROLLER_GETTER_BYTES && hmi_code_ptr(h) &&   /* its getter is before it */
                  roller_code_ok((const unsigned short*)h, k);
         if (ok) {
             key_quiet_find(&g_rol_q[k], h, k ? PTT_DEC_STD : PTT_DEC_2ARG, k ? "roller push" : "roller turn");

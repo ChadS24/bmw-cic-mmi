@@ -136,7 +136,7 @@ static void clamp_install(void* self) {
     unsigned long* vt = (unsigned long*)dlsym(self, kClampVtable);
     unsigned long* slot = vt ? vt + PROP_HANDLER_SLOT : 0;           /* vtable symbol + 32 bytes */
     unsigned long h = slot ? *slot : 0;
-    if (!h || !tui_code_ptr(h)) {                    /* no such proxy, or not HmiMain's handler there */
+    if (!h || !hmi_code_ptr(h)) {                    /* no such proxy, or not HmiMain's handler there */
         g_clamp_said = 1;
         char t[128]; unsigned n = put_str(t, 0, "[cpl.clamp.no_hook] Clamp R not followed: vtable ");
         n = put_hex(t, n, (unsigned long)vt); n = put_str(t, n, " entry "); n = put_hex(t, n, h); t[n] = 0; clog(t);
@@ -177,7 +177,7 @@ static void keys_install() {
            g_kh_next stays), or another plugin's hook (an aligned code address outside HmiMain's text, i.e. in a shared
            library; HmiMain calls it anyway). Any other value: no hook. */
         int mine = cur == (unsigned long)h.hook;
-        int other = cur && !mine && cur != h.orig && !(cur & 1UL) && !tui_code_ptr(cur);   /* not HmiMain code */
+        int other = cur && !mine && cur != h.orig && !(cur & 1UL) && !hmi_code_ptr(cur);   /* not HmiMain code */
         int ok = slot && (cur == h.orig || mine || other) &&
                  g[0] == kKeyGetterSig[0] && g[1] == kKeyGetterSig[1] && g[2] == kKeyGetterSig[2];
         if (ok) {

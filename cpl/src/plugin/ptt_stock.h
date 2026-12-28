@@ -40,8 +40,10 @@ static int stock_save(const char* path, const unsigned long* vt, unsigned long h
     if (!ok) unlink(path);
     return ok;
 }
-/* HmiMain's text (where its handlers are; plugins' hooks are in shared libraries, outside it). */
-static int stock_code_ptr(unsigned long a) {
+/* An address in HmiMain's text (where its handlers are; plugins' hooks are in shared libraries, outside it): SH-4 code
+ * is 2-byte aligned, so an odd value is no code. Used by both binaries (libcicplay's parts get it through
+ * cpl_hmi_services.inc). */
+static inline int hmi_code_ptr(unsigned long a) {
     return !(a & 1UL) && a >= HMI_CODE_LO && a < HMI_CODE_HI;
 }
 #endif
