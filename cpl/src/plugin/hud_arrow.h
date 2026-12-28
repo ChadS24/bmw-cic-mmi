@@ -270,18 +270,6 @@ static unsigned hud_gate_message(unsigned char* to, unsigned address, unsigned b
     return all;
 }
 
-/* HmiMain's code that is called or wrapped: where it is in the build it was read from, its length and what its bytes add
- * up to (FNV-1a). It is used only if the same bytes are there. */
-struct HudCode { unsigned long at; unsigned bytes, fnv; };
-static unsigned hud_fnv(const unsigned char* p, unsigned n) {
-    unsigned h = FNV1A_BASIS;
-    for (unsigned i = 0; i < n; ++i) h = ((h ^ p[i]) * FNV1A_PRIME) & 0xffffffffu;
-    return h;
-}
-/* Is code of that many bytes at that address inside the program's code (lo .. hi)? Asked before any of it is read. */
-static int hud_code_in(unsigned long at, unsigned bytes, unsigned long lo, unsigned long hi) {
-    return lo && hi > lo && !(at & 1UL) && at >= lo && at < hi && bytes <= hi - at;
-}
 /* 1024 * sin, every 15 degrees */
 static int hud_sin(int deg) {
     static const short q[7] = {0, 265, 512, 724, 887, 989, 1024};

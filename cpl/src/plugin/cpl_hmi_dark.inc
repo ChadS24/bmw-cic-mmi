@@ -221,8 +221,7 @@ static void dark_install(void* self) {
     int ok = vt && st[0] && st[1];
     for (int k = 0; ok && k < 2; ++k)
         ok = (g_dark_s[k].slot || st[k][PROP_HANDLER_SLOT] == g_dc[in[k]].at) && st[k][PROP_SLOT_NOTIFY] == g_dc[DARK_CODE_NOTIFY].at && st[k][5] == g_dc[DARK_CODE_ADD_FN_ENTRY5].at;
-    for (unsigned i = 0; ok && i < (unsigned)DARK_CODE_N; ++i)
-        ok = dark_fnv((const unsigned char*)g_dc[i].at, g_dc[i].bytes) == g_dc[i].fnv;
+    ok = ok && hmi_code_ok(g_dc, DARK_CODE_N, 0, 0);
     if (ok) {
         g_dark_vptr = (unsigned long)(vt + VTABLE_HEAD_WORDS);
         for (int k = 0; k < 2; ++k) {

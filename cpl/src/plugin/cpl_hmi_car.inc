@@ -154,8 +154,7 @@ static void car_install(void* self) {
         ok = st && st[PROP_SLOT_NOTIFY] == g_cc[CAR_CODE_NOTIFY].at;
         if (ok) g_car_s[k].vptr = (unsigned long)(st + VTABLE_HEAD_WORDS);
     }
-    for (unsigned i = 0; ok && i < (unsigned)CAR_CODE_N; ++i)
-        ok = dark_fnv((const unsigned char*)g_cc[i].at, g_cc[i].bytes) == g_cc[i].fnv;
+    ok = ok && hmi_code_ok(g_cc, CAR_CODE_N, 0, 0);
     if (ok) { g_car_vptr[0] = (unsigned long)(vt[0] + VTABLE_HEAD_WORDS); g_car_vptr[1] = (unsigned long)(vt[1] + VTABLE_HEAD_WORDS); }
     g_car_ok = ok;
     clog_val("car: fuel, trunk and top are read", ok);

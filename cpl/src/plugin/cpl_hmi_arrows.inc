@@ -738,15 +738,14 @@ static void hud_install(void* self) {
     unsigned long* vt = (unsigned long*)dlsym(self, "_ZTV16CPxyHUD_Terminal");
     unsigned long* nt = (unsigned long*)dlsym(self, "_ZTVN14CPxyNavigation18CRG_GuidanceActiveE");
     unsigned long* gt = (unsigned long*)dlsym(self, "_ZTV14CSvcPlatformHB");
-    unsigned long lo = (unsigned long)dlsym(self, "_btext"), hi = (unsigned long)dlsym(self, "_fini");
+    unsigned long lo, hi;
+    hmi_text_range(self, &lo, &hi);
     /* The first build whose every entry has its bytes here (the slots are compared only before they are ours). */
     const HudBuild* build = 0;
     for (unsigned k = 0; vt && nt && gt && lo && hi > lo && !build && k < IBA_N(kHudBuilds); ++k) {
         const HudBuild* b = &kHudBuilds[k];
-        int same = (g_hud_slot || vt[HUD_SLOT_UNKNOWN] == b->unknown) && (g_hud_gate_slot || gt[HUD_GATE_SLOT] == b->code[HUD_CODE_GATE].at);
-        for (unsigned i = 0; same && i < b->n; ++i)
-            same = hud_code_in(b->code[i].at, b->code[i].bytes, lo, hi) &&
-                   hud_fnv((const unsigned char*)b->code[i].at, b->code[i].bytes) == b->code[i].fnv;
+        int same = (g_hud_slot || vt[HUD_SLOT_UNKNOWN] == b->unknown) && (g_hud_gate_slot || gt[HUD_GATE_SLOT] == b->code[HUD_CODE_GATE].at) &&
+                   hmi_code_ok(b->code, b->n, lo, hi);
         if (same) build = b;
     }
     int ok = build && hud_code_in(iba_a(kIbaPropValid), 4, lo, hi);

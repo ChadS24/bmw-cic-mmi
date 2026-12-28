@@ -16,6 +16,7 @@
 #include "mfl_roller.h"
 #include "dark_mode.h"
 #include "hud_arrow.h"
+#include "hmi_code.h"
 #include "kombi_obc.h"
 #include "kombi_list.h"
 #include "tui_key_scan.h"

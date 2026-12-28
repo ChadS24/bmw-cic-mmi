@@ -222,18 +222,14 @@ static void klist_install(void* self) {
     kl_state_clear(&g_kl_st);
     g_kl_track = file_exists(CPL_TRACKLIST_ON); g_kl_calls = file_exists(CPL_CALLLIST_ON); g_kl_songs = file_exists(CPL_SONGLIST_ON);
     if (!g_kl_track && !g_kl_calls && !g_kl_songs) { clog("cluster lists: off (no tracklist.on, no calllist.on, no songlist.on)"); return; }
-    unsigned long lo = self ? (unsigned long)dlsym(self, "_btext") : 0, hi = self ? (unsigned long)dlsym(self, "_fini") : 0;
+    unsigned long lo, hi;
+    hmi_text_range(self, &lo, &hi);
     static const char* const name[3] = {"_ZTVN17CStbKombiMiscFkts11CKIListInfoE", "_ZTVN17CStbKombiMiscFkts14CKIListContentE",
                                         "_ZTVN17CStbKombiMiscFkts15CKIListPositionE"};
     static const int hud[4] = {HUD_CODE_MAKE, HUD_CODE_ADD16, HUD_CODE_ADD8, HUD_CODE_END};                /* of kHudCode1123S: make, add two bytes, add a byte, end */
     int ok = lo && hi > lo && g_car_ok && g_cc == kCarCode1123S;
-    for (unsigned i = 0; ok && i < IBA_N(kKlCode1123S); ++i)
-        ok = hud_code_in(kKlCode1123S[i].at, kKlCode1123S[i].bytes, lo, hi) &&
-             hud_fnv((const unsigned char*)kKlCode1123S[i].at, kKlCode1123S[i].bytes) == kKlCode1123S[i].fnv;
-    for (unsigned i = 0; ok && i < 4; ++i) {
-        const HudCode* c = &kHudCode1123S[hud[i]];
-        ok = hud_code_in(c->at, c->bytes, lo, hi) && hud_fnv((const unsigned char*)c->at, c->bytes) == c->fnv;
-    }
+    ok = ok && hmi_code_ok(kKlCode1123S, IBA_N(kKlCode1123S), lo, hi);
+    for (unsigned i = 0; ok && i < 4; ++i) ok = hmi_code_ok(&kHudCode1123S[hud[i]], 1, lo, hi);
     for (int i = 0; ok && i < 3; ++i) {
         unsigned long* st = (unsigned long*)dlsym(self, name[i]);
         g_kl_vptr[i] = st ? (unsigned long)(st + VTABLE_HEAD_WORDS) : 0;

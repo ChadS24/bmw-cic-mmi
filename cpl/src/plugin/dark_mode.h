@@ -37,12 +37,4 @@ static inline int dark_want(int mode, int beam, int day, int day_gone) {
     int v = dark_by_day(day);
     return v < 0 && day_gone ? dark_by_beam(beam) : v;
 }
-
-/* The HmiMain code the signals were read from, with its FNV-1a (its literals not included). */
-struct DarkCode { unsigned long at; unsigned bytes, fnv; };
-static inline unsigned dark_fnv(const unsigned char* p, unsigned n) {
-    unsigned h = FNV1A_BASIS;
-    for (unsigned i = 0; i < n; ++i) h = ((h ^ p[i]) * FNV1A_PRIME) & 0xffffffffu;
-    return h;
-}
 #endif

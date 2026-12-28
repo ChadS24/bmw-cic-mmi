@@ -105,12 +105,10 @@ static void cds_install(void* self) {
     g_cds_ok = 0; g_cds_end = 0;
     if (!self || !g_cp_car_text || !file_exists(CPL_CARDATA_ON)) return;
     if (!g_iba_profile || !str_eq(g_iba_profile->name, "B1107-501-1123S (F30 Rev 76617)")) { clog("CarData: not read in this HmiMain"); return; }
-    unsigned long lo = (unsigned long)dlsym(self, "_btext"), hi = (unsigned long)dlsym(self, "_fini");
+    unsigned long lo, hi;
+    hmi_text_range(self, &lo, &hi);
     unsigned long* ev = (unsigned long*)dlsym(self, "_ZTV15CCdsEnvironment");
-    int ok = ev && lo && hi > lo;
-    for (unsigned i = 0; ok && i < IBA_N(kCdsCode1123S); ++i)
-        ok = hud_code_in(kCdsCode1123S[i].at, kCdsCode1123S[i].bytes, lo, hi) &&
-             dark_fnv((const unsigned char*)kCdsCode1123S[i].at, kCdsCode1123S[i].bytes) == kCdsCode1123S[i].fnv;
+    int ok = ev && lo && hi > lo && hmi_code_ok(kCdsCode1123S, IBA_N(kCdsCode1123S), lo, hi);
     if (ok) { g_cds_lo = lo; g_cds_hi = hi; g_cds_env_vptr = (unsigned long)(ev + VTABLE_HEAD_WORDS); }
     g_cds_ok = ok;
     clog_val("CarData ready", ok);
