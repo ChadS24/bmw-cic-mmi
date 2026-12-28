@@ -913,7 +913,7 @@ static void sh_language_request(void* app) {
     g_vd.activate(a, DATA_LANGUAGE, true);
 }
 
-/* ---------------- "Phones" pages: all in libcicplay (cpl_hmi.cpp) ---------------- */
+/* ---------------- "Phones" pages: all in libcicplay (cpl_hmi_settings.inc) ---------------- */
 static bool phones(void* obj, int what) {
     if (load_hmi(obj)) sh_hmi->on_phones(obj, what);
     return true;
@@ -1111,7 +1111,7 @@ static void location_init(bmw::PluginApp* app) {
 /* ---------------- HmiMain's voice-key handler, remembered before another plugin hooks it ---------------- */
 /* AAPlugin hooks the voice key at its first Connect (autoconnect, ~10 s after its create) and keeps it; a CarPlay
  * session (wireless: well after that) then finds AAPlugin's hook in the entry and needs HmiMain's handler from
- * CPL_PTT_STOCK to go in front of it (cpl_hmi.cpp mfl_btn_install). The entry is read at create, where nothing has
+ * CPL_PTT_STOCK to go in front of it (cpl_hmi_buttons.inc mfl_btn_install). The entry is read at create, where nothing has
  * hooked it yet (only a value in HmiMain's text is kept), and the file is written from the auto-open thread (no file
  * I/O on the HMI thread for it). Nothing is written to HmiMain; libcicplay checks the handler with ptt_scan before
  * using it. */

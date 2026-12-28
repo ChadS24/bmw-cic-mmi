@@ -14,7 +14,7 @@
  * Nothing in that class takes the arrival time back; what the cluster does with it then is not known.
  * Both go only while the cluster's block is connected (processLogDevEvent, 0x0858c2d0), and the clock (function 0x515)
  * is what that class was told last ("Current Time: %u:%u", 0x0858b394).
- * Sent here through HmiMain's own proxy of the cluster (cpl_hmi.cpp); with CPLSET/arrival.on. */
+ * Sent here through HmiMain's own proxy of the cluster (cpl_hmi_obc.inc); with CPLSET/arrival.on. */
 #ifndef CPL_KOMBI_OBC_H
 #define CPL_KOMBI_OBC_H
 

@@ -291,7 +291,7 @@
 
 /* Switch: with popups.on (CIC messages on the Settings page, or CPLSET on the stick) the HMI menu layer (cid 256) stays, while CarPlay is shown, in the
  * show list, above L1, instead of alpha 0 and the list {CPL_L1_CID_NONE}, so HmiMain's popups show over CarPlay; page
- * 410 is put in TUI full screen meanwhile (cpl_hmi.cpp, fs_request). Read when CarPlay is shown. */
+ * 410 is put in TUI full screen meanwhile (plugin/cpl_hmi_fullscreen.inc, fs_request). Read when CarPlay is shown. */
 #define CPL_POPUPS_ON CPL_DIR "/popups.on"
 
 /* Native 1280x480 route, the only CarPlay video route: the phone is offered
@@ -476,7 +476,7 @@ struct cpl_location {
   unsigned char second;
 };
 #define CPL_ARROWS_ON CPL_DIR "/arrows.on" /* exists = the phone's turn arrows in the instrument cluster */
-/* exists = every value of HmiMain's CarData service on the status page's /cardata (cpl_hmi.cpp, cds_tick) */
+/* exists = every value of HmiMain's CarData service on the status page's /cardata (plugin/cpl_hmi_cardata.inc, cds_tick) */
 #define CPL_CARDATA_ON CPL_DIR "/cardata.on"
 /* The phone is told the car's range and, where it is read, the fuel's reserve as its range warning (iAP2 vehicle
  * status). Its first word may name the engine: gasoline, diesel, electric or cng. */
@@ -547,7 +547,7 @@ enum cp_car_value {
   CP_CAR_TRUNK,   /* enum cp_car_lid */
   CP_CAR_TOP,     /* enum cp_car_lid */
   CP_CAR_HAS_TOP, /* 1 coded as a convertible, 0 not */
-  /* What HmiMain's CarData properties read, from the same signals (cpl_hmi.cpp, car_more). The numbers are the car's own:
+  /* What HmiMain's CarData properties read, from the same signals (plugin/cpl_hmi_car.inc, car_more). The numbers are the car's own:
    * what each one means has yet to be read in a car. Only the tyres' is known, from HmiMain's sensors.tirePressureWarning:
    * 0 no warning, 1 a warning. The front windows' positions are HmiMain's (the signal's byte halved). */
   CP_CAR_DOOR_DRIVER,
