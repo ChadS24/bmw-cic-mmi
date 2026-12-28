@@ -18,6 +18,53 @@
 #include "cpl_meta.h"      /* the phone's Now Playing (Clamp R's pause): outside the anonymous namespace */
 #include "asn_program.h"
 #include "hmi_object.h"
+/* libcicplay's exports this file calls through a g_cp_* pointer, in one list so the three places that need them cannot
+ * drift apart (they once did: cicplay_car / cicplay_car_text were bound in the host test only and stayed 0 in a car).
+ * This is an "X-macro": each X(pointer, export, return type, (parameters)) line names one export, and each user passes
+ * its own X that turns a line into what it needs: the extern "C" declaration below, hmi_bind_cicplay's assignment
+ * (the car), load_lib's dlsym (the host test). cicplay_start is not in it: load_lib keeps it aside until the library
+ * is found complete. Exports called directly (cicplay_guidance, cicplay_night...) are declared by hand. */
+#define CPL_CICPLAY_EXPORTS(X) \
+    X(g_cp_busy, cicplay_busy, int, (void)) \
+    X(g_cp_video, cicplay_video_ready, int, (void)) \
+    X(g_cp_status, cicplay_status, const char*, (void)) \
+    X(g_cp_result, cicplay_result, const char*, (void)) \
+    X(g_cp_input, cicplay_input, int, (int, int, int)) \
+    X(g_cp_location, cicplay_location, int, (const struct cpl_location*)) \
+    X(g_cp_route, cicplay_video_route, int, (int)) \
+    X(g_cp_watch_start, cicplay_watch_start, int, (void)) \
+    X(g_cp_watch_stop, cicplay_watch_stop, void, (void)) \
+    X(g_cp_arrivals, cicplay_arrivals, int, (void)) \
+    X(g_cp_present, cicplay_apple_present, int, (void)) \
+    X(g_cp_usb_hung, cicplay_usb_hung, int, (void)) \
+    X(g_cp_usb_replug, cicplay_usb_replug_unseen, int, (void)) \
+    X(g_cp_dongle_lost, cicplay_dongle_lost, int, (void)) \
+    X(g_cp_last_end, cicplay_last_end, int, (void)) \
+    X(g_cp_wired, cicplay_wired_present, int, (void)) \
+    X(g_cp_voice_wanted, cicplay_voice_wanted, int, (void)) \
+    X(g_cp_voice_conn, cicplay_voice_connection, void, (int)) \
+    X(g_cp_voice_hsct, cicplay_voice_hsct, void, (int, int, int)) \
+    X(g_cp_prompt_wanted, cicplay_prompt_wanted, int, (void)) \
+    X(g_cp_prompt_conn, cicplay_prompt_connection, void, (int)) \
+    X(g_cp_dra_probe, cicplay_dra300_probe, int, (void)) \
+    X(g_cp_audio_state, cicplay_audio_state, int, (void)) \
+    X(g_cp_rgb_offered, cicplay_rgb_offered, int, (void)) \
+    X(g_cp_rgb_start, cicplay_rgb_start, int, (void)) \
+    X(g_cp_rgb_poll, cicplay_rgb_poll, int, (void)) \
+    X(g_cp_rgb_stop, cicplay_rgb_stop, void, (void)) \
+    X(g_cp_l1_state, cicplay_l1_state, int, (void)) \
+    X(g_cp_l1_take, cicplay_l1_take, int, (void)) \
+    X(g_cp_l1_release, cicplay_l1_release, void, (const char*)) \
+    X(g_cp_l1_assert, cicplay_l1_assert, void, (const char*)) \
+    X(g_cp_l1_hmi_shows, cicplay_l1_hmi_shows, unsigned long, (void)) \
+    X(g_cp_l1_keep_list, cicplay_l1_keep_list, void, (int)) \
+    X(g_cp_l1_arm, cicplay_l1_arm, int, (int (*)(int))) \
+    X(g_cp_l1_auto_end, cicplay_l1_auto_end, int, (void)) \
+    X(g_cp_take_request_ui, cicplay_take_request_ui, int, (void)) \
+    X(g_cp_call_state, cicplay_call_state, int, (void)) \
+    X(g_cp_screen_vis, cicplay_screen_visible, void, (int)) \
+    X(g_cp_car, cicplay_car, void, (int, int)) \
+    X(g_cp_car_text, cicplay_car_text, void, (int, const char*, const char*))
 #ifndef CPL_HMI_HOST_TEST
 #include "cpl_paths.h"
 #include "cpl_hmi_api.h"
@@ -66,51 +113,14 @@ typedef char hmi_pointer_must_be_32_bits[sizeof(void*) == 4 ? 1 : -1];
 
 extern "C" {
 int cicplay_start(void);
-int cicplay_busy(void);
-int cicplay_video_ready(void);
-const char* cicplay_status(void);
-const char* cicplay_result(void);
-int cicplay_input(int, int, int);
-int cicplay_location(const struct cpl_location*);
-int cicplay_video_route(int);
-int cicplay_watch_start(void);
-void cicplay_watch_stop(void);
-int cicplay_arrivals(void);
-int cicplay_apple_present(void);
-int cicplay_wired_present(void);
-int cicplay_usb_hung(void);
-int cicplay_usb_replug_unseen(void);
-int cicplay_dongle_lost(void);
-int cicplay_last_end(void);
-int cicplay_voice_wanted(void);
-void cicplay_voice_connection(int);
-void cicplay_voice_hsct(int, int, int);
-int cicplay_prompt_wanted(void);
-void cicplay_prompt_connection(int);
-int cicplay_dra300_probe(void);
-int cicplay_audio_state(void);
-int cicplay_rgb_offered(void);
-int cicplay_rgb_start(void);
-int cicplay_rgb_poll(void);
-void cicplay_rgb_stop(void);
-int cicplay_l1_state(void);
-int cicplay_l1_take(void);
-void cicplay_l1_release(const char*);
-void cicplay_l1_assert(const char*);
-unsigned long cicplay_l1_hmi_shows(void);
-void cicplay_l1_keep_list(int);
-int cicplay_l1_arm(int (*)(int));
-int cicplay_l1_auto_end(void);
-int cicplay_take_request_ui(void);
-int cicplay_call_state(void);
+#define CPL_CICPLAY_DECL(ptr, name, ret, params) ret name params;
+CPL_CICPLAY_EXPORTS(CPL_CICPLAY_DECL)
+#undef CPL_CICPLAY_DECL
 void cicplay_night(int);
 int cicplay_guidance(struct cpl_guidance*);
 int cicplay_phone_view(struct cpl_phone_view*);
 int cicplay_queue_view(struct cpl_queue_view*);
-void cicplay_car(int, int);
-void cicplay_car_text(int, const char*, const char*);
 int cp_proc_pids(int*, int);                     /* src/cic/proc_pids.c */
-void cicplay_screen_visible(int);
 }
 
 namespace {
@@ -437,63 +447,27 @@ static int load_lib(void* app) {
             if (!h) { clog("install: dlopen " CPL_LIB " failed"); ui(app, MODEL_STATUS, CPL_MSG_LIB_LOAD_FAILED); }
             else {
                 fn_int start = (fn_int)dlsym(h, "cicplay_start");
-                g_cp_busy = (fn_int)dlsym(h, "cicplay_busy");
-                g_cp_video = (fn_int)dlsym(h, "cicplay_video_ready");
-                g_cp_status = (fn_str)dlsym(h, "cicplay_status");
-                g_cp_result = (fn_str)dlsym(h, "cicplay_result");
-                g_cp_input = (fn_input)dlsym(h, "cicplay_input");
-                g_cp_location = (fn_location)dlsym(h, "cicplay_location");
-                g_cp_car = (fn_car)dlsym(h, "cicplay_car");
-                g_cp_car_text = (fn_car_text)dlsym(h, "cicplay_car_text");
-                g_cp_route = (fn_int1)dlsym(h, "cicplay_video_route");
-                g_cp_watch_start = (fn_int)dlsym(h, "cicplay_watch_start");
-                g_cp_watch_stop = (fn_void)dlsym(h, "cicplay_watch_stop");
-                g_cp_arrivals = (fn_int)dlsym(h, "cicplay_arrivals");
-                g_cp_present = (fn_int)dlsym(h, "cicplay_apple_present");
-                g_cp_usb_hung = (fn_int)dlsym(h, "cicplay_usb_hung");
-                g_cp_usb_replug = (fn_int)dlsym(h, "cicplay_usb_replug_unseen");
-                g_cp_dongle_lost = (fn_int)dlsym(h, "cicplay_dongle_lost");
-                g_cp_last_end = (fn_int)dlsym(h, "cicplay_last_end");
-                g_cp_wired = (fn_int)dlsym(h, "cicplay_wired_present");
+                /* Every pointer of CPL_CICPLAY_EXPORTS, then the checks of the optional groups. */
+#define CPL_CICPLAY_DLSYM(ptr, name, ret, params) ptr = (ret (*) params)dlsym(h, #name);
+                CPL_CICPLAY_EXPORTS(CPL_CICPLAY_DLSYM)
+#undef CPL_CICPLAY_DLSYM
                 if (!(g_cp_watch_start && g_cp_watch_stop && g_cp_arrivals && g_cp_present))
                     g_cp_watch_start = 0;
-                g_cp_voice_wanted = (fn_int)dlsym(h, "cicplay_voice_wanted");
-                g_cp_voice_conn = (fn_void1)dlsym(h, "cicplay_voice_connection");
-                g_cp_voice_hsct = (fn_void3)dlsym(h, "cicplay_voice_hsct");
                 if (!(g_cp_voice_wanted && g_cp_voice_conn)) {
                     g_cp_voice_wanted = 0; g_cp_voice_conn = 0;
                     clog("voice: libcicplay has no cicplay_voice_wanted/cicplay_voice_connection -> no 0x31, no voice key");
                 } else clog("voice: libcicplay voice exports found");
-                g_cp_prompt_wanted = (fn_int)dlsym(h, "cicplay_prompt_wanted");
-                g_cp_prompt_conn = (fn_void1)dlsym(h, "cicplay_prompt_connection");
                 if (!(g_cp_prompt_wanted && g_cp_prompt_conn)) {
                     g_cp_prompt_wanted = 0; g_cp_prompt_conn = 0;
                     clog("prompts: libcicplay has no cicplay_prompt_wanted/cicplay_prompt_connection -> no 0x58, prompts not heard");
                 }
-                g_cp_dra_probe = (fn_int)dlsym(h, "cicplay_dra300_probe");
-                g_cp_audio_state = (fn_int)dlsym(h, "cicplay_audio_state");
                 int dra_ok = g_cp_dra_probe && g_cp_audio_state;
                 if (!dra_ok) {
                     g_cp_dra_probe = 0; g_cp_audio_state = 0;
                     clog("[cpl.lib.no_dra300] libcicplay has no cicplay_dra300_probe/audio_state: "
                          "incompatible (CarPlay's sound is the DRA300's only)");
                 }
-                g_cp_rgb_offered = (fn_int)dlsym(h, "cicplay_rgb_offered");
-                g_cp_rgb_start = (fn_int)dlsym(h, "cicplay_rgb_start");
-                g_cp_rgb_poll = (fn_int)dlsym(h, "cicplay_rgb_poll");
-                g_cp_rgb_stop = (fn_void)dlsym(h, "cicplay_rgb_stop");
-                g_cp_l1_state = (fn_int)dlsym(h, "cicplay_l1_state");
-                g_cp_l1_take = (fn_int)dlsym(h, "cicplay_l1_take");
-                g_cp_l1_release = (fn_vstr)dlsym(h, "cicplay_l1_release");
-                g_cp_l1_assert = (fn_vstr)dlsym(h, "cicplay_l1_assert");
-                g_cp_l1_hmi_shows = (fn_ulong)dlsym(h, "cicplay_l1_hmi_shows");
-                g_cp_l1_keep_list = (fn_void1)dlsym(h, "cicplay_l1_keep_list");
-                g_cp_l1_arm = (fn_arm)dlsym(h, "cicplay_l1_arm");
-                g_cp_l1_auto_end = (fn_int)dlsym(h, "cicplay_l1_auto_end");
                 if (!(g_cp_l1_arm && g_cp_l1_auto_end)) { g_cp_l1_arm = 0; g_cp_l1_auto_end = 0; }
-                g_cp_take_request_ui = (fn_int)dlsym(h, "cicplay_take_request_ui");
-                g_cp_call_state = (fn_int)dlsym(h, "cicplay_call_state");
-                g_cp_screen_vis = (fn_void1)dlsym(h, "cicplay_screen_visible");
                 if (!g_cp_call_state)
                     clog("[cpl.lib.no_call_state] libcicplay has no cicplay_call_state -> steering-wheel tel opens Phone only");
                 clog_val("L1: menu hold only after HmiMain's lists (cicplay_l1_hmi_shows; 0: every 500 ms)",
@@ -517,49 +491,12 @@ static int load_lib(void* app) {
 #else
 static void hmi_bind_cicplay() {
     g_cp_start = &cicplay_start;
-    g_cp_busy = &cicplay_busy;
-    g_cp_video = &cicplay_video_ready;
-    g_cp_status = &cicplay_status;
-    g_cp_result = &cicplay_result;
-    g_cp_input = &cicplay_input;
-    g_cp_location = &cicplay_location;
-    g_cp_route = &cicplay_video_route;
-    g_cp_watch_start = &cicplay_watch_start;
-    g_cp_watch_stop = &cicplay_watch_stop;
-    g_cp_arrivals = &cicplay_arrivals;
-    g_cp_present = &cicplay_apple_present;
-    g_cp_usb_hung = &cicplay_usb_hung;
-    g_cp_usb_replug = &cicplay_usb_replug_unseen;
-    g_cp_dongle_lost = &cicplay_dongle_lost;
-    g_cp_last_end = &cicplay_last_end;
-    g_cp_wired = &cicplay_wired_present;
-    g_cp_voice_wanted = &cicplay_voice_wanted;
-    g_cp_voice_conn = &cicplay_voice_connection;
-    g_cp_voice_hsct = &cicplay_voice_hsct;
-    g_cp_prompt_wanted = &cicplay_prompt_wanted;
-    g_cp_prompt_conn = &cicplay_prompt_connection;
-    g_cp_dra_probe = &cicplay_dra300_probe;
-    g_cp_audio_state = &cicplay_audio_state;
-    g_cp_rgb_offered = &cicplay_rgb_offered;
-    g_cp_rgb_start = &cicplay_rgb_start;
-    g_cp_rgb_poll = &cicplay_rgb_poll;
-    g_cp_rgb_stop = &cicplay_rgb_stop;
-    g_cp_l1_state = &cicplay_l1_state;
-    g_cp_l1_take = &cicplay_l1_take;
-    g_cp_l1_release = &cicplay_l1_release;
-    g_cp_l1_assert = &cicplay_l1_assert;
-    g_cp_l1_hmi_shows = &cicplay_l1_hmi_shows;
-    g_cp_l1_keep_list = &cicplay_l1_keep_list;
-    g_cp_l1_arm = &cicplay_l1_arm;
-    g_cp_l1_auto_end = &cicplay_l1_auto_end;
-    g_cp_take_request_ui = &cicplay_take_request_ui;
-    g_cp_call_state = &cicplay_call_state;
-    g_cp_screen_vis = &cicplay_screen_visible;
-    /* The car's values for the status page and CarData's texts for /cardata. These two were bound in the host test's
-     * loader only, so in a car they stayed 0: car_install() gave up ("not read in this HmiMain") and cds_install()
-     * returned without a word, in every HmiMain. */
-    g_cp_car = &cicplay_car;
-    g_cp_car_text = &cicplay_car_text;
+    /* Every pointer of CPL_CICPLAY_EXPORTS. g_cp_car and g_cp_car_text are bound here too: they once were bound in the
+     * host test's loader only, so in a car they stayed 0: car_install() gave up ("not read in this HmiMain") and
+     * cds_install() returned without a word, in every HmiMain. */
+#define CPL_CICPLAY_BIND(ptr, name, ret, params) ptr = &name;
+    CPL_CICPLAY_EXPORTS(CPL_CICPLAY_BIND)
+#undef CPL_CICPLAY_BIND
     clog("voice: libcicplay voice exports found");
     clog_val("L1: menu hold only after HmiMain's lists (cicplay_l1_hmi_shows; 0: every 500 ms)", 1);
     clog("L1: libcicplay native route exports found");
