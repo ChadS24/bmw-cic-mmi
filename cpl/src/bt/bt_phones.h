@@ -7,6 +7,7 @@ extern "C" {
 #endif
 
 #define BT_PHONE_NAME 48
+#define BT_PAIR_DIGITS 6 /* a pairing code: numeric comparison's 6 digits (bt_phones_pairing) */
 
 /* One known phone, for the Phones page. */
 struct bt_phone {
@@ -33,7 +34,7 @@ int bt_phones_ask(const char *mac);
 void bt_phones_pairing_ui(int on);
 /* A code waiting for Yes/No: returns its request number (a new number is a new pairing), the code ("123456") and the
  * phone's name ("" until known); 0 when none waits. From any thread. */
-int bt_phones_pairing(char code[7], char name[BT_PHONE_NAME]);
+int bt_phones_pairing(char code[BT_PAIR_DIGITS + 1], char name[BT_PHONE_NAME]);
 /* The user's answer to that request; the Bluetooth thread sends it within 200 ms. Without an answer the pairing is
  * refused after 30 s. -1: that request is gone (answered, timed out, the phone left). From any thread. */
 int bt_phones_confirm(int request, int yes);

@@ -445,7 +445,7 @@ size_t cp_carstatus_page(char *buf, size_t cap, const struct tm *now)
         add(&o, "<p class=\"row\"><span>%s</span><b>\xe2\x80\x93</b></p></section>", t->location);
     }
     phone_cards(&o, &kPhoneTexts[v[CP_CAR_LANG] < LANGS ? v[CP_CAR_LANG] : 0], now, miles);
-    /* HmiMain's CarData signals, where the plugin reads them (cpl_hmi.cpp, car_more): the car's own numbers, and in English
+    /* HmiMain's CarData signals, where the plugin reads them (plugin/cpl_hmi_car.inc, car_more): the car's own numbers, and in English
      * only, until they have been read in a car. Nothing of it is shown where nothing has come. */
     {
         static const struct {

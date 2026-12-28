@@ -1,5 +1,6 @@
 #ifndef PTT_STOCK_H
 #define PTT_STOCK_H
+#include "hmi_object.h"
 /* HmiMain's own voice-key handler (CPxyControlElementsMFL::CPTTButton1, vtable entry 8), remembered across boots in
  * CPL_PTT_STOCK for when a CarPlay session finds another plugin's hook in the entry (AAPlugin hooks the voice key at
  * its first Connect, autoconnect ~10 s after boot, which is before any CarPlay session of that boot).
@@ -13,13 +14,13 @@
 #define CPL_PTT_VTABLE_SYM "_ZTVN22CPxyControlElementsMFL11CPTTButton1E"
 #define CPL_STOCK_MAGIC 0x54505043UL                       /* "CPPT" */
 static unsigned long vt_sig(const unsigned long* vt) {
-    unsigned long h = 0x811c9dc5UL;
-    for (int i = 0; i < 8; ++i) h = (h ^ vt[i]) * 0x01000193UL;
+    unsigned long h = FNV1A_BASIS;
+    for (int i = 0; i < 8; ++i) h = (h ^ vt[i]) * (unsigned long)FNV1A_PRIME;
     return h;
 }
 static unsigned long stock_load(const char* path, const unsigned long* vt) {
     unsigned long w[4];
-    int f = open(path, 0 /* O_RDONLY */);
+    int f = open(path, O_RDONLY);
     if (f < 0) return 0;
     int n = read(f, w, sizeof w);
     close(f);
@@ -39,8 +40,10 @@ static int stock_save(const char* path, const unsigned long* vt, unsigned long h
     if (!ok) unlink(path);
     return ok;
 }
-/* HmiMain's text (where its handlers are; plugins' hooks are in shared libraries, outside it). */
-static int stock_code_ptr(unsigned long a) {
-    return !(a & 1UL) && a >= 0x08000000UL && a < 0x0a000000UL;
+/* An address in HmiMain's text (where its handlers are; plugins' hooks are in shared libraries, outside it): SH-4 code
+ * is 2-byte aligned, so an odd value is no code. Used by both binaries (libcicplay's parts get it through
+ * cpl_hmi_services.inc). */
+static inline int hmi_code_ptr(unsigned long a) {
+    return !(a & 1UL) && a >= HMI_CODE_LO && a < HMI_CODE_HI;
 }
 #endif

@@ -13,6 +13,12 @@
  *   220 [area]                           remove everything in it */
 #ifndef CPL_HUD_ARROW_H
 #define CPL_HUD_ARROW_H
+#include "hmi_object.h"
+#include "cpl_utf8.h"   /* hud_utf16 */
+/* The terminal's FBlock, the operation the drawing commands go with (6, start with result) and the functions above. */
+enum { HUD_FBLOCK = 0x82, HUD_OP_START_RESULT = 6,
+       HUD_FKT_SHOW = 0x204, HUD_FKT_SWITCH = 0x20e, HUD_FKT_TEXT = 0x210, HUD_FKT_COLOUR = 0x21b, HUD_FKT_POLYGON = 0x21d,
+       HUD_FKT_CLEAR = 0x220, HUD_FKT_BAR = 0x227 /* the distance bar: below */ };
 
 /* Two frames. BMW's navigation for this kind of cluster ("L6 Kombi HUD", kind 2) shows the second one from the start of the
  * guidance (setRouteGuideState, 0x089ca224: the arrow areas' visibility, then 20E from frame 1 to frame 2) and the first one,
@@ -33,6 +39,12 @@ enum { HUDR_BYTES = 3684, HUDR_VPTR = 0x09ad6238, HUDR_VPTR24 = 0x09ad63ec, HUDR
        HUDR_FRAME2 = 3032, HUDR_DIST2 = 3036, HUDR_UNIT2 = 3040, HUDR_ICON2_1 = 3044, HUDR_ICON2_2 = 3048,
        HUDR_TIMING = 3680,        /* fGUIDING_TIMING_KM as BMW keeps it: 0 a distance, 1 dynamic, 2 permanent, 3 not active */
        HUDR_TIMING_KM = 3076, HUDR_TIMING_MLS = 3078 /* 16 bits each: that distance in metres, for km and for miles */ };
+/* HUDR_KIND 2: a cluster with the two frames ("L6 Kombi HUD"); HUDR_TIMING 2: permanent. With kind 2 BMW draws in
+ * colour 4, else in 2 (hud_areas_from). */
+enum { HUD_KIND_TWO_FRAMES = 2, HUD_TIMING_PERMANENT = 2, HUD_COLOUR_TWO_FRAMES = 4, HUD_COLOUR_ONE_FRAME = 2 };
+/* BMW's state of the cluster from +2812 on; its counters from +2977: how often it set everything up again, then its
+ * error counters from +2978 (cpl_hmi_arrows.inc hud_state_log); +2848 logged as "connected". */
+enum { HUDR_STATE = 2812, HUDR_COUNTERS = 2977, HUDR_CONNECTED = 2848 };
 /* The road after the turn: BMW's "ComingStreet" text area, in frame 1 only (setTurnToStreet, 0x089cb836, sends its text
  * to +2992; TopFrame2 has none). BMW sends it if +2820 is 0 or +2952 is not, else an empty text and "suppressed coming
  * street due to coding fCOMINGSTREET_KOMBI_HUD inactive". */
@@ -128,6 +140,7 @@ enum { HUDR_L7 = 2968, HUDR_DISPLAY = 2976, HUD_DISPLAY_BYTES = HUDR_DISPLAY - H
 enum { HUD_FOR_KOMBI = 0, HUD_FOR_HUD = 1, HUD_FOR_HUD_L7 = 2 };
 enum { HUD_LANES_KOMBI = 0, HUD_LANES_HUD = 1, HUD_LANES_HUD_L7 = 2, HUD_LANES_KOMBI_L7 = 3 };
 struct HudDisplay { unsigned char sel, l7; };
+enum { HUD_SEL_HUD = 1, HUD_SEL_KOMBI = 2, HUD_SEL_FCHUD = 3 };   /* +2976: 2 "Kombi", 1 or 3 a head-up display (3 FCHUD) */
 static HudDisplay hud_display_at(const unsigned char* l7) {          /* the HUD_DISPLAY_BYTES from +2968 on */
     HudDisplay d = {l7[HUDR_DISPLAY - HUDR_L7], (unsigned char)(hud_word(l7) == 1)};
     return d;
@@ -135,22 +148,23 @@ static HudDisplay hud_display_at(const unsigned char* l7) {          /* the HUD_
 static HudDisplay hud_display_from(const unsigned char* o) { return hud_display_at(o + HUDR_L7); }
 static int hud_display_pack(HudDisplay d) { return d.sel | d.l7 << 8; }
 static HudDisplay hud_display_of(int packed) { HudDisplay d = {(unsigned char)(packed & 255), (unsigned char)(packed >> 8 & 1)}; return d; }
-static int hud_symbols_for(HudDisplay d) { return d.sel == 2 ? HUD_FOR_KOMBI : d.l7 ? HUD_FOR_HUD_L7 : HUD_FOR_HUD; }
-static int hud_junction_for(HudDisplay d) { return d.sel != 1 && d.sel != 3 ? HUD_FOR_KOMBI : d.l7 ? HUD_FOR_HUD_L7 : HUD_FOR_HUD; }
+static int hud_symbols_for(HudDisplay d) { return d.sel == HUD_SEL_KOMBI ? HUD_FOR_KOMBI : d.l7 ? HUD_FOR_HUD_L7 : HUD_FOR_HUD; }
+static int hud_junction_for(HudDisplay d) { return d.sel != HUD_SEL_HUD && d.sel != HUD_SEL_FCHUD ? HUD_FOR_KOMBI : d.l7 ? HUD_FOR_HUD_L7 : HUD_FOR_HUD; }
 static int hud_lanes_for(HudDisplay d) {
-    if (d.sel != 1 && d.sel != 3) return d.l7 ? HUD_LANES_KOMBI_L7 : HUD_LANES_KOMBI;
+    if (d.sel != HUD_SEL_HUD && d.sel != HUD_SEL_FCHUD) return d.l7 ? HUD_LANES_KOMBI_L7 : HUD_LANES_KOMBI;
     return d.l7 ? HUD_LANES_HUD_L7 : HUD_LANES_HUD;
 }
 /* How that navigation reaches the terminal: renderer +2824 its device, there +1932 the SetVisibility function (number at +24),
  * there +172 the connection: +16 the block, +84 its instance, +18 the device's address (0x7fff: none yet). */
-enum { HUDR_DEVICE = 2824, HUDT_VISIBLE = 1932, HUDT_BYTES = 176, HUDC_BYTES = 88 };
+enum { HUDR_DEVICE = 2824, HUDT_VISIBLE = 1932, HUDT_BYTES = 176, HUDC_BYTES = 88,
+       HUDT_FKT_AT = 24, HUDT_CONN_AT = 172, HUDC_BLOCK = 16, HUDC_DEVICE = 18, HUDC_INSTANCE = 84, HUD_DEVICE_NONE = 0x7fff };
 struct HudAddress { int known; unsigned block, instance, device; };
 static unsigned long hud_connection_of(const unsigned char* fn) {
-    return (fn[24] | fn[25] << 8) == 0x204 ? hud_word(fn + 172) : 0;
+    return (fn[HUDT_FKT_AT] | fn[HUDT_FKT_AT + 1] << 8) == HUD_FKT_SHOW ? hud_word(fn + HUDT_CONN_AT) : 0;
 }
 static int hud_address_from(const unsigned char* c, HudAddress* to) {
-    to->block = c[16]; to->instance = c[84]; to->device = c[18] | (unsigned)c[19] << 8;
-    return to->known = to->block == 0x82 && to->device && to->device != 0x7fff;
+    to->block = c[HUDC_BLOCK]; to->instance = c[HUDC_INSTANCE]; to->device = c[HUDC_DEVICE] | (unsigned)c[HUDC_DEVICE + 1] << 8;
+    return to->known = to->block == HUD_FBLOCK && to->device && to->device != HUD_DEVICE_NONE;
 }
 /* BMW's drawer (CPHUDRGSDrawer, a static object): the middle its arrows are drawn around, from the display's size. Its
  * constructor has 160 x 160 and 42, 42 (0x089d58c4); the junction renderer's then tells it 126 x 126 (0x089e550c), and
@@ -202,7 +216,7 @@ static int hud_near(int* near, int metres) {
     return *near;
 }
 /* Which frame BMW starts a guidance in: 2 or 1. */
-static int hud_frame_of(const unsigned char* o) { return o[HUDR_KIND] == 2 && o[HUDR_TIMING] != 2 ? 2 : 1; }
+static int hud_frame_of(const unsigned char* o) { return o[HUDR_KIND] == HUD_KIND_TWO_FRAMES && o[HUDR_TIMING] != HUD_TIMING_PERMANENT ? 2 : 1; }
 /* 1: *to has the cluster's own numbers for that frame; 0: BMW's navigation has none (then *to is untouched). */
 static int hud_areas_from(const unsigned char* o, int frame, HudAreas* to) {
     static const short at[2][5] = {{HUDR_FRAME, HUDR_DIST, HUDR_UNIT, HUDR_ICON1, HUDR_ICON2},
@@ -212,8 +226,8 @@ static int hud_areas_from(const unsigned char* o, int frame, HudAreas* to) {
     if (!v[0] || v[0] > 255 || !v[3] || v[3] > 255 || !v[4] || v[4] > 255 || v[3] == v[4] || v[3] == v[0] || v[4] == v[0]) return 0;
     to->area = (unsigned char)v[0]; to->a = (unsigned char)v[3]; to->b = (unsigned char)v[4];
     to->dist = (unsigned char)(v[1] < 256 ? v[1] : 0); to->unit = (unsigned char)(v[2] < 256 ? v[2] : 0);
-    to->other = (unsigned char)(o[HUDR_KIND] == 2 && other < 256 && other != v[0] ? other : 0);
-    to->colour = o[HUDR_KIND] == 2 ? 4 : 2;        /* with a head-up display BMW draws in 4, else in 2 */
+    to->other = (unsigned char)(o[HUDR_KIND] == HUD_KIND_TWO_FRAMES && other < 256 && other != v[0] ? other : 0);
+    to->colour = o[HUDR_KIND] == HUD_KIND_TWO_FRAMES ? HUD_COLOUR_TWO_FRAMES : HUD_COLOUR_ONE_FRAME;        /* with a head-up display BMW draws in 4, else in 2 */
     unsigned st = hud_word(o + HUDR_STREET);
     int coded = hud_word(o + HUDR_STREET_IF_0) == 0 || hud_word(o + HUDR_STREET_IF_SET) != 0;
     to->street = (unsigned char)(frame != 2 && coded && st && st < 256 && st != v[0] && st != v[1] && st != v[2] &&
@@ -241,8 +255,9 @@ struct HudQueue { int at, n; HudCmd c[HUD_MAX_CMD]; };
  * flags (1: not one of HmiMain's twelve listed functions). */
 enum { HUD_GATE_HEAD = 12, HUD_GATE_BYTES = HUD_GATE_HEAD + HUD_CMD_BYTES };
 static int hud_is_drawing(unsigned block, unsigned fkt, unsigned op) {
-    return block == 0x82 && op == 6 && (fkt == 0x204 || fkt == 0x20e || fkt == 0x210 || fkt == 0x21b || fkt == 0x21d || fkt == 0x220 ||
-                                        fkt == 0x227);
+    return block == HUD_FBLOCK && op == HUD_OP_START_RESULT &&
+           (fkt == HUD_FKT_SHOW || fkt == HUD_FKT_SWITCH || fkt == HUD_FKT_TEXT || fkt == HUD_FKT_COLOUR ||
+            fkt == HUD_FKT_POLYGON || fkt == HUD_FKT_CLEAR || fkt == HUD_FKT_BAR);
 }
 /* The bytes to send, 0 if it does not fit. */
 static unsigned hud_gate_message(unsigned char* to, unsigned address, unsigned block, unsigned instance, unsigned fkt, unsigned op,
@@ -256,18 +271,6 @@ static unsigned hud_gate_message(unsigned char* to, unsigned address, unsigned b
     return all;
 }
 
-/* HmiMain's code that is called or wrapped: where it is in the build it was read from, its length and what its bytes add
- * up to (FNV-1a). It is used only if the same bytes are there. */
-struct HudCode { unsigned long at; unsigned bytes, fnv; };
-static unsigned hud_fnv(const unsigned char* p, unsigned n) {
-    unsigned h = 2166136261u;
-    for (unsigned i = 0; i < n; ++i) h = ((h ^ p[i]) * 16777619u) & 0xffffffffu;
-    return h;
-}
-/* Is code of that many bytes at that address inside the program's code (lo .. hi)? Asked before any of it is read. */
-static int hud_code_in(unsigned long at, unsigned bytes, unsigned long lo, unsigned long hi) {
-    return lo && hi > lo && !(at & 1UL) && at >= lo && at < hi && bytes <= hi - at;
-}
 /* 1024 * sin, every 15 degrees */
 static int hud_sin(int deg) {
     static const short q[7] = {0, 265, 512, 724, 887, 989, 1024};
@@ -327,6 +330,7 @@ enum { HUD_NOTHING, HUD_TURN, HUD_U_LEFT, HUD_U_RIGHT, HUD_ROUND, HUD_ARRIVE,
  *   25 destination right 26 U-turn when possible                   27 end of directions
  *   28..46 roundabout, exit 1..19             47 sharp left        48 sharp right       49 slight left
  *   50 slight right      51 change highway    52 change highway left                    53 change highway right */
+enum { IAP2_MANEUVER_START = 11 };
 static int hud_kind(int type, int has_angle, int angle, int left_hand, int* deg) {
     int k = HUD_TURN, a = 0, by_angle = 0;
     const int slip = left_hand ? -1 : 1;                 /* the side of slip roads, and of the way out of a roundabout */
@@ -369,13 +373,15 @@ static int hud_kind(int type, int has_angle, int angle, int left_hand, int* deg)
     *deg = k == HUD_U_LEFT || k == HUD_U_RIGHT || k == HUD_ARRIVE || k == HUD_FERRY || k == HUD_NOTHING ? 0 : a;
     return k;
 }
+/* The turn's picture: its stem's line, and where it turns (sharp: further up); hud_draw_roads draws from there too. */
+enum { HUD_TURN_CX = 86, HUD_TURN_CY = 70, HUD_SHARP_CY = 56 };
 static void hud_draw(HudPicture* d, int kind, int deg) {
-    const int cx = 86, s = deg < 0 ? -1 : 1;
+    const int cx = HUD_TURN_CX, s = deg < 0 ? -1 : 1;
     d->n = 0;
     for (int i = 0; i < HUD_MAX_POLY; ++i) d->c[i] = 0;
     if (kind == HUD_TURN && !deg) { hud_bar(d, cx, 107, 0, 0, 48, 6); hud_head(d, cx, 107, 0, 46, 70, 16); }
     else if (kind == HUD_TURN) {
-        int sharp = deg > 90 || deg < -90, cy = sharp ? 56 : 70;
+        int sharp = deg > 90 || deg < -90, cy = sharp ? HUD_SHARP_CY : HUD_TURN_CY;
         hud_bar(d, cx, 107, 0, 0, 107 - cy, 6); hud_dot(d, cx, cy, 6);
         if (sharp) { hud_bar(d, cx, cy, deg, 0, 30, 6); hud_head(d, cx, cy, deg, 28, 44, 11); }   /* clear of the stem */
         else { hud_bar(d, cx, cy, deg, 0, 20, 6); hud_head(d, cx, cy, deg, 18, 36, 14); }
@@ -423,11 +429,11 @@ static HudCmd* hud_cmd(HudQueue* q, unsigned fkt, unsigned area) {
 }
 static void hud_u8(HudCmd* c, int v) { if (c && c->len < HUD_CMD_BYTES) c->b[c->len++] = (unsigned char)v; }
 static void hud_u16(HudCmd* c, int v) { hud_u8(c, v >> 8 & 0xff); hud_u8(c, v & 0xff); }
-static void hud_show(HudQueue* q, unsigned area, int on) { if (area) hud_u8(hud_cmd(q, 0x204, area), on ? 1 : 0); }
-static void hud_clear(HudQueue* q, unsigned area) { hud_cmd(q, 0x220, area); }
+static void hud_show(HudQueue* q, unsigned area, int on) { if (area) hud_u8(hud_cmd(q, HUD_FKT_SHOW, area), on ? 1 : 0); }
+static void hud_clear(HudQueue* q, unsigned area) { hud_cmd(q, HUD_FKT_CLEAR, area); }
 static void hud_text(HudQueue* q, unsigned area, const char* s) {
     if (!area) return;
-    HudCmd* c = hud_cmd(q, 0x210, area);
+    HudCmd* c = hud_cmd(q, HUD_FKT_TEXT, area);
     hud_u8(c, 0);
     for (int i = 0; s[i] && i < 8; ++i) hud_u16(c, (unsigned char)s[i]);
     hud_u16(c, 0);
@@ -435,7 +441,7 @@ static void hud_text(HudQueue* q, unsigned area, const char* s) {
 /* Text of UTF-16 characters (the road's name). */
 static void hud_text16(HudQueue* q, unsigned area, const unsigned short* u, int n) {
     if (!area) return;
-    HudCmd* c = hud_cmd(q, 0x210, area);
+    HudCmd* c = hud_cmd(q, HUD_FKT_TEXT, area);
     hud_u8(c, 0);
     for (int i = 0; i < n && i < HUD_TEXT_MAX; ++i) hud_u16(c, u[i]);
     hud_u16(c, 0);
@@ -446,14 +452,8 @@ static int hud_utf16(const char* s, unsigned short* to, int max) {
     const unsigned char* p = (const unsigned char*)s;
     int n = 0;
     while (*p && n < max) {
-        unsigned c = *p++, need = 0, min = 0;
-        if (c >= 0xf0 && c < 0xf8) { c &= 0x07; need = 3; min = 0x10000; }
-        else if (c >= 0xe0 && c < 0xf0) { c &= 0x0f; need = 2; min = 0x800; }
-        else if (c >= 0xc0 && c < 0xe0) { c &= 0x1f; need = 1; min = 0x80; }
-        else if (c >= 0x80) c = '?';                   /* a continuation byte on its own, or 0xf8.. */
-        unsigned i = 0;
-        for (; i < need && (*p & 0xc0) == 0x80; ++i) c = c << 6 | (*p++ & 0x3f);
-        if (i < need || (need && c < min) || c > 0xffff || (c >= 0xd800 && c < 0xe000)) c = '?';
+        unsigned low, c = cpl_utf8_next(&p, &low);
+        if (c < low || !cpl_utf8_bmp(c)) c = '?';
         if (c == '\t' || c == 0xa0) c = ' ';
         else if (c < 0x20 || c == 0x7f) c = '?';
         to[n++] = (unsigned short)c;
@@ -471,7 +471,7 @@ static int hud_street_fit(const unsigned short* u, int n, int max) {
     while (n && u[n - 1] == ' ') --n;
     return n;
 }
-static void hud_switch(HudQueue* q, unsigned from, unsigned to) { hud_u16(hud_cmd(q, 0x20e, from), (int)to); }
+static void hud_switch(HudQueue* q, unsigned from, unsigned to) { hud_u16(hud_cmd(q, HUD_FKT_SWITCH, from), (int)to); }
 /* The frame comes up, as BMW's does when a guidance starts: the first arrow area off, the second on, both empty, then the
  * frame instead of the other one. The second arrow area is the one on show then. */
 static void hud_begin(HudQueue* q) {
@@ -569,8 +569,8 @@ static unsigned hud_picture(HudQueue* q, unsigned shown, const HudPicture* d, in
     int colour = -1;
     for (int i = 0; i < d->n; ++i) {
         int want = d->c[i] & HUD_COLOUR_IS ? d->c[i] & 0x7f : d->c[i] ? d->c[i] : g_hud_at.colour;
-        if (want != colour) { colour = want; hud_u8(hud_cmd(q, 0x21b, next), colour); }
-        HudCmd* c = hud_cmd(q, 0x21d, next);
+        if (want != colour) { colour = want; hud_u8(hud_cmd(q, HUD_FKT_COLOUR, next), colour); }
+        HudCmd* c = hud_cmd(q, HUD_FKT_POLYGON, next);
         hud_u16(c, i + 1); hud_u8(c, 3); hud_u8(c, d->p[i].n);
         for (int k = 0; k < d->p[i].n; ++k) {
             hud_u16(c, hud_fit(d->p[i].xy[2 * k], f.x, f.size, at.cx, at.half));
@@ -669,8 +669,8 @@ static void hud_draw_roads(HudPicture* d, int kind, int deg, const short* road, 
     hud_draw(d, kind, deg);
     if (kind != HUD_TURN) return;
     const HudPicture way = *d;
-    const int cx = 86, cy = !deg ? 76 : deg > 90 || deg < -90 ? 56 : 70;
-    const int colour = g_hud_at.colour == 4 ? HUD_ROAD_COLOUR : 0;
+    const int cx = HUD_TURN_CX, cy = !deg ? 76 : deg > 90 || deg < -90 ? HUD_SHARP_CY : HUD_TURN_CY;
+    const int colour = g_hud_at.colour == HUD_COLOUR_TWO_FRAMES ? HUD_ROAD_COLOUR : 0;
     d->n = 0;
     for (int i = 0; i < n && d->n < HUD_JUNCTION_ROADS; ++i) {
         int a = hud_road_deg(road[i]), off = a - deg;
@@ -687,8 +687,8 @@ static void hud_draw_roads(HudPicture* d, int kind, int deg, const short* road, 
     for (int i = 0; i < way.n && d->n < HUD_MAX_POLY; ++i) { d->p[d->n] = way.p[i]; d->c[d->n] = 0; ++d->n; }     /* the way, over the roads */
 }
 static unsigned hud_roads_sig(const short* road, int n) {
-    unsigned h = 2166136261u;
-    for (int i = 0; i < n; ++i) h = ((h ^ (unsigned)(hud_road_deg(road[i]) + 512)) * 16777619u) & 0xffffffffu;
+    unsigned h = FNV1A_BASIS;
+    for (int i = 0; i < n; ++i) h = ((h ^ (unsigned)(hud_road_deg(road[i]) + 512)) * FNV1A_PRIME) & 0xffffffffu;
     return n > 0 ? (h ? h : 1) : 0;
 }
 /* ---- the distance bar ---- */
@@ -735,9 +735,9 @@ static int hud_bar_step(HudBar* b, int metres, int fresh) {
 }
 /* The distance the bar is counted from. The phone's "start" (maneuver kind 11) gives 0 or a few yards to the road and
  * no turn to count down to: as not told how far, so no bar is on show and none runs (the next maneuver begins its own). */
-static int hud_bar_metres(int type, int metres) { return type == 11 ? -1 : metres; }
+static int hud_bar_metres(int type, int metres) { return type == IAP2_MANEUVER_START ? -1 : metres; }
 static void hud_bargraph(HudQueue* q, unsigned area, int value) {
-    HudCmd* c = hud_cmd(q, 0x227, area);
+    HudCmd* c = hud_cmd(q, HUD_FKT_BAR, area);
     hud_u16(c, value >> 16 & 0xffff); hud_u16(c, value & 0xffff); hud_u8(c, 2);
 }
 /* ---- lanes ---- */
@@ -770,6 +770,7 @@ static void hud_bargraph(HudQueue* q, unsigned area, int value) {
 enum { HUD_LANE_W = 226, HUD_LANE_H = 160, HUD_LANE_SURFACE = 3, HUD_LANE_MARK = 7,
        HUD_LANE_BOX_MIN_W = 12, HUD_LANE_BOX_MIN_H = 16 };         /* the least box that holds lanes (hud_lanes_draw) */
 struct HudLane { signed char status; unsigned char more; short angle, other[2]; };
+enum { HUD_LANE_GOOD = 1, HUD_LANE_PREFERRED = 2 };   /* status: the others 0 */
 struct HudLaneBox { short x, y, w, h; };
 /* The lanes' box by the display BMW draws for. Read in CicHighEceUsaSecond (actDrawLG 0x089c5320, XY_LG 0x089d5994):
  * BMW's lane renderer moves a point of the map's lane graphic and makes it larger, s (p + t), and does that twice,
@@ -877,7 +878,7 @@ static int hud_lane_deg(int a) {
 static int hud_lanes_from(const HudLane* l, int n) {
     if (n <= HUD_LANES_MAX) return 0;
     int first = -1, last = -1;
-    for (int i = 0; i < n; ++i) if (l[i].status == 2) { if (first < 0) first = i; last = i; }
+    for (int i = 0; i < n; ++i) if (l[i].status == HUD_LANE_PREFERRED) { if (first < 0) first = i; last = i; }
     if (first < 0) return (n - HUD_LANES_MAX) / 2;
     int from = (first + last + 1 - HUD_LANES_MAX) / 2;
     if (from > first) from = first;
@@ -927,7 +928,7 @@ static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudL
     d->now = HUD_LANE_MARK;
     for (int i = 0; i < m; ++i) {
         const HudLane& s = l[from + i];
-        int cx = x0 + cell * i + cell / 2, t = s.status == 2 ? 3 : s.status == 1 ? 2 : 1;
+        int cx = x0 + cell * i + cell / 2, t = s.status == HUD_LANE_PREFERRED ? 3 : s.status == HUD_LANE_GOOD ? 2 : 1;
         hud_lane_bar(d, cx, foot, 0, 0, stem, t);
         if (s.angle == HUD_LANE_NONE) continue;
         for (int k = -1; k < (s.more < 2 ? s.more : 2); ++k) {
@@ -943,8 +944,8 @@ static int hud_lanes_draw(HudLanePicture* d, const HudLane* l, int n, const HudL
 }
 /* A number for what decides the picture: another one for another picture, never 0. */
 static unsigned hud_lanes_sig(const HudLane* l, int n, const HudLaneBox* b, int ruler) {
-    unsigned h = 2166136261u;
-#define HUD_SIG(v) h = ((h ^ (unsigned)(v)) * 16777619u) & 0xffffffffu
+    unsigned h = FNV1A_BASIS;
+#define HUD_SIG(v) h = ((h ^ (unsigned)(v)) * FNV1A_PRIME) & 0xffffffffu
     HUD_SIG(n); HUD_SIG(ruler); HUD_SIG(b->x); HUD_SIG(b->y); HUD_SIG(b->w); HUD_SIG(b->h);
     for (int i = 0; i < n; ++i) {
         HUD_SIG(l[i].status + 2); HUD_SIG(l[i].angle + 2000); HUD_SIG(l[i].more);
@@ -968,8 +969,8 @@ static unsigned hud_lanes_send(HudQueue* q, unsigned holds, unsigned a, unsigned
     if (!holds) { hud_show(q, a, 1); hud_show(q, b, 1); }
     hud_clear(q, next);
     for (int i = 0; i < d->n; ++i) {
-        if (d->c[i] != colour) { colour = d->c[i]; hud_u8(hud_cmd(q, 0x21b, next), colour); }
-        HudCmd* c = hud_cmd(q, 0x21d, next);
+        if (d->c[i] != colour) { colour = d->c[i]; hud_u8(hud_cmd(q, HUD_FKT_COLOUR, next), colour); }
+        HudCmd* c = hud_cmd(q, HUD_FKT_POLYGON, next);
         hud_u16(c, i + 1); hud_u8(c, 3); hud_u8(c, d->p[i].n);
         for (int k = 0; k < 2 * d->p[i].n; ++k) hud_u16(c, d->p[i].xy[k] > 0 ? d->p[i].xy[k] : 0);
     }
@@ -1014,5 +1015,6 @@ static void hud_distance(char* to, const char* from, int whole) {
     to[n] = 0;
 }
 /* Miles as BMW's navigation writes them in the cluster: "mls" ("44 mls", seen in a 6WA cluster). */
+enum { HUD_UNIT_FIRST_WHOLE = 2 };   /* hud_unit's m, yd, ft: no decimals */
 static const char* hud_unit(int u) { static const char* const t[5] = {"km", "mls", "m", "yd", "ft"}; return u >= 0 && u < 5 ? t[u] : ""; }
 #endif

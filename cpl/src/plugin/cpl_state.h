@@ -11,22 +11,24 @@
  * The media connection stays held while the display runs. */
 enum CplOp { CPL_OP_CHECK=0, CPL_OP_AUDIO, CPL_OP_SHOW, CPL_OP_HIDE, CPL_OP_RELEASE,
  CPL_OP_WAIT, CPL_OP_PLAYING, CPL_OP_DONE, CPL_OP_FAILED };
+/* The ops that are sent (AUDIO .. RELEASE, indexes of sent[] / result[]), and how long one waits for its answer. */
+enum { CPL_OP_SENT_N = CPL_OP_RELEASE + 1, CPL_OP_EXPIRE_MS = 10000 };
 /* Single HMI-thread owner. Separate flags retain late ACKs during teardown.
  * Expiry blocks progression; it never pretends a remote request was cancelled.
  * SHOW and HIDE are ours: answered inside the step, never pending. */
 struct CplState {
  int ready, stopping, failed;
  int audio_later;   /* 0x80 is not asked for yet: 0x31 is in use */
- int sent[5], result[5]; unsigned handles[5]; long issued_at[5];
+ int sent[CPL_OP_SENT_N], result[CPL_OP_SENT_N]; unsigned handles[CPL_OP_SENT_N]; long issued_at[CPL_OP_SENT_N];
  CplState():ready(0),stopping(0),failed(0),audio_later(0) {
-  for(int i=0;i<5;++i){sent[i]=result[i]=0;handles[i]=0;issued_at[i]=0;}
+  for(int i=0;i<CPL_OP_SENT_N;++i){sent[i]=result[i]=0;handles[i]=0;issued_at[i]=0;}
  }
  int owns_resources() const {
   return sent[CPL_OP_AUDIO] && result[CPL_OP_AUDIO]!=-1 && result[CPL_OP_RELEASE]!=1;
  }
  void checked(){ready=1;}
  int untouched() const {
-  for(int i=1;i<5;++i)if(sent[i])return 0;
+  for(int i=1;i<CPL_OP_SENT_N;++i)if(sent[i])return 0;
   return !stopping&&!failed;
  }
  int restart() {
@@ -35,7 +37,7 @@ struct CplState {
   *this=CplState();ready=1;return 1;
  }
  int pending() const {
-  for(int i=1;i<5;++i) if(sent[i]&&!result[i])return 1;
+  for(int i=1;i<CPL_OP_SENT_N;++i) if(sent[i]&&!result[i])return 1;
   return 0;
  }
  CplOp next() const {
@@ -69,7 +71,7 @@ struct CplState {
  /* Given up: the bookkeeping lets go of the connection (the CIC may still list it). */
  void release_drop(){if(sent[CPL_OP_RELEASE])result[CPL_OP_RELEASE]=1;}
  void expire(long now) {
-  for(int i=1;i<5;++i)if(sent[i]&&!result[i]&&(unsigned long)(now-issued_at[i])>10000UL)failed=1;
+  for(int i=1;i<CPL_OP_SENT_N;++i)if(sent[i]&&!result[i]&&(unsigned long)(now-issued_at[i])>(unsigned long)CPL_OP_EXPIRE_MS)failed=1;
  }
 };
 #endif

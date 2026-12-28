@@ -9,10 +9,11 @@
 #if defined(__QNX__) || defined(__SH__) || defined(CPL_HMI_HOST_TEST)
 /* QNX 6.3's struct stat (32-bit offsets, little endian) as words: st_ino 0, st_size 2, st_mtime 8; 128 bytes hold it. */
 extern "C" int stat(const char*, void*);
+enum { STAT_INO_WORD = 0, STAT_SIZE_WORD = 2, STAT_MTIME_WORD = 8 };
 static void auto_core_id(unsigned* id) {
     unsigned st[32];
     id[0] = id[1] = id[2] = 0;   /* no core: all 0 */
-    if (stat(CPL_HMI_CORE, st) == 0) { id[0] = st[0]; id[1] = st[2]; id[2] = st[8]; }
+    if (stat(CPL_HMI_CORE, st) == 0) { id[0] = st[STAT_INO_WORD]; id[1] = st[STAT_SIZE_WORD]; id[2] = st[STAT_MTIME_WORD]; }
 }
 #else
 static void auto_core_id(unsigned* id) { id[0] = id[1] = id[2] = 0; }   /* the host link check: no HmiMain there */
@@ -32,7 +33,7 @@ static inline int auto_mark_write() {
 /* 1: HmiMain.core is not the one the marker names. 0 also for a marker that names none (an older version's). */
 static inline int auto_mark_core_new() {
     unsigned was[3], now[3];
-    int f = open(CPL_AUTO_MARK, 0 /* O_RDONLY */);
+    int f = open(CPL_AUTO_MARK, O_RDONLY);
     if (f < 0) return 0;
     int n = read(f, was, sizeof was);
     close(f);

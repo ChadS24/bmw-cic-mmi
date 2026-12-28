@@ -8,6 +8,7 @@
  * Every change counts at once: the car's light control already waits out bridges. */
 #ifndef CPL_DARK_MODE_H
 #define CPL_DARK_MODE_H
+#include "hmi_object.h"
 
 enum { DARK_NEVER = 0, DARK_WITH_LIGHTS = 1, DARK_AT_NIGHT = 2, DARK_ALWAYS = 3, DARK_MODES = 4 };
 /* CPL_DARK_TXT holds one of these words; no file, or something else in it: never, and CarPlay looks as it does without any
@@ -25,7 +26,8 @@ static inline int dark_mode_of(const char* text, int n) {
 }
 
 static inline int dark_by_beam(int beam) { return beam == 0 ? 0 : beam == 1 || beam == 2 ? 1 : -1; }
-static inline int dark_by_day(int day) { return day == 1 ? 0 : day == 2 ? 1 : -1; }
+enum { DARK_DAY_IS_DAY = 1, DARK_DAY_IS_NIGHT = 2 };   /* CDayNight_ChangeOver's value */
+static inline int dark_by_day(int day) { return day == DARK_DAY_IS_DAY ? 0 : day == DARK_DAY_IS_NIGHT ? 1 : -1; }
 /* 1 dark, 0 light, -1 not known (the phone keeps what it has). day_gone: the car had its time to say day or night and
  * did not: the beam has to do. */
 static inline int dark_want(int mode, int beam, int day, int day_gone) {
@@ -34,13 +36,5 @@ static inline int dark_want(int mode, int beam, int day, int day_gone) {
     if (mode == DARK_WITH_LIGHTS) return dark_by_beam(beam);
     int v = dark_by_day(day);
     return v < 0 && day_gone ? dark_by_beam(beam) : v;
-}
-
-/* The HmiMain code the signals were read from, with its FNV-1a (its literals not included). */
-struct DarkCode { unsigned long at; unsigned bytes, fnv; };
-static inline unsigned dark_fnv(const unsigned char* p, unsigned n) {
-    unsigned h = 2166136261u;
-    for (unsigned i = 0; i < n; ++i) h = ((h ^ p[i]) * 16777619u) & 0xffffffffu;
-    return h;
 }
 #endif

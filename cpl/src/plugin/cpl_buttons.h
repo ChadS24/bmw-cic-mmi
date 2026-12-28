@@ -1,5 +1,6 @@
 #ifndef CPL_BUTTONS_H
 #define CPL_BUTTONS_H
+#include "hmi_object.h"
 /* Configurable button-hook mappings loaded from CPLSET/buttons.txt (/mnt/hbdebug/cpl/buttons.txt).
  *
  * Plain freestanding C for gcc 3.3.5 C++ (SH4) and host C/C++ tests:
@@ -192,21 +193,21 @@ static const char* cpl_action_name(int act) {
 /* Maps CIC TerminalUI key codes (1, 3, 4, 5, 6, 7) to CPL_BTN_*; -1 for other keys. */
 static int cpl_button_from_tui_key(unsigned key) {
     switch (key) {
-    case 1: return CPL_BTN_MENU;
-    case 3: return CPL_BTN_OPTION;
-    case 4: return CPL_BTN_MEDIA;
-    case 5: return CPL_BTN_RADIO;
-    case 6: return CPL_BTN_TEL;
-    case 7: return CPL_BTN_NAV;
+    case CIC_KEY_MENU: return CPL_BTN_MENU;
+    case CIC_KEY_OPTION: return CPL_BTN_OPTION;
+    case CIC_KEY_MEDIA: return CPL_BTN_MEDIA;
+    case CIC_KEY_RADIO: return CPL_BTN_RADIO;
+    case CIC_KEY_TEL: return CPL_BTN_TEL;
+    case CIC_KEY_NAV: return CPL_BTN_NAV;
     default: return -1;
     }
 }
 
 /* Maps the keys only CarPlay's page gets (2 BACK, 8 knob push, 9..12 tilt) to CPL_BTN_*; -1 for other keys. */
 static int cpl_button_from_page_key(unsigned key) {
-    if (key == 2) return CPL_BTN_BACK;
-    if (key == 8) return CPL_BTN_KNOB_PRESS;
-    if (key >= 9 && key <= 12) return CPL_BTN_TILT_UP + (int)(key - 9);
+    if (key == CIC_KEY_BACK) return CPL_BTN_BACK;
+    if (key == CIC_KEY_PUSH) return CPL_BTN_KNOB_PRESS;
+    if (key >= CIC_KEY_NORTH && key <= CIC_KEY_EAST) return CPL_BTN_TILT_UP + (int)(key - CIC_KEY_NORTH);
     return -1;
 }
 

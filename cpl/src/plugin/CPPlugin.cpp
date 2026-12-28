@@ -2,12 +2,16 @@
  *
  * Lives on /mnt/EFS_RO/Hmi/data/ro/Plugins/CPL/CPPlugin.so so HmiMain always finds and
  * loads the plugin at boot regardless of HDD spin-up timing. Keeps only HmiMain's C++
- * PluginApp / Parcel / KeyMap glue, early-boot hooks (HMI ProcUnit capture, nosvs.on),
- * and a single dlopen/dlsym of cicplay_hmi_bind() from /mnt/hbdebug/cpl/libcicplay.so.
+ * glue: PluginApp, Parcel and KeyMap handlers, page texts in UTF-16, lists and tick
+ * boxes, the page language, the RHMI data models (location, mmi.language, mileage,
+ * range, units); the deferred menu load (CPPlugin.xml on the HDD); the early-boot steps
+ * (HMI ProcUnit capture, HmiMain's voice-key handler remembered, nosvs.on, the early
+ * io-usb request, the last automatic start's marker judged) and the auto-open thread;
+ * and the loading of /mnt/hbdebug/cpl/libcicplay.so (cicplay_hmi_bind and its optional
+ * exports).
  *
- * All heavy HMI logic (IBA build profiles, display/audio/voice/L1 state machine,
- * key/PTT/Tel/TUI/GPS hooks and SH4 scanners, HSCT resolver, camera guard, auto-open
- * loop) lives in src/plugin/cpl_hmi.cpp inside libcicplay.so on HDD. */
+ * All heavy HMI logic lives in src/plugin/cpl_hmi.cpp and its parts (cpl_hmi_*.inc)
+ * inside libcicplay.so on HDD. */
 namespace bmw {
 class IDispatcher;
 class Bundle;
@@ -55,51 +59,9 @@ private:
 #include "cpl_paths.h"
 #include "cpl_hmi_api.h"
 #include "dark_mode.h"
+#include "hmi_object.h"
 
-/* QNX 6.3 libc (no C++ runtime headers available for this target). */
-extern "C" {
-int open(const char*, int, ...);
-int write(int, const void*, unsigned int);
-int close(int);
-int read(int, void*, unsigned int);
-int fsync(int);
-long lseek(int, long, int);
-int unlink(const char*);
-int rename(const char*, const char*);
-int mkdir(const char*, int);
-int access(const char*, int);
-struct timespec { long tv_sec; long tv_nsec; };
-int clock_gettime(int, struct timespec*);
-int nanosleep(const struct timespec*, struct timespec*);
-unsigned int sleep(unsigned int);
-int pthread_create(int*, const void*, void* (*)(void*), void*);
-int pthread_detach(int);
-int pthread_join(int, void**);
-int pthread_self(void);
-int pthread_mutex_init(void*, const void*);
-int pthread_mutex_lock(void*);
-int pthread_mutex_unlock(void*);
-void* dlopen(const char*, int);
-void* dlsym(void*, const char*);
-int spawnl(int, const char*, const char*, ...);
-int waitpid(int, int*, int);
-int kill(int, int);
-int shm_open(const char*, int, ...);
-void* mmap(void*, unsigned int, int, int, int, long);
-int munmap(void*, unsigned int);
-int devctl(int, int, void*, unsigned int, int*);   /* <devctl.h>: returns 0 (EOK) or an errno value */
-int* __get_errno_ptr(void);
-}
-#define errno (*__get_errno_ptr())
-#define ESRCH 3
-#define ECHILD 10
-#define EINTR 4
-#define P_NOWAIT 1
-#define WNOHANG 0x0040
-#define O_WRONLY 0x0001
-#define O_APPEND 0x0008
-#define O_CREAT  0x0100
-#define O_TRUNC  0x0200
+#include "qnx_libc.h"   /* QNX 6.3 libc (no C++ runtime headers available for this target) */
 
 typedef char pointer_must_be_32_bits[sizeof(void*) == 4 ? 1 : -1];
 typedef bmw::Delegate<bool, const bmw::Parcel&, void, void, void> Handler;
@@ -107,7 +69,9 @@ typedef char delegate_must_be_two_words[sizeof(Handler) == 8 ? 1 : -1];
 
 namespace {
 
-/* IDs must match CPPlugin.xml. */
+/* IDs must match CPPlugin.xml. The models and events libcicplay's cpl_hmi.cpp also uses (it fills them) are
+ * in cpl_rhmi_ids.h. */
+#include "cpl_rhmi_ids.h"
 enum {
     ACTION_BACK_MAIN = 303,
     ACTION_CONNECT = 381, ACTION_DISCONNECT = 387,
@@ -116,23 +80,14 @@ enum {
     ACTION_PHONE_DEL_YES = 638, ACTION_PHONE_DEL_NO = 644,
     PAGE_PHONES = 40, PAGE_PHONES_FIRST = 41, PAGE_PHONE = 50, PAGE_PHONE_FIRST = 51,
     PAGE_PHONE_DEL = 60, PAGE_PHONE_DEL_FIRST = 61,
-    /* libcicplay's cpl_hmi.cpp fills them */
-    MODEL_PHONE_LIST = 621,
-    MODEL_PHONE_CONNECT = 628, MODEL_PHONE_MAIN = 629 /* raBoolModel */, MODEL_PHONE_REMOVE = 630,
-    MODEL_PHONE_MAIN_TEXT = 636, MODEL_PHONE_DEL_LINE = 637, MODEL_PHONE_DEL_YES = 639, MODEL_PHONE_DEL_NO = 641,
-    EVENT_PHONES = 634, EVENT_PHONE = 635, EVENT_PHONE_DEL = 642,
     /* "Add a phone": the steps before the code (an Info label), Next */
     ACTION_ADD_NEXT = 660, PAGE_ADD = 80, PAGE_ADD_FIRST = 81, PAGE_ADD_NEXT = 82,
-    MODEL_ADD_TEXT = 661, MODEL_ADD_NEXT = 662, EVENT_ADD = 664, MODEL_PHONE_TITLE = 666,
     /* Bluetooth pairing: the code to compare with the iPhone's, Yes / No */
     ACTION_PAIR_YES = 650, ACTION_PAIR_NO = 651, PAGE_PAIR = 70, PAGE_PAIR_FIRST = 71, PAGE_PAIR_CODE = 72,
     PAGE_PAIR_YES = 74,
-    MODEL_PAIR_TEXT = 653 /* an Info label */, MODEL_PAIR_CODE = 654, MODEL_PAIR_YES = 656, MODEL_PAIR_NO = 657,
-    EVENT_PAIR = 658,
     /* "Dark mode" page (Settings' Dark mode row opens it): libcicplay fills it, saves the choice and opens it */
     ACTION_DARK_FIRST = 391,   /* 391..394: the radio buttons, the modes of dark_mode.h in order */
     PAGE_DARK = 30, PAGE_DARK_FIRST = 31,
-    MODEL_STATUS = 382,
     MODEL_GAP = 386,         /* the blank line between the buttons and the status */
     MODEL_BTN_FIRST = 440,   /* 440..442: button labels, in CPL_W_BTN_* order */
     ACTION_SET_FIRST = 520, ACTION_SET_ROWS = 3,   /* 520..522: Settings and its rows (cicplay_hmi_settings 0..2) */
@@ -141,7 +96,6 @@ enum {
     CP_SCREEN = 410, CP_KEYS = 411,
     CP_EVENT_VISIBLE = 11, CP_PARAM_VISIBLE = 23,
     TUI_EVENT_VIDEOCHANNEL = 6,
-    EVENT_OPEN_CP = 402, EVENT_MAIN = 406,
     DATA_LOCATION = 430, DATA_LANGUAGE = 431, DATA_MILEAGE = 432, DATA_RANGE = 433, DATA_UNITS = 434
 };
 
@@ -155,47 +109,16 @@ enum {
 #include "cpl_auto_mark.h"
 
 /* ---------------- minimal shim helpers (NOR flash) ---------------- */
-static unsigned int sh_put_int(char* buf, unsigned int pos, int v) {
-    char tmp[12]; unsigned int n = 0;
-    unsigned int u = v < 0 ? (unsigned int)(-v) : (unsigned int)v;
-    if (v < 0) buf[pos++] = '-';
-    do { tmp[n++] = (char)('0' + u % 10); u /= 10; } while (u);
-    while (n) buf[pos++] = tmp[--n];
-    return pos;
-}
-static unsigned int sh_put_str(char* buf, unsigned int pos, const char* s) {
-    while (*s) buf[pos++] = *s++;
-    return pos;
-}
-static long sh_mono_ms() {
-    struct timespec t; clock_gettime(2 /* CLOCK_MONOTONIC */, &t);
-    return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
-}
-static int sh_file_exists(const char* p) { return access(p, 0) == 0; }
-static int sh_touch(const char* p, int sync) {
-    int f = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (f < 0) return 0;
-    if (sync) { write(f, "1\n", 2); fsync(f); }
-    close(f); return 1;
-}
+#include "plugin_base.h"   /* put_int, put_str, mono_ms, file_exists, touch, spawn, the plugin.log writer: libcicplay's too */
 
 static volatile int sh_logs = 0;   /* its own flag in the host test too: libcicplay's g_logs is the page's view of it */
-#include "log_turn.h"
 static int sh_clog(const char* s) {
-    if (!sh_logs) return 1;
-    int f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (f >= 0 && lseek(f, 0, 2 /* SEEK_END */) > CPL_LOG_MAX && cpl_log_aside(CPL_LOGDIR "/plugin.log")) {
-        close(f); f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-    }
-    if (f < 0) return 1;
-    char t[24]; unsigned k = sh_put_int(t, 0, (int)sh_mono_ms()); t[k++] = ' '; write(f, t, k);
-    unsigned n = 0; while (s[n]) ++n;
-    write(f, s, n); write(f, "\n", 1); close(f);
+    if (sh_logs) plugin_log_line(s);
     return 1;
 }
 static void sh_clog_val(const char* tag, int value) {
     if (!sh_logs) return;
-    char b[112]; unsigned n = sh_put_str(b, 0, tag); n = sh_put_str(b, n, "="); n = sh_put_int(b, n, value); b[n] = 0; sh_clog(b);
+    char b[PLUGIN_LOG_VAL_CAP]; plugin_log_val_line(b, tag, value); sh_clog(b);
 }
 
 /* ---------------- UI & PluginApp bridge ---------------- */
@@ -297,9 +220,8 @@ typedef void** (*MapAt)(void* self, const unsigned* key);
 typedef void (*MapClear)(void* self);
 typedef void (*TableCtor)(void* self, void* map, unsigned columns);
 typedef void (*TableUpdate)(bmw::PluginApp* app, unsigned model, const void* table);
-typedef void (*BoolUpdate)(bmw::PluginApp* app, unsigned model, bool on);
 static struct {
-    MapCtor map; MapAt at; MapClear clear; TableCtor table; TableUpdate send; BoolUpdate flag;
+    MapCtor map; MapAt at; MapClear clear; TableCtor table; TableUpdate send;
     const unsigned long* text_vt;
     unsigned long maps[2][16], tables[2][8];   /* 24 and 14 bytes on the CIC: the rest is margin */
     int made[2], last;
@@ -311,7 +233,6 @@ static void sh_list_init(void* self) {
     sh_list.table = (TableCtor)dlsym(self, "_ZN3bmw13DataTableBaseC1EPNS_3MapIjNS_7VariantEEEj");
     if (!sh_list.table) sh_list.table = (TableCtor)dlsym(self, "_ZN3bmw13DataTableBaseC2EPNS_3MapIjNS_7VariantEEEj");
     sh_list.send = (TableUpdate)dlsym(self, "_ZN3bmw9PluginApp11updateModelEjRKNS_13DataTableBaseE");
-    sh_list.flag = (BoolUpdate)dlsym(self, "_ZN3bmw9PluginApp11updateModelEjb");
     sh_list.text_vt = (const unsigned long*)dlsym(self, "_ZTVN3bmw7Variant15ObjectContainerINS_11BasicStringItEEEE");
 }
 static void sh_rows(void* a, unsigned m, const char* const* rows, int n) {
@@ -332,7 +253,7 @@ static void sh_rows(void* a, unsigned m, const char* const* rows, int n) {
         unsigned long* cell = static_cast<unsigned long*>(::operator new(2 * sizeof(unsigned long)));
         if (!cell) return;
         sh_widen(rows[r] ? rows[r] : "", w, sizeof w / sizeof w[0]);
-        cell[0] = (unsigned long)(sh_list.text_vt + 2);   /* past offset-to-top and typeinfo */
+        cell[0] = (unsigned long)(sh_list.text_vt + VTABLE_HEAD_WORDS);   /* past offset-to-top and typeinfo */
         sh_wide_ctor(&cell[1], w);
         *sh_list.at(map, &key) = cell;
     }
@@ -340,13 +261,10 @@ static void sh_rows(void* a, unsigned m, const char* const* rows, int n) {
     sh_list.send(static_cast<bmw::PluginApp*>(a), m, sh_list.tables[b]);
     sh_list.last = b;
 }
-static void sh_bool(void* a, unsigned m, int on) {
-    if (!a || !sh_menu_loaded || !sh_list.flag) return;
-    ShUiGuard g;
-    sh_list.flag(static_cast<bmw::PluginApp*>(a), m, on != 0);
-}
+/* A checkbox's raBoolModel: the same updateModel(unsigned, bool) as sh_tick. */
+static void sh_bool(void* a, unsigned m, int on) { sh_tick(a, m, on); }
 
-/* ---------------- page language (cpl_i18n.h) ---------------- */
+/* ---------------- button labels in the page language; events, handlers ---------------- */
 static volatile int sh_lang = CPL_LANG_EN;   /* column, from sh_cic_lang */
 static volatile int sh_cic_lang = 0;         /* the CIC's language number, 0 until one is read */
 static void sh_buttons(void* a) {
@@ -360,22 +278,18 @@ static void sh_buttons(void* a) {
 static void sh_trigger_event(void* a, unsigned e) {
     if (a && sh_menu_loaded) static_cast<bmw::PluginApp*>(a)->triggerEvent(e);
 }
-static int sh_spawn(void* (*fn)(void*)) {
-    int tid = 0; int rc = pthread_create(&tid, 0, fn, 0);
-    if (rc == 0) pthread_detach(tid);
-    return rc;
-}
 static void sh_add(bmw::PluginApp* app, unsigned id, bool (*stub)(void*, const bmw::Parcel&)) {
     Handler h; h.object = app; h.stub = stub; app->addHandler(id, h);
 }
 
-/* ---------------- GPS RHMI data-model glue ---------------- */
+/* ---------------- RHMI data models: location, mileage, range, units ---------------- */
 typedef void (*AddDataUpdateHandler)(bmw::PluginApp*, unsigned, const Handler&);
 typedef void (*ActivateDataUpdate)(bmw::PluginApp*, unsigned, bool);
 typedef bool (*ReadWString)(const bmw::Parcel*, void*);
 typedef void (*WStringFn)(void*);
 typedef const unsigned short* (*WStringCStr)(const void*);
-static struct { ActivateDataUpdate activate; ReadWString read; WStringFn ctor, dtor; WStringCStr c_str; int ok; } g_vd;
+/* The string's destructor is sh_wide_dtor (sh_wide_init), the same export. */
+static struct { ActivateDataUpdate activate; ReadWString read; WStringFn ctor; WStringCStr c_str; int ok; } g_vd;
 
 /* An update read as text (readWString), narrowed to char: 1, or 0 if it could not be read. */
 static int sh_parcel_text(const bmw::Parcel& parcel, char* text, unsigned cap) {
@@ -385,7 +299,7 @@ static int sh_parcel_text(const bmw::Parcel& parcel, char* text, unsigned cap) {
     const unsigned short* w = g_vd.read(&parcel, ws) ? g_vd.c_str(ws) : 0;
     for (; w && w[n] && n + 1 < cap; ++n) text[n] = (char)w[n];
     text[n] = 0;
-    g_vd.dtor(ws);
+    sh_wide_dtor(ws);
     return w != 0;
 }
 
@@ -436,23 +350,28 @@ static void sh_status_pre(void* app) {
 
 typedef const cpl_hmi_ops* (*HmiBindFn)(const cpl_hmi_host*);
 
+/* The host libcicplay is bound with: load_hmi's, and in a host test hmi_test_bind's. */
+static inline void sh_host_fill(cpl_hmi_host* h, void* app, int tid, void* pu, unsigned long pu_fn, int logs) {
+    h->version = CPL_HMI_API_VERSION;
+    h->app = app;
+    h->hmi_tid = tid;
+    h->hmi_pu = pu;
+    h->hmi_pu_fn = pu_fn;
+    h->logs_on = logs;
+    h->ui = &sh_ui;
+    h->tick = &sh_tick;
+    h->trigger_event = &sh_trigger_event;
+    h->location_activate = &sh_location_activate;
+    h->ui_rows = &sh_rows;
+    h->ui_bool = &sh_bool;
+}
+
 static int load_hmi(void* app) {
     if (sh_lib_ready) pthread_mutex_lock(sh_lib_mtx);
     int ok = sh_hmi != 0;
     if (!ok) {
         cpl_hmi_host host;
-        host.version = CPL_HMI_API_VERSION;
-        host.app = sh_app ? (void*)sh_app : app;
-        host.hmi_tid = sh_hmi_tid;
-        host.hmi_pu = sh_hmi_pu;
-        host.hmi_pu_fn = sh_hmi_pu_fn;
-        host.logs_on = sh_logs;
-        host.ui = &sh_ui;
-        host.tick = &sh_tick;
-        host.trigger_event = &sh_trigger_event;
-        host.location_activate = &sh_location_activate;
-        host.ui_rows = &sh_rows;
-        host.ui_bool = &sh_bool;
+        sh_host_fill(&host, sh_app ? (void*)sh_app : app, sh_hmi_tid, sh_hmi_pu, sh_hmi_pu_fn, sh_logs);
 #ifdef CPL_HMI_HOST_TEST
         const cpl_hmi_ops* ops = cicplay_hmi_bind(&host);
         if (ops && ops->version == CPL_HMI_API_VERSION) {
@@ -461,9 +380,9 @@ static int load_hmi(void* app) {
             sh_hmi = ops; ok = 1;
         }
 #else
-        if (!sh_file_exists(CPL_LIB)) { sh_clog("install: " CPL_LIB " missing"); sh_status(app, CPL_MSG_LIB_MISSING); }
+        if (!file_exists(CPL_LIB)) { sh_clog("install: " CPL_LIB " missing"); sh_status(app, CPL_MSG_LIB_MISSING); }
         else {
-            void* h = dlopen(CPL_LIB, 2 /* RTLD_NOW */);
+            void* h = dlopen(CPL_LIB, RTLD_NOW);
             if (!h) { sh_clog("install: dlopen " CPL_LIB " failed"); sh_status(app, CPL_MSG_LIB_LOAD_FAILED); }
             else {
                 HmiBindFn bind = (HmiBindFn)dlsym(h, "cicplay_hmi_bind");
@@ -496,18 +415,7 @@ static void hmi_test_bind(bmw::PluginApp* a) {
     sh_app = a;
     sh_hmi_tid = g_hmi_tid;
     sh_logs = g_logs;
-    g_host.version = CPL_HMI_API_VERSION;
-    g_host.app = a;
-    g_host.hmi_tid = g_hmi_tid;
-    g_host.hmi_pu = 0;
-    g_host.hmi_pu_fn = 0;
-    g_host.logs_on = g_logs;
-    g_host.ui = &sh_ui;
-    g_host.tick = &sh_tick;
-    g_host.trigger_event = &sh_trigger_event;
-    g_host.location_activate = &sh_location_activate;
-    g_host.ui_rows = &sh_rows;
-    g_host.ui_bool = &sh_bool;
+    sh_host_fill(&g_host, a, g_hmi_tid, 0, 0, g_logs);
     sh_hmi = &kHmiOps;
     sh_menu_loaded = 1;
     if (!g_ui_mtx_ready) g_ui_mtx_ready = (pthread_mutex_init(g_ui_mtx, 0) == 0);
@@ -525,7 +433,8 @@ static void hmi_test_bind(bmw::PluginApp* a) {
  * ao_thread retry via libcicplay's cicplay_hmi_run() if the HDD mounted even later). */
 typedef bool (*PluginAppBoolFn)(bmw::PluginApp*);
 static unsigned long* sh_native_vt = 0;
-static unsigned long sh_vt_buf[34]; /* [0]=offset-to-top, [1]=typeinfo, [2..33]=up to 32 primary virtual slots */
+enum { PLUGINAPP_SLOT_START = 2, PLUGINAPP_SLOT_ACTIVATE = 4, VT_MAX_SLOTS = 32 };
+static unsigned long sh_vt_buf[VTABLE_HEAD_WORDS + VT_MAX_SLOTS]; /* [0]=offset-to-top, [1]=typeinfo, [2..33]=up to 32 primary virtual slots */
 static PluginAppBoolFn sh_real_start = 0;
 static PluginAppBoolFn sh_real_activate = 0;
 static volatile int sh_hmi_ready = 0;   /* CHmiGenMain::start() reached activate() */
@@ -535,10 +444,13 @@ static long sh_menu_post_ms = 0;
 static unsigned long sh_menu_mtx[16];
 static int sh_menu_mtx_ready = 0;
 
+/* The HMI ProcUnit function of B1003-500-0947B and of B0909-500-0920E (kPuAddrs below). */
+static const unsigned long kPuB1003 = 0x08aa2d50UL, kPuB0909 = 0x08a1c9f4UL;
+
 static int sh_menu_load(bmw::PluginApp* app) {
     if (!app || sh_menu_loaded || g_ao_quit) return sh_menu_loaded;
-    if (!sh_logs && sh_file_exists(CPL_LOGS_ON)) sh_logs = 1;
-    if (!sh_file_exists(CPL_XML)) return 0;
+    if (!sh_logs && file_exists(CPL_LOGS_ON)) sh_logs = 1;
+    if (!file_exists(CPL_XML)) return 0;
     if (sh_menu_mtx_ready) pthread_mutex_lock(sh_menu_mtx);
     int already = sh_menu_loaded || !sh_app || g_ao_quit;
     if (!already && sh_native_vt) *reinterpret_cast<unsigned long**>(app) = sh_native_vt;
@@ -564,7 +476,7 @@ static void sh_menu_load_cb(void* arg) {
 }
 
 static bool sh_plugin_start(bmw::PluginApp*) {
-    if (!sh_logs && sh_file_exists(CPL_LOGS_ON)) sh_logs = 1;
+    if (!sh_logs && file_exists(CPL_LOGS_ON)) sh_logs = 1;
     sh_clog("[cpl.menu.defer] plugin start deferred until HMI ready");
     return true;
 }
@@ -577,33 +489,33 @@ static bool sh_plugin_activate(bmw::PluginApp* app) {
 
 static int sh_vt_install(bmw::PluginApp* app) {
     unsigned long* orig = *reinterpret_cast<unsigned long**>(app);
-    if (!orig || !orig[2] || !orig[4]) return 0;
+    if (!orig || !orig[PLUGINAPP_SLOT_START] || !orig[PLUGINAPP_SLOT_ACTIVATE]) return 0;
     sh_native_vt = orig;
-    sh_real_start = reinterpret_cast<PluginAppBoolFn>(orig[2]);
-    sh_real_activate = reinterpret_cast<PluginAppBoolFn>(orig[4]);
+    sh_real_start = reinterpret_cast<PluginAppBoolFn>(orig[PLUGINAPP_SLOT_START]);
+    sh_real_activate = reinterpret_cast<PluginAppBoolFn>(orig[PLUGINAPP_SLOT_ACTIVATE]);
     sh_vt_buf[0] = orig[-2];
     sh_vt_buf[1] = orig[-1];
-    for (unsigned i = 0; i < 32; ++i) {
-        sh_vt_buf[2 + i] = orig[i];
+    for (unsigned i = 0; i < VT_MAX_SLOTS; ++i) {
+        sh_vt_buf[VTABLE_HEAD_WORDS + i] = orig[i];
         if (i >= 6 && orig[i] == (unsigned long)(-4L)) break;
     }
-    sh_vt_buf[2 + 2] = reinterpret_cast<unsigned long>(&sh_plugin_start);
-    sh_vt_buf[2 + 4] = reinterpret_cast<unsigned long>(&sh_plugin_activate);
-    *reinterpret_cast<unsigned long**>(app) = &sh_vt_buf[2];
+    sh_vt_buf[VTABLE_HEAD_WORDS + PLUGINAPP_SLOT_START] = reinterpret_cast<unsigned long>(&sh_plugin_start);
+    sh_vt_buf[VTABLE_HEAD_WORDS + PLUGINAPP_SLOT_ACTIVATE] = reinterpret_cast<unsigned long>(&sh_plugin_activate);
+    *reinterpret_cast<unsigned long**>(app) = &sh_vt_buf[VTABLE_HEAD_WORDS];
     return 1;
 }
 
 static void sh_menu_try_deferred() {
     if (sh_menu_loaded || !sh_hmi_ready || !sh_app || g_ao_quit) return;
-    if (!sh_file_exists(CPL_XML)) return;
-    if (!sh_logs && sh_file_exists(CPL_LOGS_ON)) sh_logs = 1;
+    if (!file_exists(CPL_XML)) return;
+    if (!sh_logs && file_exists(CPL_LOGS_ON)) sh_logs = 1;
     if (sh_menu_posted) {
-        if (sh_mono_ms() - sh_menu_post_ms < 15000L) return;
+        if (mono_ms() - sh_menu_post_ms < 15000L) return;
         sh_menu_posted = 0;
     }
     if (load_hmi(0) && sh_hmi_run) {
         sh_menu_posted = 1;
-        sh_menu_post_ms = sh_mono_ms();
+        sh_menu_post_ms = mono_ms();
         if (sh_hmi_run(&sh_menu_load_cb, sh_app)) {
             sh_clog("[cpl.menu.deferred] HMI menu load posted to HMI thread");
             return;
@@ -612,7 +524,7 @@ static void sh_menu_try_deferred() {
     }
     /* Fallback when libcicplay / HMI executor is unavailable: B1009+ CHmiIntegrator marshals
      * cross-thread calls itself; B0909 (0x08a1c9f4) and B1003 (0x08aa2d50) do not. */
-    if (sh_hmi_pu_fn == 0x08a1c9f4UL || sh_hmi_pu_fn == 0x08aa2d50UL) {
+    if (sh_hmi_pu_fn == kPuB0909 || sh_hmi_pu_fn == kPuB1003) {
         if (!sh_menu_no_hmi) {
             sh_menu_no_hmi = 1;
             sh_clog("[cpl.menu.no_hmi] deferred HMI menu load skipped: no HMI executor on this build");
@@ -631,7 +543,7 @@ static void sh_menu_try_deferred() {
  * address 0x08040000 (the first PT_LOAD, as in every CIC HmiMain). kPuAddrs holds the later builds' addresses too, and an
  * older, smaller build has nothing mapped there (B0909-500-0920E ends at 0x08d0c2c4): reading one would end HmiMain. */
 static int hmi_mapped(unsigned long a, unsigned long n) {
-    const unsigned char* eh = (const unsigned char*)0x08040000UL;
+    const unsigned char* eh = (const unsigned char*)HMI_LINK_ADDR;
     if (eh[0] != 0x7f || eh[1] != 'E' || eh[2] != 'L' || eh[3] != 'F') return 0;
     unsigned long phoff = *(const unsigned long*)(eh + 28);
     unsigned phentsize = *(const unsigned short*)(eh + 42), phnum = *(const unsigned short*)(eh + 44);
@@ -666,8 +578,8 @@ static void capture_hmi_pu() {
         0x08c5c454UL, /* B1009-500-1023AJ */
         0x08c5b7c4UL, /* B1009-500-1023B */
         0x08d5be30UL, /* B1107-501-1123I */
-        0x08aa2d50UL, /* B1003-500-0947B */
-        0x08a1c9f4UL, /* B0909-500-0920E */
+        kPuB1003,     /* B1003-500-0947B */
+        kPuB0909,     /* B0909-500-0920E */
         0x08d5c614UL, /* B1107-501-1123O */
     };
     typedef void* (*CurPuFn)();
@@ -684,48 +596,63 @@ static void capture_hmi_pu() {
     }
 }
 
-/* ---------------- iDrive Map / Parcel unpacking -> cpl_hmi ---------------- */
+/* ---------------- page 410's keys, focus and visibility: Map / Parcel unpacking -> cpl_hmi ---------------- */
 typedef bmw::Map<unsigned, bmw::Variant> KeyMap;
+enum { VARIANT_BOOL = 19 };   /* a bool in a Map (page 410's visibility, B1107: "Map Variant 19") */
 typedef bmw::Delegate<bool, const KeyMap&, void, void, void> KeyHandler;
 typedef bool (*ParcelReadU8)(const bmw::Parcel*, unsigned char&);
 typedef unsigned (*ParcelAvail)(const bmw::Parcel*);
 static ParcelReadU8 g_parcel_u8 = 0;
 static ParcelAvail g_parcel_avail = 0;
+/* Four bytes big-endian as one number. */
+static unsigned be32(const unsigned char* b) {
+    return ((unsigned)b[0] << 24) | ((unsigned)b[1] << 16) | ((unsigned)b[2] << 8) | b[3];
+}
+/* A one-byte update (focus, visibility): 1 or 0, or -1 if it is not one byte or cannot be read. */
+static int parcel_flag(const bmw::Parcel& p) {
+    unsigned char b = 0;
+    if (g_parcel_u8 && g_parcel_avail && g_parcel_avail(&p) == 1 && g_parcel_u8(&p, b)) return b != 0;
+    return -1;
+}
 
-static int map_bool(const KeyMap* map, unsigned key, int* out) {
-    if (!map || reinterpret_cast<const unsigned*>(map)[1] == 0) return 0;
+/* The value at key in a non-empty map: its container, and in *type the Variant's type; 0 if there is none (*type
+ * untouched then). */
+static const unsigned* map_cell(const KeyMap* map, unsigned key, unsigned* type) {
     unsigned hash = 0;
     const unsigned char* node = static_cast<const unsigned char*>(map->getAssocAt(key, hash));
     if (!node) return 0;
     const bmw::Variant* value = reinterpret_cast<const bmw::Variant*>(node + 12);
     const unsigned* container = *reinterpret_cast<const unsigned* const*>(value);
-    if (!container || value->type() != 19) return 0;
+    if (container) *type = value->type();
+    return container;
+}
+static int map_bool(const KeyMap* map, unsigned key, int* out) {
+    if (!map || reinterpret_cast<const unsigned*>(map)[1] == 0) return 0;
+    unsigned type = 0;
+    const unsigned* container = map_cell(map, key, &type);
+    if (!container || type != VARIANT_BOOL) return 0;
     *out = reinterpret_cast<const unsigned char*>(container)[4] != 0;
     return 1;
 }
 static void key_sample(int focus, const KeyMap* map) {
     if (!sh_hmi) return;
-    unsigned values[16], valid = 0;
-    for (unsigned i = 0; i < 16; ++i) values[i] = 0;
+    unsigned values[TUI_FIELDS], valid = 0;
+    for (unsigned i = 0; i < TUI_FIELDS; ++i) values[i] = 0;
     if (map && reinterpret_cast<const unsigned*>(map)[1] != 0) {
-        for (unsigned i = 0; i < 16; ++i) {
-            unsigned hash = 0;
-            const unsigned char* node = static_cast<const unsigned char*>(map->getAssocAt(i, hash));
-            if (!node) continue;
-            const bmw::Variant* value = reinterpret_cast<const bmw::Variant*>(node + 12);
-            const unsigned* container = *reinterpret_cast<const unsigned* const*>(value);
+        for (unsigned i = 0; i < TUI_FIELDS; ++i) {
+            unsigned type = 0;
+            const unsigned* container = map_cell(map, i, &type);
             if (!container) continue;
-            unsigned type = value->type();
-            if (type == 16 || type == 19) {
-                values[i] = type == 19 ? reinterpret_cast<const unsigned char*>(container)[4] : container[1];
-                if ((i == 11 && type == 16) || ((i == 4 || i == 12 || i == 13) && type == 19)) valid |= 1u << i;
+            if (type == 16 || type == VARIANT_BOOL) {
+                values[i] = type == VARIANT_BOOL ? reinterpret_cast<const unsigned char*>(container)[4] : container[1];
+                if ((i == TUI_FIELD_KEY && type == 16) || ((i == TUI_FIELD_FOCUS || i == TUI_FIELD_DOWN || i == 13) && type == VARIANT_BOOL)) valid |= 1u << i;
             }
         }
     }
     if (!focus) sh_hmi->on_keys(values, valid);
     else {
-        int has_val = (valid & (1u << 4)) != 0;
-        sh_hmi->on_focus(has_val ? (values[4] != 0) : -1, has_val);
+        int has_val = (valid & (1u << TUI_FIELD_FOCUS)) != 0;
+        sh_hmi->on_focus(has_val ? (values[TUI_FIELD_FOCUS] != 0) : -1, has_val);
     }
 }
 static bool onKeys(void*, const KeyMap& map) { key_sample(0, &map); return false; }
@@ -736,15 +663,15 @@ static bool onVisible(void*, const KeyMap& map) {
     return false;
 }
 static bool onKeysParcel(void*, const bmw::Parcel& p) {
-    unsigned values[16], valid = 0;
-    for (unsigned i = 0; i < 16; ++i) values[i] = 0;
+    unsigned values[TUI_FIELDS], valid = 0;
+    for (unsigned i = 0; i < TUI_FIELDS; ++i) values[i] = 0;
     unsigned avail = g_parcel_avail ? g_parcel_avail(&p) : 0;
     unsigned char b[6];
     int ok = g_parcel_u8 && avail == 6;
     for (unsigned i = 0; ok && i < 6; ++i) ok = g_parcel_u8(&p, b[i]);
     if (ok) {
-        values[13] = b[0] != 0; values[12] = b[1] != 0;
-        values[11] = ((unsigned)b[2] << 24) | ((unsigned)b[3] << 16) | ((unsigned)b[4] << 8) | b[5];
+        values[13] = b[0] != 0; values[TUI_FIELD_DOWN] = b[1] != 0;
+        values[TUI_FIELD_KEY] = be32(b + 2);
         valid = 7u << 11;
     } else if (avail == 4) {
         /* Older builds (B1003-500-0947B, B0909-500-0920E) deliver TerminalUI input on action 411
@@ -753,14 +680,14 @@ static bool onKeysParcel(void*, const bmw::Parcel& p) {
         unsigned char s4[4]; unsigned k = 0;
         while (g_parcel_u8 && k < 4 && g_parcel_u8(&p, s4[k])) ++k;
         if (k == 4) {
-            unsigned type = ((unsigned)s4[0] << 24) | ((unsigned)s4[1] << 16) | ((unsigned)s4[2] << 8) | s4[3];
-            if (type == 13u || type == 14u) {
-                values[11] = type; values[12] = 1; values[13] = 0; valid = 7u << 11;
-            } else if (type == 2u || (type >= 8u && type <= 12u)) {
-                values[11] = type; values[12] = 1; values[13] = 0; valid = 7u << 11;
+            unsigned type = be32(s4);
+            if (type == CIC_KEY_ROTARY_PLUS || type == CIC_KEY_ROTARY_MINUS) {
+                values[TUI_FIELD_KEY] = type; values[TUI_FIELD_DOWN] = 1; values[13] = 0; valid = 7u << 11;
+            } else if (type == CIC_KEY_BACK || (type >= CIC_KEY_PUSH && type <= CIC_KEY_EAST)) {
+                values[TUI_FIELD_KEY] = type; values[TUI_FIELD_DOWN] = 1; values[13] = 0; valid = 7u << 11;
                 if (sh_hmi) {
                     sh_hmi->on_keys(values, valid);
-                    values[12] = 0;
+                    values[TUI_FIELD_DOWN] = 0;
                     sh_hmi->on_keys(values, valid);
                 }
                 return false;
@@ -774,15 +701,13 @@ static bool onKeysParcel(void*, const bmw::Parcel& p) {
     return false;
 }
 static bool onFocusParcel(void*, const bmw::Parcel& p) {
-    int gained = -1; unsigned char b = 0;
-    if (g_parcel_u8 && g_parcel_avail && g_parcel_avail(&p) == 1 && g_parcel_u8(&p, b)) gained = b != 0;
+    int gained = parcel_flag(p);
     if (sh_logs) sh_clog_val("focus event, gained (-1 not known)", gained);
     if (sh_hmi) sh_hmi->on_focus(gained, 0);
     return false;
 }
 static bool onVisibleParcel(void*, const bmw::Parcel& p) {
-    int vis = -1; unsigned char b = 0;
-    if (g_parcel_u8 && g_parcel_avail && g_parcel_avail(&p) == 1 && g_parcel_u8(&p, b)) vis = b != 0;
+    int vis = parcel_flag(p);
     if (sh_hmi) sh_hmi->on_visible(vis);
     return false;
 }
@@ -799,8 +724,8 @@ static bool onTuiVideoParcel(void*, const bmw::Parcel& p) {
     if (!sh_logs) return false;
     unsigned char b[16]; char hex[64];
     parcel_bytes(p, b, sizeof b, hex, sizeof hex);
-    char t[112]; unsigned k = sh_put_str(t, 0, "TUI video channel event (HmiMain's own TUI video, not ours): ");
-    k = sh_put_str(t, k, hex); t[k] = 0; sh_clog(t);
+    char t[112]; unsigned k = put_str(t, 0, "TUI video channel event (HmiMain's own TUI video, not ours): ");
+    k = put_str(t, k, hex); t[k] = 0; sh_clog(t);
     return false;
 }
 
@@ -820,6 +745,7 @@ static bool onDark(void* obj, const bmw::Parcel&) {
 /* Two sources, both in mmi.language's numbers. First what HmiMain shows its own menus in, read from its text database
  * (sh_lang_menus). If that cannot be found, the RHMI request model 431 (mmi.language), registered and read like
  * vehicle.location: its answer can be late or never come, and it is asked for from the page only. Both are logged. */
+enum { TEXTDB_LANG_AT = 4 };                 /* IHmiResourceDatabase's language byte (sh_textdb_init) */
 static unsigned long* const* sh_textdb = 0;   /* HmiMain's TextDatabaseSubsystem::m_pInstance */
 static unsigned long sh_textdb_vptr[3];       /* vptrs: the subsystem, and the two classes its database can be */
 static int sh_menu_lang = 0;                   /* the last number read there, 0 none yet */
@@ -837,9 +763,9 @@ static void sh_textdb_init(void* self) {
     unsigned long v1 = (unsigned long)dlsym(self, "_ZTV16CHmiTextDatabase");
     unsigned long v2 = (unsigned long)dlsym(self, "_ZTV19CHmiZipTextDatabase");
     if (!v1 && !v2) return;
-    sh_textdb_vptr[0] = v0 + 8;
-    sh_textdb_vptr[1] = v1 ? v1 + 8 : 0;
-    sh_textdb_vptr[2] = v2 ? v2 + 8 : 0;
+    sh_textdb_vptr[0] = v0 + VTABLE_HEAD_BYTES;
+    sh_textdb_vptr[1] = v1 ? v1 + VTABLE_HEAD_BYTES : 0;
+    sh_textdb_vptr[2] = v2 ? v2 + VTABLE_HEAD_BYTES : 0;
     sh_textdb = (unsigned long* const*)dlsym(self, "_ZN21TextDatabaseSubsystem11m_pInstanceE");
 }
 /* The language of HmiMain's menu texts as mmi.language's number: subsystem {vptr, database}, database {vptr, language
@@ -850,7 +776,7 @@ static int sh_lang_menus() {
     const unsigned long* db = (const unsigned long*)s[1];
     if (!db || ((unsigned long)db & 3) ||
         !((sh_textdb_vptr[1] && db[0] == sh_textdb_vptr[1]) || (sh_textdb_vptr[2] && db[0] == sh_textdb_vptr[2]))) return 0;
-    int n = *((const volatile unsigned char*)db + 4);
+    int n = *((const volatile unsigned char*)db + TEXTDB_LANG_AT);
     return cpl_lang_from_textdb(n, sh_textdb_vptr[2] && db[0] == sh_textdb_vptr[2]);
 }
 static void sh_lang_set(void* app, int cic) {
@@ -900,20 +826,21 @@ static bool onLanguage(void* obj, const bmw::Parcel& parcel) {
 /* HMI thread. A request can go unanswered (at CIC start the page may open before HmiMain has the value), so it is made
  * again, at least 2 s later and 12 times at most. The first is repeated as it is; from the third on the model is
  * switched off first, in case HmiMain ignores a request for one that is on. Never once a number has come. */
+enum { LANG_ASK_TRIES = 12, LANG_ASK_MS = 2000, LANG_ASK_PLAIN = 2 };
 static void sh_language_request(void* app) {
     static long last_ms = 0;
-    if (!sh_lang_model || sh_lang_seen || !app || sh_lang_tries >= 12) return;
-    long now = sh_mono_ms();
-    if (sh_lang_tries && (unsigned long)(now - last_ms) < 2000UL) return;
+    if (!sh_lang_model || sh_lang_seen || !app || sh_lang_tries >= LANG_ASK_TRIES) return;
+    long now = mono_ms();
+    if (sh_lang_tries && (unsigned long)(now - last_ms) < (unsigned long)LANG_ASK_MS) return;
     last_ms = now;
     ++sh_lang_tries;
     sh_clog_val("mmi.language: none yet, asked for, try", sh_lang_tries);
     bmw::PluginApp* a = static_cast<bmw::PluginApp*>(app);
-    if (sh_lang_tries > 2) g_vd.activate(a, DATA_LANGUAGE, false);
+    if (sh_lang_tries > LANG_ASK_PLAIN) g_vd.activate(a, DATA_LANGUAGE, false);
     g_vd.activate(a, DATA_LANGUAGE, true);
 }
 
-/* ---------------- "Phones" pages: all in libcicplay (cpl_hmi.cpp) ---------------- */
+/* ---------------- "Phones" pages: all in libcicplay (cpl_hmi_settings.inc) ---------------- */
 static bool phones(void* obj, int what) {
     if (load_hmi(obj)) sh_hmi->on_phones(obj, what);
     return true;
@@ -924,13 +851,14 @@ static bool onPhoneRow(void* obj, const bmw::Parcel& p) {
     unsigned char b[6] = {0, 0, 0, 0, 0, 0}; unsigned avail = g_parcel_avail ? g_parcel_avail(&p) : 0, n = 0;
     while (g_parcel_u8 && (avail == 4 || avail == 6) && n < avail && g_parcel_u8(&p, b[n])) ++n;
     if (n == 6) { b[0] = b[2]; b[1] = b[3]; b[2] = b[4]; b[3] = b[5]; n = 4; }
-    unsigned row = ((unsigned)b[0] << 24) | ((unsigned)b[1] << 16) | ((unsigned)b[2] << 8) | b[3];
+    unsigned row = be32(b);
     if (n != 4 || row >= CPL_PHONE_ROWS) { sh_clog_val("phones: list press not decoded, bytes", (int)avail); return true; }
     return phones(obj, CPL_PHONE_ROW + (int)row);
 }
 template <int What> static bool onPhonesFocus(void* obj, const KeyMap&) { if (sh_hmi) sh_hmi->on_phones(obj, What); return false; }
 template <int What> static bool onPhonesParcel(void* obj, const bmw::Parcel&) { if (sh_hmi) sh_hmi->on_phones(obj, What); return false; }
 
+/* ---------------- the main page opened ---------------- */
 static void sh_page_open(void* obj) {
     sh_language_request(obj);
     sh_lang_sync(obj);
@@ -944,7 +872,7 @@ static void sh_page_open(void* obj) {
 static bool onPageFocus(void* obj, const KeyMap&) { sh_page_open(obj); return false; }
 static bool onPageParcel(void* obj, const bmw::Parcel&) { sh_page_open(obj); return false; }
 
-/* ---------------- RHMI buttons & location ---------------- */
+/* ---------------- RHMI buttons, Settings rows, location ---------------- */
 static bool onConnect(void* obj, const bmw::Parcel&) {
     sh_language_request(obj);
     if (load_hmi(obj)) sh_hmi->on_connect(obj);
@@ -958,10 +886,10 @@ static bool onDisconnect(void* obj, const bmw::Parcel&) {
 static void sh_logs_toggle(void* obj) {
     if (sh_logs) {
         unlink(CPL_LOGS_ON);
-        if (!sh_file_exists(CPL_LOGS_ON)) sh_logs = 0;
+        if (!file_exists(CPL_LOGS_ON)) sh_logs = 0;
     } else {
         mkdir(CPL_LOGDIR, 0755);
-        if (sh_touch(CPL_LOGS_ON, 0)) {
+        if (touch(CPL_LOGS_ON, 0)) {
             sh_logs = 1;
             sh_clog("=== logs ON, CPPlugin " CPL_VERSION " ===");
         }
@@ -977,7 +905,7 @@ static bool onSetting(void* obj, const bmw::Parcel&) {
     sh_language_request(app);
     if (!load_hmi(app)) return true;   /* load_hmi has put the reason in the status line */
     int i = (int)((unsigned char*)obj - sh_set_obj);
-    if (i == 0) sh_logs = sh_file_exists(CPL_LOGS_ON);   /* as libcicplay does for the tick */
+    if (i == 0) sh_logs = file_exists(CPL_LOGS_ON);   /* as libcicplay does for the tick */
     if (sh_hmi_settings && sh_hmi_settings(app, i) == 1) sh_logs_toggle(app);
     return true;
 }
@@ -987,6 +915,7 @@ static bool onLocation(void*, const bmw::Parcel& parcel) {
     return true;
 }
 
+/* ---------------- the car's mileage, range and units ---------------- */
 /* Both are one unsigned number; HmiMain hands on what the car sends, always in km. */
 static bool car_number(const bmw::Parcel& parcel, int what, const char* name, int* last) {
     unsigned v = 0;
@@ -998,27 +927,29 @@ static bool car_number(const bmw::Parcel& parcel, int what, const char* name, in
 }
 static bool onMileage(void*, const bmw::Parcel& parcel) { static int last = -1; return car_number(parcel, CP_CAR_MILEAGE, "", &last); }
 /* Text, seven numbers: date, time, fuel, air pressure, temperature, consumption, distance. */
+enum { UNITS_FUEL = 2, UNITS_DISTANCE = 6, UNITS_N = 7 };
 static bool onUnits(void*, const bmw::Parcel& parcel) {
-    char t[64]; int v[7], n = 0, any = 0;
+    char t[64]; int v[UNITS_N], n = 0, any = 0;
     if (!g_vd.ok || !sh_parcel_text(parcel, t, sizeof t)) return true;
     v[0] = 0;
     for (const char* p = t; ; ++p) {
         if (*p >= '0' && *p <= '9' && v[n] < 1000) { v[n] = v[n] * 10 + (*p - '0'); any = 1; }
-        else if (any && (!*p || (*p == ',' && n < 6))) { ++n; any = 0; if (!*p) break; v[n] = 0; }
+        else if (any && (!*p || (*p == ',' && n < UNITS_N - 1))) { ++n; any = 0; if (!*p) break; v[n] = 0; }
         else return true;
     }
-    if (n != 7) return true;
-    sh_clog_val("mmi.units: fuel (2 UK, 3 US gallons, else litres)", v[2]);
-    sh_clog_val("mmi.units: distance (2 miles, else km)", v[6]);
-    if (sh_car) { sh_car(CP_CAR_UNIT_FUEL, v[2]); sh_car(CP_CAR_UNIT_DISTANCE, v[6]); }
+    if (n != UNITS_N) return true;
+    sh_clog_val("mmi.units: fuel (2 UK, 3 US gallons, else litres)", v[UNITS_FUEL]);
+    sh_clog_val("mmi.units: distance (2 miles, else km)", v[UNITS_DISTANCE]);
+    if (sh_car) { sh_car(CP_CAR_UNIT_FUEL, v[UNITS_FUEL]); sh_car(CP_CAR_UNIT_DISTANCE, v[UNITS_DISTANCE]); }
     return true;
 }
 static bool onRange(void*, const bmw::Parcel& parcel) { static int last = -1; return car_number(parcel, CP_CAR_RANGE, "vehicle.tankrange", &last); }
 
+/* ---------------- handlers put in: keys, focus, visibility, pages; data models ---------------- */
 static void key_handlers(bmw::PluginApp* app) {
     typedef void (*AddMap)(bmw::PluginApp*, unsigned, const KeyHandler&);
     typedef void (*AddMapSub)(bmw::PluginApp*, unsigned, unsigned, const KeyHandler&);
-    void* self = dlopen(0, 2);
+    void* self = dlopen(0, RTLD_NOW);
     if (self) {
         g_parcel_u8 = (ParcelReadU8)dlsym(self, "_ZNK3bmw6Parcel9readUInt8ERh");
         g_parcel_avail = (ParcelAvail)dlsym(self, "_ZNK3bmw6Parcel9dataAvailEv");
@@ -1072,21 +1003,20 @@ static void key_handlers(bmw::PluginApp* app) {
 }
 
 static void location_init(bmw::PluginApp* app) {
-    void* self = dlopen(0, 2);
+    void* self = dlopen(0, RTLD_NOW);
     AddDataUpdateHandler addh = 0;
     if (self) {
         addh = (AddDataUpdateHandler)dlsym(self, "_ZN3bmw9PluginApp20addDataUpdateHandlerEjRKNS_8DelegateIbRKNS_6ParcelEvvvEE");
         g_vd.activate = (ActivateDataUpdate)dlsym(self, "_ZN3bmw9PluginApp18activateDataUpdateEjb");
         g_vd.read = (ReadWString)dlsym(self, "_ZNK3bmw6Parcel11readWStringERNS_11BasicStringItEE");
         g_vd.ctor = (WStringFn)dlsym(self, "_ZN3bmw11BasicStringItEC1Ev");
-        g_vd.dtor = (WStringFn)dlsym(self, "_ZN3bmw11BasicStringItED1Ev");
         g_vd.c_str = (WStringCStr)dlsym(self, "_ZNK3bmw11BasicStringItE5c_strEv");
         sh_read_u32 = (ReadU32)dlsym(self, "_ZNK3bmw6Parcel10readUInt32ERj");
         sh_wide_init(self);
         sh_textdb_init(self);
         sh_list_init(self);
     }
-    if (addh && g_vd.activate && g_vd.read && g_vd.ctor && g_vd.dtor && g_vd.c_str) {
+    if (addh && g_vd.activate && g_vd.read && g_vd.ctor && sh_wide_dtor && g_vd.c_str) {
         Handler h; h.object = app; h.stub = &onLocation;
         addh(app, DATA_LOCATION, h);
         g_vd.ok = 1;
@@ -1111,7 +1041,7 @@ static void location_init(bmw::PluginApp* app) {
 /* ---------------- HmiMain's voice-key handler, remembered before another plugin hooks it ---------------- */
 /* AAPlugin hooks the voice key at its first Connect (autoconnect, ~10 s after its create) and keeps it; a CarPlay
  * session (wireless: well after that) then finds AAPlugin's hook in the entry and needs HmiMain's handler from
- * CPL_PTT_STOCK to go in front of it (cpl_hmi.cpp mfl_btn_install). The entry is read at create, where nothing has
+ * CPL_PTT_STOCK to go in front of it (cpl_hmi_buttons.inc mfl_btn_install). The entry is read at create, where nothing has
  * hooked it yet (only a value in HmiMain's text is kept), and the file is written from the auto-open thread (no file
  * I/O on the HMI thread for it). Nothing is written to HmiMain; libcicplay checks the handler with ptt_scan before
  * using it. */
@@ -1119,8 +1049,8 @@ static const unsigned long* g_ptt_vt = 0;
 static unsigned long g_ptt_h = 0;
 static void ptt_stock_capture(void* self) {
     const unsigned long* vt = self ? (const unsigned long*)dlsym(self, CPL_PTT_VTABLE_SYM) : 0;
-    unsigned long h = vt ? vt[8] : 0;                       /* vtable symbol + 32 bytes */
-    if (vt && stock_code_ptr(h)) { g_ptt_vt = vt; g_ptt_h = h; }
+    unsigned long h = vt ? vt[PROP_HANDLER_SLOT] : 0;                       /* vtable symbol + 32 bytes */
+    if (vt && hmi_code_ptr(h)) { g_ptt_vt = vt; g_ptt_h = h; }
 }
 static int ptt_stock_write() {
     if (!g_ptt_vt) return 1;
@@ -1130,25 +1060,26 @@ static int ptt_stock_write() {
     return 1;
 }
 
-/* ---------------- early-boot nosvs.on + auto-open thread ---------------- */
+/* ---------------- early-boot nosvs.on ---------------- */
 /* Runs at ~9-10 s after boot (before the auto-open thread's wait and well before iSpeech starts). */
+enum { NOSVS_WAIT_MS = 10000 };
 static void nosvs_apply() {
-    if (!sh_file_exists(CPL_NOSVS_ON)) return;
-    if (!sh_file_exists(CPL_AUXSRC)) { sh_clog("nosvs.on: auxsrc not on the CIC"); return; }
+    if (!file_exists(CPL_NOSVS_ON)) return;
+    if (!file_exists(CPL_AUXSRC)) { sh_clog("nosvs.on: auxsrc not on the CIC"); return; }
     int pid = spawnl(P_NOWAIT, CPL_AUXSRC, CPL_AUXSRC, "nosvs", (char*)0);
     if (pid <= 0) { sh_clog_val("nosvs.on: auxsrc nosvs spawn failed, pid", pid); return; }
     sh_clog_val("nosvs.on: auxsrc nosvs spawned, pid", pid);
-    long t0 = sh_mono_ms();
+    long t0 = mono_ms();
     int st = -1;
     while (!g_ao_quit) {
         int r = waitpid(pid, &st, WNOHANG);
         if (r == pid) {
             sh_clog_val("nosvs.on: auxsrc nosvs status", st);
-            sh_clog_val("nosvs.on: auxsrc nosvs ms", (int)(sh_mono_ms() - t0));
+            sh_clog_val("nosvs.on: auxsrc nosvs ms", (int)(mono_ms() - t0));
             return;
         }
         if (r < 0) { sh_clog("nosvs.on: waitpid failed"); return; }
-        if (sh_mono_ms() - t0 > 10000L) { sh_clog("nosvs.on: auxsrc nosvs did not end in 10 s"); return; }
+        if (mono_ms() - t0 > NOSVS_WAIT_MS) { sh_clog("nosvs.on: auxsrc nosvs did not end in 10 s"); return; }
         struct timespec ts = { 0, 100000000L };
         nanosleep(&ts, 0);
     }
@@ -1170,15 +1101,15 @@ enum { EARLY_NOT_ASKED, EARLY_REQUESTED, EARLY_RUNNING, EARLY_FAILED };
 static int sh_usb_logged = 0;
 static void early_log(const char* code_text, int a, const char* b_tag, int b) {
     if (!sh_logs) return;
-    char m[200]; unsigned n = sh_put_str(m, 0, code_text);
-    if (a >= 0) n = sh_put_int(m, n, a);
-    if (b_tag) { n = sh_put_str(m, n, b_tag); n = sh_put_int(m, n, b); }
+    char m[200]; unsigned n = put_str(m, 0, code_text);
+    if (a >= 0) n = put_int(m, n, a);
+    if (b_tag) { n = put_str(m, n, b_tag); n = put_int(m, n, b); }
     m[n] = 0;
     sh_clog(m);
 }
 /* io-usb's device seen for the first time (each second of the auto-open thread until libcicplay is loaded). */
 static void early_usb_seen() {
-    if (sh_usb_logged || !sh_file_exists(CPL_IO_USB)) return;
+    if (sh_usb_logged || !file_exists(CPL_IO_USB)) return;
     sh_usb_logged = 1;
     early_log("[cpl.iousb.up] io-usb up", -1, 0, 0);
 }
@@ -1208,7 +1139,7 @@ static int early_find(int fd, unsigned* index, unsigned* requested, unsigned* st
 }
 /* EARLY_REQUESTED: the run request was written (the only case in which the auto-open thread shortens its wait). */
 static int early_request() {
-    if (sh_file_exists(CPL_AUTO_OFF) || sh_file_exists(CPL_AUTO_MARK)) {
+    if (file_exists(CPL_AUTO_OFF) || file_exists(CPL_AUTO_MARK)) {
         early_log("[cpl.iousb.not_asked] early io-usb: not asked, Auto-open is off", -1, 0, 0);
         return EARLY_NOT_ASKED;
     }
@@ -1232,24 +1163,25 @@ static int early_request() {
         const char* what = said; while (*what && *what != ' ') ++what;
         char m[160]; unsigned n = 0;
         for (const char* p = said; p < what; ++p) m[n++] = *p;
-        n = sh_put_str(m, n, " early io-usb: " CPL_STARTER_PKG " index "); n = sh_put_int(m, n, (int)idx);
-        n = sh_put_str(m, n, " state "); n = sh_put_int(m, n, (int)state); n = sh_put_str(m, n, what); m[n] = 0;
+        n = put_str(m, n, " early io-usb: " CPL_STARTER_PKG " index "); n = put_int(m, n, (int)idx);
+        n = put_str(m, n, " state "); n = put_int(m, n, (int)state); n = put_str(m, n, what); m[n] = 0;
         early_log(m, e, 0, 0);
     }
     return r;
 }
 
+/* ---------------- the auto-open thread (ao_thread) and the last automatic start's marker ---------------- */
 /* The marker of an automatic start that the last CIC run did not finish (cpl_paths.h). 1: taken for a crash, the marker
  * stays and Auto-open is off. 0: no marker, or the first one cut short: it is taken away and Auto-open goes on.
  * CPL_AUTO_RETRY is on the HDD before the marker goes: cut short in between, the next CIC start finds both, so off. */
 static int sh_auto_crash() {
     static int judged = 0;
-    if (!sh_file_exists(CPL_AUTO_MARK)) return 0;
+    if (!file_exists(CPL_AUTO_MARK)) return 0;
     if (judged) return 1;
     judged = 1;
     if (auto_mark_core_new()) { sh_clog("[cpl.auto.crash] auto-open: HmiMain crashed during the last automatic start -> off"); return 1; }
-    if (sh_file_exists(CPL_AUTO_RETRY)) { sh_clog("[cpl.auto.unfinished] auto-open: two automatic starts in a row did not finish -> off"); return 1; }
-    if (!sh_touch(CPL_AUTO_RETRY, 1) || unlink(CPL_AUTO_MARK) != 0) {
+    if (file_exists(CPL_AUTO_RETRY)) { sh_clog("[cpl.auto.unfinished] auto-open: two automatic starts in a row did not finish -> off"); return 1; }
+    if (!touch(CPL_AUTO_RETRY, 1) || unlink(CPL_AUTO_MARK) != 0) {
         sh_clog_val("[cpl.auto.retry_failed] auto-open: autostart.run not replaced -> off, errno", errno);
         return 1;
     }
@@ -1283,7 +1215,7 @@ static void* ao_thread(void*) {
         }
         if (sh_hmi) break;
         int crash = sh_auto_crash();
-        int off = sh_file_exists(CPL_AUTO_OFF);
+        int off = file_exists(CPL_AUTO_OFF);
         early_usb_seen();
         /* Not only once io-usb is up: loading takes about 2 s while the CIC starts, and is done by then. Its loop waits
            for io-usb. */
@@ -1303,12 +1235,13 @@ static void* ao_thread(void*) {
 
 } /* anonymous namespace */
 
+/* ---------------- the plugin's entry points: cpl_create, cpl_destroy, pluginAppInfo ---------------- */
 extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
                             const bmw::Bundle& dependencies, const bmw::Bundle& parameters) {
     if (!name || !*name) return 0;
     bmw::PluginApp* app = new bmw::PluginApp(dispatcher, bmw::BasicString<char>(name), dependencies, parameters);
     if (!app) return 0;
-    sh_logs = sh_file_exists(CPL_LOGS_ON);
+    sh_logs = file_exists(CPL_LOGS_ON);
     if (sh_logs) mkdir(CPL_LOGDIR, 0755);   /* not there before the first Connect: the lines below would be lost */
     sh_add(app, ACTION_CONNECT, &onConnect);
     sh_add(app, ACTION_DISCONNECT, &onDisconnect);
@@ -1329,7 +1262,7 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     sh_add(app, ACTION_PAIR_NO, &onPhones<CPL_PAIR_NO>);
     sh_add(app, ACTION_ADD_NEXT, &onPhones<CPL_ADD_NEXT>);
     key_handlers(app);
-    ptt_stock_capture(dlopen(0, 2));
+    ptt_stock_capture(dlopen(0, RTLD_NOW));
     location_init(app);
     sh_hmi_tid = pthread_self();
     sh_ui_ready = (pthread_mutex_init(sh_ui_mtx, 0) == 0);
@@ -1347,8 +1280,8 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     sh_app = app;
     capture_hmi_pu();
     g_ao_quit = 0;
-    sh_spawn(&lang_thread);
-    sh_spawn(&ao_thread);     /* runs nosvs_apply(), then sleeps CPL_AUTO_DELAY_S */
+    spawn(&lang_thread);
+    spawn(&ao_thread);     /* runs nosvs_apply(), then sleeps CPL_AUTO_DELAY_S */
     return app;
 }
 

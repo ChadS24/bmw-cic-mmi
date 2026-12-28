@@ -27,6 +27,7 @@
  * here is built with refs = -1 in our own static buffer: HmiMain copies it and never keeps or frees ours. */
 #include "cpl_meta_hmi.h"
 #include "cpl_meta.h"
+#include "cpl_utf8.h"   /* cpl_meta_utf16 */
 
 /* A namespace of its own: cpl_hmi.cpp includes this file after its anonymous namespace, whose names (kExecVptr...)
  * would otherwise meet these. */
@@ -682,16 +683,8 @@ unsigned cpl_meta_utf16(const char* s, unsigned short* out, unsigned cap) {
     unsigned n = 0;
     const unsigned char* p = (const unsigned char*)(s ? s : "");
     while (*p && n + 1 < cap) {
-        unsigned c = *p, need = 0, cp = 0;
-        if (c < 0x80) { cp = c; need = 0; }
-        else if ((c & 0xe0) == 0xc0) { cp = c & 0x1f; need = 1; }
-        else if ((c & 0xf0) == 0xe0) { cp = c & 0x0f; need = 2; }
-        else if ((c & 0xf8) == 0xf0) { cp = c & 0x07; need = 3; }
-        else { out[n++] = '?'; ++p; continue; }
-        ++p;
-        unsigned k = 0;
-        for (; k < need && (*p & 0xc0) == 0x80; ++k, ++p) cp = (cp << 6) | (*p & 0x3f);
-        if (k < need || cp > 0xffff || (cp >= 0xd800 && cp <= 0xdfff)) cp = '?';
+        unsigned low, cp = cpl_utf8_next(&p, &low);
+        if (!cpl_utf8_bmp(cp)) cp = '?';       /* low not looked at: a character written too long is taken as it is */
         out[n++] = (unsigned short)cp;
     }
     out[n] = 0;
