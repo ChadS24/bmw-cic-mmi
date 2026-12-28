@@ -141,20 +141,13 @@ static void btn_cfg_on_err(void*, unsigned line_no, int err, const char* key, co
 static void buttons_load() {
     cpl_buttons_defaults(&g_btn_cfg);
     g_btn_cfg_init = 1;
-    int fd = open(CPL_BUTTONS_TXT, O_RDONLY, 0);
-    if (fd < 0) {
+    static char buf[8192];
+    int got = read_small(CPL_BUTTONS_TXT, buf, sizeof buf, SMALL_NUL | SMALL_ALL);
+    if (got < 0) {
         if (g_logs) clog("buttons: defaults (no " CPL_BUTTONS_TXT ")");
         return;
     }
-    static char buf[8192];
-    unsigned total = 0;
-    while (total + 1 < sizeof buf) {
-        int r = read(fd, buf + total, (unsigned)(sizeof buf - 1 - total));
-        if (r <= 0) break;
-        total += (unsigned)r;
-    }
-    close(fd);
-    buf[total] = 0;
+    unsigned total = (unsigned)got;
     CplButtonParseStats st;
     cpl_buttons_parse(buf, total, &g_btn_cfg, &st, &btn_cfg_on_err, 0);
     if (g_logs) {

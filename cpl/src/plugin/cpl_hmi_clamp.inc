@@ -57,11 +57,8 @@ static int pause_playing_locked(int allow_unknown) {
 }
 /* offdelay.txt: at each Connect and Disconnect, and when the hook goes in. */
 static void clamp_delay_load() {
-    char b[16]; int n = 0;
-    int fd = open(CPL_OFF_DELAY_TXT, O_RDONLY, 0);
-    if (fd >= 0) { n = read(fd, b, sizeof b - 1); close(fd); }
-    b[n > 0 ? n : 0] = 0;
-    int s = cpl_clamp_delay_s(fd >= 0 && n > 0 ? b : 0, CPL_OFF_DELAY_DEFAULT_S, CPL_OFF_DELAY_MAX_S);
+    char b[16]; int n = read_small(CPL_OFF_DELAY_TXT, b, sizeof b, SMALL_NUL);
+    int s = cpl_clamp_delay_s(n > 0 ? b : 0, CPL_OFF_DELAY_DEFAULT_S, CPL_OFF_DELAY_MAX_S);
     if (g_clamp_delay_ms != s * 1000L) clog_val("Clamp R: disconnect delay (s)", s);
     g_clamp_delay_ms = s * 1000L;
 }

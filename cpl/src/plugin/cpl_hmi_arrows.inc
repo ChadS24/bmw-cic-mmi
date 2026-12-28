@@ -288,10 +288,7 @@ static int hud_peek(int fd, unsigned long at, void* to, unsigned n) {
 #define CPL_HUD_SCAN_TXT CPL_DIR "/hudscan.txt"
 static int hud_scan_save(unsigned long at) {
     char w[10]; unsigned n = put_hex(w, 0, at); w[n++] = '\n';
-    int f = open(CPL_HUD_SCAN_TXT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (f < 0) return 0;
-    int ok = write(f, w, n) == (int)n; fsync(f); close(f);
-    return ok && rename(CPL_HUD_SCAN_TXT ".new", CPL_HUD_SCAN_TXT) == 0;
+    return save_small(CPL_HUD_SCAN_TXT, CPL_HUD_SCAN_TXT ".new", w, (int)n);
 }
 static int hud_open_as(int pid) {
     char p[32]; unsigned n = put_str(p, 0, "/proc/"); n = put_int(p, n, pid); n = put_str(p, n, "/as"); p[n] = 0;
@@ -346,10 +343,9 @@ static void* hud_look_thread(void*) {
      * is read whole and checked. An object that lies across two pieces is found by its first word, which is in one. */
     unsigned misses = 0, pieces = 0; unsigned long from = 0, hint = HUD_SCAN_TYPICAL; int hint_file = 0, scanned = 0;
     if (fd >= 0 && !found) {
-        char t[16]; int f = open(CPL_HUD_SCAN_TXT, O_RDONLY), got = f < 0 ? 0 : read(f, t, sizeof t);
-        if (f >= 0) {
-            close(f);
-            if (hud_scan_hint_from(t, got < 0 ? 0 : got, HUD_SCAN_LO, HUD_SCAN_HI, &hint)) hint_file = 1;
+        char t[16]; int got = read_small(CPL_HUD_SCAN_TXT, t, sizeof t, 0);
+        if (got >= 0) {
+            if (hud_scan_hint_from(t, got, HUD_SCAN_LO, HUD_SCAN_HI, &hint)) hint_file = 1;
             else clog("cluster arrows: " CPL_HUD_SCAN_TXT " ignored (want 8 hex digits, an address BMW's object can be at): the look begins where it usually is");
         }
         HudScan s; hud_scan_begin(&s, HUD_SCAN_LO, HUD_SCAN_HI, HUD_SCAN_PIECE, hint);
@@ -769,11 +765,10 @@ static void hud_install(void* self) {
     g_hud_junction = ok && file_exists(CPL_JUNCTION_ON);
     if (g_hud_junction) clog("cluster arrows: the junction's other roads with a turn (junction.on)");
     if (g_hud_lanes) {                                     /* where in BMW's lane area: lanes.txt, else as read (hud_arrow.h) */
-        char b[48]; int fd = open(CPL_LANES_TXT, O_RDONLY, 0), got = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
-        if (fd >= 0) close(fd);
+        char b[48]; int got = read_small(CPL_LANES_TXT, b, sizeof b, SMALL_NUL);
         HudLaneBox box = HUD_LANE_BOX;
         g_hud_lane_user = 0;
-        if (got > 0) { b[got] = 0; if (hud_lane_box_from(b, &box)) g_hud_lane_user = 1; else clog("cluster lanes: " CPL_LANES_TXT " ignored: want \"x y width height\""); }
+        if (got > 0) { if (hud_lane_box_from(b, &box)) g_hud_lane_user = 1; else clog("cluster lanes: " CPL_LANES_TXT " ignored: want \"x y width height\""); }
         g_hud_lane_base = g_hud_lane_box = box;             /* moved to the display in use at the look and in the tick (hud_shape) */
         char t[100]; unsigned n = put_str(t, 0, "cluster lanes: on, box "); n = put_int(t, n, box.x); t[n++] = ' '; n = put_int(t, n, box.y);
         t[n++] = ' '; n = put_int(t, n, box.w); t[n++] = ' '; n = put_int(t, n, box.h); t[n] = 0; clog(t);

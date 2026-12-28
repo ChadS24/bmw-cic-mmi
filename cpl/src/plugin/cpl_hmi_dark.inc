@@ -177,18 +177,14 @@ static void dark_tick(long now) {
 }
 /* The saved choice (CPL_DARK_TXT; none or unreadable: never). */
 static int dark_file() {
-    char t[16]; int f = open(CPL_DARK_TXT, O_RDONLY), n = f < 0 ? 0 : read(f, t, sizeof t);
-    if (f >= 0) close(f);
+    char t[16]; int n = read_small(CPL_DARK_TXT, t, sizeof t, 0);
     return dark_mode_of(t, n < 0 ? 0 : n);
 }
 /* Written beside the old one first: a power cut leaves one or the other. */
 static int dark_save(int mode) {
-    const char* w = dark_word(mode); int n = 0, ok;
+    const char* w = dark_word(mode); int n = 0;
     while (w[n]) ++n;
-    int f = open(CPL_DARK_TXT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (f < 0) return 0;
-    ok = write(f, w, n) == n; fsync(f); close(f);
-    return ok && rename(CPL_DARK_TXT ".new", CPL_DARK_TXT) == 0;
+    return save_small(CPL_DARK_TXT, CPL_DARK_TXT ".new", w, n);
 }
 /* The choice as it is saved now. Without a session, and in one that began with never (the phone was not offered a dark
  * look), it counts from the next Connect (dark_install reads it then). */

@@ -173,6 +173,31 @@ static int touch(const char* p, int sync) {
     if (sync) { if (write(f, "1\n", 2) != 2) { close(f); return 0; } fsync(f); }
     close(f); return 1;
 }
+/* A small file read into buf: -1 when it does not open, else the bytes read (a read error ends the reading: what came
+ * before it stands; none at all is 0). SMALL_NUL: at most cap - 1 bytes and a 0 after them; else up to cap, no 0.
+ * One read, or with SMALL_ALL reads until the end of the file, an error or a full buffer. */
+enum { SMALL_NUL = 1, SMALL_ALL = 2 };
+static int read_small(const char* path, char* buf, unsigned cap, int how) {
+    int f = open(path, O_RDONLY, 0);
+    if (f < 0) return -1;
+    unsigned n = 0, max = how & SMALL_NUL ? cap - 1 : cap;
+    while (n < max) {
+        int r = read(f, buf + n, max - n);
+        if (r <= 0) break;
+        n += (unsigned)r;
+        if (!(how & SMALL_ALL)) break;
+    }
+    close(f);
+    if (how & SMALL_NUL) buf[n] = 0;
+    return (int)n;
+}
+/* Written beside the old one first (tmp, then renamed to path): a power cut leaves one or the other. 1: saved. */
+static int save_small(const char* path, const char* tmp, const char* data, int n) {
+    int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (f < 0) return 0;
+    int ok = write(f, data, n) == n; fsync(f); close(f);
+    return ok && rename(tmp, path) == 0;
+}
 static const char* snap(const char* src, char* buf, unsigned int cap) { copy_str(buf, src, cap); return buf; }
 
 /* ---------------- logging: only while logs.on exists ---------------- */
