@@ -14,6 +14,7 @@
 #ifndef CPL_HUD_ARROW_H
 #define CPL_HUD_ARROW_H
 #include "hmi_object.h"
+#include "cpl_utf8.h"   /* hud_utf16 */
 /* The terminal's FBlock, the operation the drawing commands go with (6, start with result) and the functions above. */
 enum { HUD_FBLOCK = 0x82, HUD_OP_START_RESULT = 6,
        HUD_FKT_SHOW = 0x204, HUD_FKT_SWITCH = 0x20e, HUD_FKT_TEXT = 0x210, HUD_FKT_COLOUR = 0x21b, HUD_FKT_POLYGON = 0x21d,
@@ -451,14 +452,8 @@ static int hud_utf16(const char* s, unsigned short* to, int max) {
     const unsigned char* p = (const unsigned char*)s;
     int n = 0;
     while (*p && n < max) {
-        unsigned c = *p++, need = 0, min = 0;
-        if (c >= 0xf0 && c < 0xf8) { c &= 0x07; need = 3; min = 0x10000; }
-        else if (c >= 0xe0 && c < 0xf0) { c &= 0x0f; need = 2; min = 0x800; }
-        else if (c >= 0xc0 && c < 0xe0) { c &= 0x1f; need = 1; min = 0x80; }
-        else if (c >= 0x80) c = '?';                   /* a continuation byte on its own, or 0xf8.. */
-        unsigned i = 0;
-        for (; i < need && (*p & 0xc0) == 0x80; ++i) c = c << 6 | (*p++ & 0x3f);
-        if (i < need || (need && c < min) || c > 0xffff || (c >= 0xd800 && c < 0xe000)) c = '?';
+        unsigned low, c = cpl_utf8_next(&p, &low);
+        if (c < low || !cpl_utf8_bmp(c)) c = '?';
         if (c == '\t' || c == 0xa0) c = ' ';
         else if (c < 0x20 || c == 0x7f) c = '?';
         to[n++] = (unsigned short)c;

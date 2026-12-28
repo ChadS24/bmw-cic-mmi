@@ -45,6 +45,7 @@
 #ifndef CPL_KOMBI_LIST_H
 #define CPL_KOMBI_LIST_H
 #include "cpl_paths.h"   /* CPL_PV_CALL_* */
+#include "cpl_utf8.h"    /* kl_text */
 
 /* No C library here: the plugin's car build has none of its headers. */
 enum { KL_END_ROW = 0xffff, KL_END_BYTE = 255 };   /* the end row's number and its bytes (above) */
@@ -81,17 +82,8 @@ static unsigned kl_text(unsigned short* out, const char* utf8) {
     unsigned n = 0;
     const unsigned char* s = (const unsigned char*)utf8;
     while (s && *s && n < KL_TEXT_MOST) {
-        unsigned c = *s++, more = 0, cp = c, low = 0;
-        if (c < 0x80) {}
-        else if ((c & 0xe0) == 0xc0) { more = 1; cp = c & 0x1f; low = 0x80; }
-        else if ((c & 0xf0) == 0xe0) { more = 2; cp = c & 0x0f; low = 0x800; }
-        else if ((c & 0xf8) == 0xf0) { more = 3; cp = c & 0x07; low = 0x10000; }
-        else cp = 0xffffffffu;                         /* a byte that starts nothing */
-        for (; more && cp != 0xffffffffu; --more) {
-            if ((*s & 0xc0) != 0x80) { cp = 0xffffffffu; break; }
-            cp = cp << 6 | (*s++ & 0x3f);
-        }
-        if (cp == 0xffffffffu || cp < low || cp > 0xffff || (cp >= 0xd800 && cp <= 0xdfff)) cp = '?';
+        unsigned low, cp = cpl_utf8_next(&s, &low);
+        if (cp < low || !cpl_utf8_bmp(cp)) cp = '?';
         if (cp < 0x20 || cp == 0x7f) cp = ' ';
         out[n++] = (unsigned short)cp;
     }
