@@ -118,6 +118,16 @@ static int dspload_run(const char* mode) {
     g_dspload_pid = pid;
     return dspload_wait();
 }
+/* dspload linked / release, which end at once: up to 40 x 50 ms (2 s). Its wait status, -1 not started or not ended
+ * (a waitpid that fails is polled again until the 40 are done). Not kept in g_dspload_pid: one that has not ended
+ * is not waited for again. */
+enum { DSPLOAD_QUICK_POLLS = 40, DSPLOAD_QUICK_POLL_NS = 50000000 };
+static int dspload_quick(const char* mode) {
+    int pid = spawnl(P_NOWAIT, CPL_DSPLOAD, CPL_DSPLOAD, mode, CPL_DSP_IMG, (char*)0);
+    int st = -1;
+    if (pid > 0) { for (int i = 0; i < DSPLOAD_QUICK_POLLS && waitpid(pid, &st, WNOHANG) != pid; ++i) { struct timespec t = {0, DSPLOAD_QUICK_POLL_NS}; nanosleep(&t, 0); } }
+    return st;
+}
 static int dsp_patch_ensure() {
     if (!file_exists(CPL_DSPLOAD)) { clog("dspload missing (run the installer)"); return 0; }
     if (g_dspload_pid) {
@@ -126,10 +136,8 @@ static int dsp_patch_ensure() {
         if (g_dspload_pid) { clog("DSP patch: it still runs, none is started beside it"); return 0; }
         g_dsp_stale = st != 0;
     }
-    int pid = spawnl(P_NOWAIT, CPL_DSPLOAD, CPL_DSPLOAD, "linked", CPL_DSP_IMG, (char*)0);
-    int st = -1;
-    if (pid > 0) { for (int i = 0; i < 40 && waitpid(pid, &st, WNOHANG) != pid; ++i) { struct timespec t = {0, 50000000}; nanosleep(&t, 0); } }
-    if (pid > 0 && st == 0 && !g_dsp_stale) { clog("DSP patch already linked"); return 1; }
+    int st = dspload_quick("linked");
+    if (st == 0 && !g_dsp_stale) { clog("DSP patch already linked"); return 1; }
     if (!file_exists(CPL_DSP_IMG)) { clog("DSP image missing (run the installer)"); return 0; }
     int other = foreign_live();
     if (other) { clog_val("DSP patch not linked: a cicaalive that is not ours runs, pid", other); return 0; }
@@ -150,9 +158,7 @@ static int dsp_patch_ensure() {
  * does. A link to another image is left alone (dspload checks that it is ours). */
 static void dsp_release() {
     if (!file_exists(CPL_AA_DSP_IMG) || !file_exists(CPL_DSPLOAD)) return;
-    int pid = spawnl(P_NOWAIT, CPL_DSPLOAD, CPL_DSPLOAD, "release", CPL_DSP_IMG, (char*)0);
-    int st = -1;
-    if (pid > 0) { for (int i = 0; i < 40 && waitpid(pid, &st, WNOHANG) != pid; ++i) { struct timespec t = {0, 50000000}; nanosleep(&t, 0); } }
+    int st = dspload_quick("release");
     clog_val("Android Auto installed: DSP link given back, status", st);
 }
 /* ---- AuxIn's input (auxsrc dec2), apnnav.on, decoder 3 ---- */
