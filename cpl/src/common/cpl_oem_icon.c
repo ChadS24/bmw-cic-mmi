@@ -3,10 +3,12 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "cp_log.h"
 
@@ -123,26 +125,39 @@ int cpl_oem_icon_parse_png(const uint8_t *data, size_t len, int *width, int *hei
 static uint8_t *read_file_bounded(const char *path, size_t max_bytes, size_t *out_len,
                                   const char **err)
 {
+    /* Opened first and then checked, so what is checked is what is read: no other file can take the name in between
+     * (CodeQL cpp/toctou-race-condition). Without waiting: a pipe or device in its place would make a plain open wait
+     * with the session's start held; O_NONBLOCK does nothing to a regular file's reads. */
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) {
+        if (err)
+            *err = errno == ENOENT ? "stat failed" : "open failed";
+        return NULL;
+    }
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (fstat(fd, &st) != 0) {
+        close(fd);
         if (err)
             *err = "stat failed";
         return NULL;
     }
     if (!S_ISREG(st.st_mode)) {
+        close(fd);
         if (err)
             *err = "not a regular file";
         return NULL;
     }
     if (st.st_size <= 0 || (uint64_t)st.st_size > (uint64_t)max_bytes) {
+        close(fd);
         if (err)
             *err = st.st_size <= 0 ? "empty file" : "file exceeds max OEM icon size";
         return NULL;
     }
 
     size_t want = (size_t)st.st_size;
-    FILE *f = fopen(path, "rb");
+    FILE *f = fdopen(fd, "rb");
     if (!f) {
+        close(fd);
         if (err)
             *err = "fopen failed";
         return NULL;
