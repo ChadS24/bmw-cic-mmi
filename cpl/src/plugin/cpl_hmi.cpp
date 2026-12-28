@@ -173,11 +173,7 @@ static int touch(const char* p, int sync) {
     if (sync) { if (write(f, "1\n", 2) != 2) { close(f); return 0; } fsync(f); }
     close(f); return 1;
 }
-static const char* snap(const char* src, char* buf, unsigned int cap) {
-    unsigned int i = 0;
-    if (src) for (; i + 1 < cap && src[i]; ++i) buf[i] = src[i];
-    buf[i] = 0; return buf;
-}
+static const char* snap(const char* src, char* buf, unsigned int cap) { copy_str(buf, src, cap); return buf; }
 
 /* ---------------- logging: only while logs.on exists ---------------- */
 #include "log_turn.h"

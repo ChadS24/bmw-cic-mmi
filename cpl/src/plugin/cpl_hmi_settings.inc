@@ -153,7 +153,6 @@ static int g_ph_n;              /* how many of g_ph are phones */
 static char g_ph_mac[sizeof ((bt_phone*)0)->mac];       /* the phone whose page is open */
 
 #define PHONE_TEXT_MAX (BT_PHONE_NAME + 64)   /* a name and the texts around it */
-static int phone_same(const char* a, const char* b) { while (*a && *a == *b) { ++a; ++b; } return *a == *b; }
 static unsigned put_phone(char* t, unsigned n, const bt_phone& p) {
     if (p.name[0]) return put_str(t, n, p.name);
     n = put_str(t, n, CPL_MSG_PHONE_NONAME);
@@ -186,7 +185,7 @@ static void phones_show(void* app) {
 }
 static const bt_phone* phone_chosen() {
     phones_read();
-    for (int i = 0; i < g_ph_n; ++i) if (phone_same(g_ph[i].mac, g_ph_mac)) return &g_ph[i];
+    for (int i = 0; i < g_ph_n; ++i) if (str_eq(g_ph[i].mac, g_ph_mac)) return &g_ph[i];
     return 0;
 }
 /* What the last press on the Phone page could not do: said in that button's own text, the page has no other line. */
