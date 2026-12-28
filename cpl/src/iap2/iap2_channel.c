@@ -16,7 +16,10 @@
 #define MAX_PENDING_FRAMES 64
 #define MAX_PENDING_FRAME_BYTES 1048576
 #define RECEIVE_CHUNK_BYTES 8192
-#define RECEIVE_POLL_MS 100
+/* The longest the pump waits in read() when no link timer is due sooner. A command queued meanwhile
+ * (iap2_channel_send) is only seen when that read returns, so this is also the longest a command
+ * waits for the phone to say nothing: 10 ms. At 100 it was about 50 ms on average, on every link. */
+#define RECEIVE_POLL_MS 10
 #define HEX_DUMP_BYTES 96
 
 struct command {
