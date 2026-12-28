@@ -492,7 +492,9 @@ static void tilt_release(const char* why) {
     g_tilt_key = 0;
     int rc = g_cp_input ? g_cp_input(CICPLAY_IN_TILT, 0, 0) : -1;
     if (!g_logs) return;
-    char b[80]; unsigned n = put_str(b, 0, "tilt released ("); n = put_str(b, n, why); n = put_str(b, n, "), rc"); b[n] = 0; clog_val(b, rc);
+    /* why is cut to what fits: "), rc" and the NUL always have room. */
+    char b[80]; unsigned n = put_str(b, 0, "tilt released ("); n = put_cap(b, n, sizeof b - 5, why); n = put_str(b, n, "), rc");
+    b[n] = 0; clog_val(b, rc);
 }
 static void tui_keys_release(const char* why);
 /* Down tilts (another direction replaces the held one), repeats of the held key send nothing, its up releases. */
