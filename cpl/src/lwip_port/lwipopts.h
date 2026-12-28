@@ -33,7 +33,7 @@
 #define MEMP_NUM_PBUF                   64
 #define MEMP_NUM_UDP_PCB                20
 #define MEMP_NUM_TCP_PCB                16
-#define MEMP_NUM_TCP_PCB_LISTEN         8
+#define MEMP_NUM_TCP_PCB_LISTEN         12 /* 8 were all taken in a session with telnet.on; a reconnect needs more */
 #define MEMP_NUM_TCP_SEG                256
 #define MEMP_NUM_REASSDATA              8
 #define MEMP_NUM_FRAG_PBUF              16
