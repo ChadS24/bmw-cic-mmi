@@ -7,7 +7,8 @@
 
 /* An object's vptr points past the first two words of its _ZTV symbol (offset-to-top and typeinfo), 8 bytes in. */
 enum { VTABLE_HEAD_WORDS = 2, VTABLE_HEAD_BYTES = 8 };
-/* A proxy's message handler: vtable entry 8, the vtable symbol + 32 bytes. */
+/* A property's message handler (a class nested in a proxy, e.g. CPxyVehicle::CClampStatus): entry 8 of its _ZTV
+ * symbol, the symbol + 32 bytes. Not the proxy's own vtable. */
 enum { PROP_HANDLER_SLOT = 8 };
 /* A property's own request to be told of changes (what its first listener would call): vtable entry 15. */
 enum { PROP_SLOT_NOTIFY = 15 };

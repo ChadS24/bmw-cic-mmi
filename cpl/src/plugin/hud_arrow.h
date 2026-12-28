@@ -41,10 +41,10 @@ enum { HUDR_BYTES = 3684, HUDR_VPTR = 0x09ad6238, HUDR_VPTR24 = 0x09ad63ec, HUDR
        HUDR_TIMING_KM = 3076, HUDR_TIMING_MLS = 3078 /* 16 bits each: that distance in metres, for km and for miles */ };
 /* HUDR_KIND 2: a cluster with the two frames ("L6 Kombi HUD"); HUDR_TIMING 2: permanent. With kind 2 BMW draws in
  * colour 4, else in 2 (hud_areas_from). */
-enum { HUD_KIND_TWO_FRAMES = 2, HUD_TIMING_PERMANENT = 2, HUD_COLOUR_HUD = 4, HUD_COLOUR_KOMBI = 2 };
-/* BMW's state of the cluster from +2812 on: its error counters from +2978, +2977 how often it set everything up again
- * (cpl_hmi_arrows.inc hud_state_log); +2848 logged as "connected". */
-enum { HUDR_STATE = 2812, HUDR_ERRORS = 2977, HUDR_CONNECTED = 2848 };
+enum { HUD_KIND_TWO_FRAMES = 2, HUD_TIMING_PERMANENT = 2, HUD_COLOUR_TWO_FRAMES = 4, HUD_COLOUR_ONE_FRAME = 2 };
+/* BMW's state of the cluster from +2812 on; its counters from +2977: how often it set everything up again, then its
+ * error counters from +2978 (cpl_hmi_arrows.inc hud_state_log); +2848 logged as "connected". */
+enum { HUDR_STATE = 2812, HUDR_COUNTERS = 2977, HUDR_CONNECTED = 2848 };
 /* The road after the turn: BMW's "ComingStreet" text area, in frame 1 only (setTurnToStreet, 0x089cb836, sends its text
  * to +2992; TopFrame2 has none). BMW sends it if +2820 is 0 or +2952 is not, else an empty text and "suppressed coming
  * street due to coding fCOMINGSTREET_KOMBI_HUD inactive". */
@@ -227,7 +227,7 @@ static int hud_areas_from(const unsigned char* o, int frame, HudAreas* to) {
     to->area = (unsigned char)v[0]; to->a = (unsigned char)v[3]; to->b = (unsigned char)v[4];
     to->dist = (unsigned char)(v[1] < 256 ? v[1] : 0); to->unit = (unsigned char)(v[2] < 256 ? v[2] : 0);
     to->other = (unsigned char)(o[HUDR_KIND] == HUD_KIND_TWO_FRAMES && other < 256 && other != v[0] ? other : 0);
-    to->colour = o[HUDR_KIND] == HUD_KIND_TWO_FRAMES ? HUD_COLOUR_HUD : HUD_COLOUR_KOMBI;        /* with a head-up display BMW draws in 4, else in 2 */
+    to->colour = o[HUDR_KIND] == HUD_KIND_TWO_FRAMES ? HUD_COLOUR_TWO_FRAMES : HUD_COLOUR_ONE_FRAME;        /* with a head-up display BMW draws in 4, else in 2 */
     unsigned st = hud_word(o + HUDR_STREET);
     int coded = hud_word(o + HUDR_STREET_IF_0) == 0 || hud_word(o + HUDR_STREET_IF_SET) != 0;
     to->street = (unsigned char)(frame != 2 && coded && st && st < 256 && st != v[0] && st != v[1] && st != v[2] &&
@@ -670,7 +670,7 @@ static void hud_draw_roads(HudPicture* d, int kind, int deg, const short* road, 
     if (kind != HUD_TURN) return;
     const HudPicture way = *d;
     const int cx = HUD_TURN_CX, cy = !deg ? 76 : deg > 90 || deg < -90 ? HUD_SHARP_CY : HUD_TURN_CY;
-    const int colour = g_hud_at.colour == HUD_COLOUR_HUD ? HUD_ROAD_COLOUR : 0;
+    const int colour = g_hud_at.colour == HUD_COLOUR_TWO_FRAMES ? HUD_ROAD_COLOUR : 0;
     d->n = 0;
     for (int i = 0; i < n && d->n < HUD_JUNCTION_ROADS; ++i) {
         int a = hud_road_deg(road[i]), off = a - deg;

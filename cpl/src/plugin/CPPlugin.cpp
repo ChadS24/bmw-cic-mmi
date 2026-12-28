@@ -264,7 +264,7 @@ static void sh_rows(void* a, unsigned m, const char* const* rows, int n) {
 /* A checkbox's raBoolModel: the same updateModel(unsigned, bool) as sh_tick. */
 static void sh_bool(void* a, unsigned m, int on) { sh_tick(a, m, on); }
 
-/* ---------------- button labels in the page language; events, threads, handlers ---------------- */
+/* ---------------- button labels in the page language; events, handlers ---------------- */
 static volatile int sh_lang = CPL_LANG_EN;   /* column, from sh_cic_lang */
 static volatile int sh_cic_lang = 0;         /* the CIC's language number, 0 until one is read */
 static void sh_buttons(void* a) {

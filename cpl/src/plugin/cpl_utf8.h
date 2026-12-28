@@ -1,5 +1,6 @@
-/* One UTF-8 character read, for the plugin's three UTF-8 to UTF-16 decoders: cpl_meta_utf16 (cpl_meta_hmi.cpp),
- * kl_text (kombi_list.h) and hud_utf16 (hud_arrow.h). What a decoder makes of what it reads (a '?', a space, whether a
+/* One UTF-8 character read, for three of the plugin's UTF-8 to UTF-16 decoders: cpl_meta_utf16 (cpl_meta_hmi.cpp),
+ * kl_text (kombi_list.h) and hud_utf16 (hud_arrow.h). CPPlugin.cpp's sh_widen (CPPlugin.so) decodes on its own: 2- and
+ * 3-byte sequences only, and a byte that starts no complete sequence is taken as Latin-1. What a decoder makes of what it reads (a '?', a space, whether a
  * character written too long counts) stays its own. No C library here, and valid C as well as C++. */
 #ifndef CPL_UTF8_H
 #define CPL_UTF8_H

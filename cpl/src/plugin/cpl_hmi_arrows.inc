@@ -301,7 +301,7 @@ static void hud_state_log(const char* when, const unsigned char* o) {
     {
         static const char* const k[8] = {" set up again=", " create=", " show=", " switch=", " text=", " polygon=", " bar=", " add="};
         char t[200]; unsigned n = put_str(t, 0, "cluster arrows: errors BMW counted "); n = put_str(t, n, when); n = put_str(t, n, ":");
-        for (int i = 0; i < 8; ++i) { n = put_str(t, n, k[i]); n = put_int(t, n, o[HUDR_ERRORS + i]); }
+        for (int i = 0; i < 8; ++i) { n = put_str(t, n, k[i]); n = put_int(t, n, o[HUDR_COUNTERS + i]); }
         t[n] = 0; clog(t);
     }
     for (int at = HUDR_STATE; at < HUDR_BYTES; at += 96) {
