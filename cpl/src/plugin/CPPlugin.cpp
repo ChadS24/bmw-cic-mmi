@@ -251,9 +251,8 @@ typedef void** (*MapAt)(void* self, const unsigned* key);
 typedef void (*MapClear)(void* self);
 typedef void (*TableCtor)(void* self, void* map, unsigned columns);
 typedef void (*TableUpdate)(bmw::PluginApp* app, unsigned model, const void* table);
-typedef void (*BoolUpdate)(bmw::PluginApp* app, unsigned model, bool on);
 static struct {
-    MapCtor map; MapAt at; MapClear clear; TableCtor table; TableUpdate send; BoolUpdate flag;
+    MapCtor map; MapAt at; MapClear clear; TableCtor table; TableUpdate send;
     const unsigned long* text_vt;
     unsigned long maps[2][16], tables[2][8];   /* 24 and 14 bytes on the CIC: the rest is margin */
     int made[2], last;
@@ -265,7 +264,6 @@ static void sh_list_init(void* self) {
     sh_list.table = (TableCtor)dlsym(self, "_ZN3bmw13DataTableBaseC1EPNS_3MapIjNS_7VariantEEEj");
     if (!sh_list.table) sh_list.table = (TableCtor)dlsym(self, "_ZN3bmw13DataTableBaseC2EPNS_3MapIjNS_7VariantEEEj");
     sh_list.send = (TableUpdate)dlsym(self, "_ZN3bmw9PluginApp11updateModelEjRKNS_13DataTableBaseE");
-    sh_list.flag = (BoolUpdate)dlsym(self, "_ZN3bmw9PluginApp11updateModelEjb");
     sh_list.text_vt = (const unsigned long*)dlsym(self, "_ZTVN3bmw7Variant15ObjectContainerINS_11BasicStringItEEEE");
 }
 static void sh_rows(void* a, unsigned m, const char* const* rows, int n) {
@@ -294,11 +292,8 @@ static void sh_rows(void* a, unsigned m, const char* const* rows, int n) {
     sh_list.send(static_cast<bmw::PluginApp*>(a), m, sh_list.tables[b]);
     sh_list.last = b;
 }
-static void sh_bool(void* a, unsigned m, int on) {
-    if (!a || !sh_menu_loaded || !sh_list.flag) return;
-    ShUiGuard g;
-    sh_list.flag(static_cast<bmw::PluginApp*>(a), m, on != 0);
-}
+/* A checkbox's raBoolModel: the same updateModel(unsigned, bool) as sh_tick. */
+static void sh_bool(void* a, unsigned m, int on) { sh_tick(a, m, on); }
 
 /* ---------------- button labels in the page language; events, threads, handlers ---------------- */
 static volatile int sh_lang = CPL_LANG_EN;   /* column, from sh_cic_lang */
@@ -329,7 +324,8 @@ typedef void (*ActivateDataUpdate)(bmw::PluginApp*, unsigned, bool);
 typedef bool (*ReadWString)(const bmw::Parcel*, void*);
 typedef void (*WStringFn)(void*);
 typedef const unsigned short* (*WStringCStr)(const void*);
-static struct { ActivateDataUpdate activate; ReadWString read; WStringFn ctor, dtor; WStringCStr c_str; int ok; } g_vd;
+/* The string's destructor is sh_wide_dtor (sh_wide_init), the same export. */
+static struct { ActivateDataUpdate activate; ReadWString read; WStringFn ctor; WStringCStr c_str; int ok; } g_vd;
 
 /* An update read as text (readWString), narrowed to char: 1, or 0 if it could not be read. */
 static int sh_parcel_text(const bmw::Parcel& parcel, char* text, unsigned cap) {
@@ -339,7 +335,7 @@ static int sh_parcel_text(const bmw::Parcel& parcel, char* text, unsigned cap) {
     const unsigned short* w = g_vd.read(&parcel, ws) ? g_vd.c_str(ws) : 0;
     for (; w && w[n] && n + 1 < cap; ++n) text[n] = (char)w[n];
     text[n] = 0;
-    g_vd.dtor(ws);
+    sh_wide_dtor(ws);
     return w != 0;
 }
 
@@ -390,23 +386,28 @@ static void sh_status_pre(void* app) {
 
 typedef const cpl_hmi_ops* (*HmiBindFn)(const cpl_hmi_host*);
 
+/* The host libcicplay is bound with: load_hmi's, and in a host test hmi_test_bind's. */
+static inline void sh_host_fill(cpl_hmi_host* h, void* app, int tid, void* pu, unsigned long pu_fn, int logs) {
+    h->version = CPL_HMI_API_VERSION;
+    h->app = app;
+    h->hmi_tid = tid;
+    h->hmi_pu = pu;
+    h->hmi_pu_fn = pu_fn;
+    h->logs_on = logs;
+    h->ui = &sh_ui;
+    h->tick = &sh_tick;
+    h->trigger_event = &sh_trigger_event;
+    h->location_activate = &sh_location_activate;
+    h->ui_rows = &sh_rows;
+    h->ui_bool = &sh_bool;
+}
+
 static int load_hmi(void* app) {
     if (sh_lib_ready) pthread_mutex_lock(sh_lib_mtx);
     int ok = sh_hmi != 0;
     if (!ok) {
         cpl_hmi_host host;
-        host.version = CPL_HMI_API_VERSION;
-        host.app = sh_app ? (void*)sh_app : app;
-        host.hmi_tid = sh_hmi_tid;
-        host.hmi_pu = sh_hmi_pu;
-        host.hmi_pu_fn = sh_hmi_pu_fn;
-        host.logs_on = sh_logs;
-        host.ui = &sh_ui;
-        host.tick = &sh_tick;
-        host.trigger_event = &sh_trigger_event;
-        host.location_activate = &sh_location_activate;
-        host.ui_rows = &sh_rows;
-        host.ui_bool = &sh_bool;
+        sh_host_fill(&host, sh_app ? (void*)sh_app : app, sh_hmi_tid, sh_hmi_pu, sh_hmi_pu_fn, sh_logs);
 #ifdef CPL_HMI_HOST_TEST
         const cpl_hmi_ops* ops = cicplay_hmi_bind(&host);
         if (ops && ops->version == CPL_HMI_API_VERSION) {
@@ -450,18 +451,7 @@ static void hmi_test_bind(bmw::PluginApp* a) {
     sh_app = a;
     sh_hmi_tid = g_hmi_tid;
     sh_logs = g_logs;
-    g_host.version = CPL_HMI_API_VERSION;
-    g_host.app = a;
-    g_host.hmi_tid = g_hmi_tid;
-    g_host.hmi_pu = 0;
-    g_host.hmi_pu_fn = 0;
-    g_host.logs_on = g_logs;
-    g_host.ui = &sh_ui;
-    g_host.tick = &sh_tick;
-    g_host.trigger_event = &sh_trigger_event;
-    g_host.location_activate = &sh_location_activate;
-    g_host.ui_rows = &sh_rows;
-    g_host.ui_bool = &sh_bool;
+    sh_host_fill(&g_host, a, g_hmi_tid, 0, 0, g_logs);
     sh_hmi = &kHmiOps;
     sh_menu_loaded = 1;
     if (!g_ui_mtx_ready) g_ui_mtx_ready = (pthread_mutex_init(g_ui_mtx, 0) == 0);
@@ -650,15 +640,33 @@ typedef bool (*ParcelReadU8)(const bmw::Parcel*, unsigned char&);
 typedef unsigned (*ParcelAvail)(const bmw::Parcel*);
 static ParcelReadU8 g_parcel_u8 = 0;
 static ParcelAvail g_parcel_avail = 0;
+/* Four bytes big-endian as one number. */
+static unsigned be32(const unsigned char* b) {
+    return ((unsigned)b[0] << 24) | ((unsigned)b[1] << 16) | ((unsigned)b[2] << 8) | b[3];
+}
+/* A one-byte update (focus, visibility): 1 or 0, or -1 if it is not one byte or cannot be read. */
+static int parcel_flag(const bmw::Parcel& p) {
+    unsigned char b = 0;
+    if (g_parcel_u8 && g_parcel_avail && g_parcel_avail(&p) == 1 && g_parcel_u8(&p, b)) return b != 0;
+    return -1;
+}
 
-static int map_bool(const KeyMap* map, unsigned key, int* out) {
-    if (!map || reinterpret_cast<const unsigned*>(map)[1] == 0) return 0;
+/* The value at key in a non-empty map: its container, and in *type the Variant's type; 0 if there is none (*type
+ * untouched then). */
+static const unsigned* map_cell(const KeyMap* map, unsigned key, unsigned* type) {
     unsigned hash = 0;
     const unsigned char* node = static_cast<const unsigned char*>(map->getAssocAt(key, hash));
     if (!node) return 0;
     const bmw::Variant* value = reinterpret_cast<const bmw::Variant*>(node + 12);
     const unsigned* container = *reinterpret_cast<const unsigned* const*>(value);
-    if (!container || value->type() != VARIANT_BOOL) return 0;
+    if (container) *type = value->type();
+    return container;
+}
+static int map_bool(const KeyMap* map, unsigned key, int* out) {
+    if (!map || reinterpret_cast<const unsigned*>(map)[1] == 0) return 0;
+    unsigned type = 0;
+    const unsigned* container = map_cell(map, key, &type);
+    if (!container || type != VARIANT_BOOL) return 0;
     *out = reinterpret_cast<const unsigned char*>(container)[4] != 0;
     return 1;
 }
@@ -668,13 +676,9 @@ static void key_sample(int focus, const KeyMap* map) {
     for (unsigned i = 0; i < TUI_FIELDS; ++i) values[i] = 0;
     if (map && reinterpret_cast<const unsigned*>(map)[1] != 0) {
         for (unsigned i = 0; i < TUI_FIELDS; ++i) {
-            unsigned hash = 0;
-            const unsigned char* node = static_cast<const unsigned char*>(map->getAssocAt(i, hash));
-            if (!node) continue;
-            const bmw::Variant* value = reinterpret_cast<const bmw::Variant*>(node + 12);
-            const unsigned* container = *reinterpret_cast<const unsigned* const*>(value);
+            unsigned type = 0;
+            const unsigned* container = map_cell(map, i, &type);
             if (!container) continue;
-            unsigned type = value->type();
             if (type == 16 || type == VARIANT_BOOL) {
                 values[i] = type == VARIANT_BOOL ? reinterpret_cast<const unsigned char*>(container)[4] : container[1];
                 if ((i == TUI_FIELD_KEY && type == 16) || ((i == TUI_FIELD_FOCUS || i == TUI_FIELD_DOWN || i == 13) && type == VARIANT_BOOL)) valid |= 1u << i;
@@ -703,7 +707,7 @@ static bool onKeysParcel(void*, const bmw::Parcel& p) {
     for (unsigned i = 0; ok && i < 6; ++i) ok = g_parcel_u8(&p, b[i]);
     if (ok) {
         values[13] = b[0] != 0; values[TUI_FIELD_DOWN] = b[1] != 0;
-        values[TUI_FIELD_KEY] = ((unsigned)b[2] << 24) | ((unsigned)b[3] << 16) | ((unsigned)b[4] << 8) | b[5];
+        values[TUI_FIELD_KEY] = be32(b + 2);
         valid = 7u << 11;
     } else if (avail == 4) {
         /* Older builds (B1003-500-0947B, B0909-500-0920E) deliver TerminalUI input on action 411
@@ -712,7 +716,7 @@ static bool onKeysParcel(void*, const bmw::Parcel& p) {
         unsigned char s4[4]; unsigned k = 0;
         while (g_parcel_u8 && k < 4 && g_parcel_u8(&p, s4[k])) ++k;
         if (k == 4) {
-            unsigned type = ((unsigned)s4[0] << 24) | ((unsigned)s4[1] << 16) | ((unsigned)s4[2] << 8) | s4[3];
+            unsigned type = be32(s4);
             if (type == CIC_KEY_ROTARY_PLUS || type == CIC_KEY_ROTARY_MINUS) {
                 values[TUI_FIELD_KEY] = type; values[TUI_FIELD_DOWN] = 1; values[13] = 0; valid = 7u << 11;
             } else if (type == CIC_KEY_BACK || (type >= CIC_KEY_PUSH && type <= CIC_KEY_EAST)) {
@@ -733,15 +737,13 @@ static bool onKeysParcel(void*, const bmw::Parcel& p) {
     return false;
 }
 static bool onFocusParcel(void*, const bmw::Parcel& p) {
-    int gained = -1; unsigned char b = 0;
-    if (g_parcel_u8 && g_parcel_avail && g_parcel_avail(&p) == 1 && g_parcel_u8(&p, b)) gained = b != 0;
+    int gained = parcel_flag(p);
     if (sh_logs) sh_clog_val("focus event, gained (-1 not known)", gained);
     if (sh_hmi) sh_hmi->on_focus(gained, 0);
     return false;
 }
 static bool onVisibleParcel(void*, const bmw::Parcel& p) {
-    int vis = -1; unsigned char b = 0;
-    if (g_parcel_u8 && g_parcel_avail && g_parcel_avail(&p) == 1 && g_parcel_u8(&p, b)) vis = b != 0;
+    int vis = parcel_flag(p);
     if (sh_hmi) sh_hmi->on_visible(vis);
     return false;
 }
@@ -885,7 +887,7 @@ static bool onPhoneRow(void* obj, const bmw::Parcel& p) {
     unsigned char b[6] = {0, 0, 0, 0, 0, 0}; unsigned avail = g_parcel_avail ? g_parcel_avail(&p) : 0, n = 0;
     while (g_parcel_u8 && (avail == 4 || avail == 6) && n < avail && g_parcel_u8(&p, b[n])) ++n;
     if (n == 6) { b[0] = b[2]; b[1] = b[3]; b[2] = b[4]; b[3] = b[5]; n = 4; }
-    unsigned row = ((unsigned)b[0] << 24) | ((unsigned)b[1] << 16) | ((unsigned)b[2] << 8) | b[3];
+    unsigned row = be32(b);
     if (n != 4 || row >= CPL_PHONE_ROWS) { sh_clog_val("phones: list press not decoded, bytes", (int)avail); return true; }
     return phones(obj, CPL_PHONE_ROW + (int)row);
 }
@@ -1044,14 +1046,13 @@ static void location_init(bmw::PluginApp* app) {
         g_vd.activate = (ActivateDataUpdate)dlsym(self, "_ZN3bmw9PluginApp18activateDataUpdateEjb");
         g_vd.read = (ReadWString)dlsym(self, "_ZNK3bmw6Parcel11readWStringERNS_11BasicStringItEE");
         g_vd.ctor = (WStringFn)dlsym(self, "_ZN3bmw11BasicStringItEC1Ev");
-        g_vd.dtor = (WStringFn)dlsym(self, "_ZN3bmw11BasicStringItED1Ev");
         g_vd.c_str = (WStringCStr)dlsym(self, "_ZNK3bmw11BasicStringItE5c_strEv");
         sh_read_u32 = (ReadU32)dlsym(self, "_ZNK3bmw6Parcel10readUInt32ERj");
         sh_wide_init(self);
         sh_textdb_init(self);
         sh_list_init(self);
     }
-    if (addh && g_vd.activate && g_vd.read && g_vd.ctor && g_vd.dtor && g_vd.c_str) {
+    if (addh && g_vd.activate && g_vd.read && g_vd.ctor && sh_wide_dtor && g_vd.c_str) {
         Handler h; h.object = app; h.stub = &onLocation;
         addh(app, DATA_LOCATION, h);
         g_vd.ok = 1;
