@@ -137,18 +137,7 @@ enum { AP_BUTTON_SELECT = 0, AP_BUTTON_HOME = 1, AP_BUTTON_BACK = 2,
        AP_BUTTON_SIRI = 11 /* sent as requestSiri (down / up) */ };
 
 /* ---------------- small helpers (no printf in the plugin) ---------------- */
-static unsigned int put_int(char* buf, unsigned int pos, int v) {
-    char tmp[12]; unsigned int n = 0;
-    unsigned int u = v < 0 ? (unsigned int)(-v) : (unsigned int)v;
-    if (v < 0) buf[pos++] = '-';
-    do { tmp[n++] = (char)('0' + u % 10); u /= 10; } while (u);
-    while (n) buf[pos++] = tmp[--n];
-    return pos;
-}
-static unsigned int put_str(char* buf, unsigned int pos, const char* s) {
-    while (*s) buf[pos++] = *s++;
-    return pos;
-}
+#include "plugin_base.h"   /* put_int, put_str, mono_ms, file_exists, touch, spawn, the plugin.log writer: CPPlugin's too */
 static unsigned int put_hex(char* b, unsigned int n, unsigned long v) {
     static const char d[] = "0123456789abcdef";
     for (int s = 28; s >= 0; s -= 4) b[n++] = d[(v >> s) & 15];
@@ -161,18 +150,7 @@ static unsigned int str_eq(const char* a, const char* b) {
 static void copy_str(char* to, const char* from, unsigned cap) {
     unsigned i = 0; for (; from && from[i] && i + 1 < cap; ++i) to[i] = from[i]; to[i] = 0;
 }
-static long mono_ms() {
-    struct timespec t; clock_gettime(2 /* CLOCK_MONOTONIC */, &t);
-    return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
-}
-static int file_exists(const char* p) { return access(p, 0) == 0; }
 #include "cpl_auto_mark.h"
-static int touch(const char* p, int sync) {
-    int f = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (f < 0) return 0;
-    if (sync) { if (write(f, "1\n", 2) != 2) { close(f); return 0; } fsync(f); }
-    close(f); return 1;
-}
 /* A small file read into buf: -1 when it does not open, else the bytes read (a read error ends the reading: what came
  * before it stands; none at all is 0). SMALL_NUL: at most cap - 1 bytes and a 0 after them; else up to cap, no 0.
  * One read, or with SMALL_ALL reads until the end of the file, an error or a full buffer. */
@@ -201,27 +179,14 @@ static int save_small(const char* path, const char* tmp, const char* data, int n
 static const char* snap(const char* src, char* buf, unsigned int cap) { copy_str(buf, src, cap); return buf; }
 
 /* ---------------- logging: only while logs.on exists ---------------- */
-#include "log_turn.h"
 static volatile int g_logs = 0;
 static int clog(const char* s) {
-    if (!g_logs) return 1;
-    int f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (f >= 0 && lseek(f, 0, SEEK_END) > CPL_LOG_MAX && cpl_log_aside(CPL_LOGDIR "/plugin.log")) {
-        close(f); f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-    }
-    if (f < 0) return 1;
-    /* monotonic ms first so display steps can be lined up with cicaalive's log,
-       which counts from its spawn (logged here as "cicaalive pid") */
-    char t[24]; unsigned k = put_int(t, 0, (int)mono_ms()); t[k++] = ' ';
-    if (write(f, t, k) < 0) { close(f); return 1; }
-    unsigned n = 0; while (s[n]) ++n;
-    if (write(f, s, n) >= 0) { (void)!write(f, "\n", 1); }
-    close(f);
+    if (g_logs) plugin_log_line(s);
     return 1;
 }
 static void clog_val(const char* tag, int value) {
     if (!g_logs) return;
-    char b[112]; unsigned n = put_str(b, 0, tag); n = put_str(b, n, "="); n = put_int(b, n, value); b[n] = 0; clog(b);
+    char b[PLUGIN_LOG_VAL_CAP]; plugin_log_val_line(b, tag, value); clog(b);
 }
 
 /* ---------------- host shim bridge (CPPlugin.so) ---------------- */
@@ -329,12 +294,6 @@ static void ui(void* a, unsigned m, const char* v) { ui_send(a, m, v, 1); }
 static inline int host_tick(void* a, unsigned m, int on) { return a && g_host.tick && g_host.tick(a, m, on); }
 static inline void host_trigger(void* a, unsigned e) { if (a && g_host.trigger_event) g_host.trigger_event(a, e); }
 static inline void location_activate(void* a) { if (a && g_host.location_activate) g_host.location_activate(a); }
-static int spawn(void* (*fn)(void*)) {
-    int tid = 0;
-    int rc = pthread_create(&tid, 0, fn, 0);
-    if (rc == 0) pthread_detach(tid);
-    return rc;
-}
 /* The newest status line again (page opened, language changed); again if another thread sent a newer one meanwhile. */
 static void status_resend(void* app) {
     if (!app || !g_ui_mtx_ready) return;

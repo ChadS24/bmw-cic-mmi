@@ -109,47 +109,16 @@ enum {
 #include "cpl_auto_mark.h"
 
 /* ---------------- minimal shim helpers (NOR flash) ---------------- */
-static unsigned int sh_put_int(char* buf, unsigned int pos, int v) {
-    char tmp[12]; unsigned int n = 0;
-    unsigned int u = v < 0 ? (unsigned int)(-v) : (unsigned int)v;
-    if (v < 0) buf[pos++] = '-';
-    do { tmp[n++] = (char)('0' + u % 10); u /= 10; } while (u);
-    while (n) buf[pos++] = tmp[--n];
-    return pos;
-}
-static unsigned int sh_put_str(char* buf, unsigned int pos, const char* s) {
-    while (*s) buf[pos++] = *s++;
-    return pos;
-}
-static long sh_mono_ms() {
-    struct timespec t; clock_gettime(2 /* CLOCK_MONOTONIC */, &t);
-    return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
-}
-static int sh_file_exists(const char* p) { return access(p, 0) == 0; }
-static int sh_touch(const char* p, int sync) {
-    int f = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (f < 0) return 0;
-    if (sync) { write(f, "1\n", 2); fsync(f); }
-    close(f); return 1;
-}
+#include "plugin_base.h"   /* put_int, put_str, mono_ms, file_exists, touch, spawn, the plugin.log writer: libcicplay's too */
 
 static volatile int sh_logs = 0;   /* its own flag in the host test too: libcicplay's g_logs is the page's view of it */
-#include "log_turn.h"
 static int sh_clog(const char* s) {
-    if (!sh_logs) return 1;
-    int f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (f >= 0 && lseek(f, 0, SEEK_END) > CPL_LOG_MAX && cpl_log_aside(CPL_LOGDIR "/plugin.log")) {
-        close(f); f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-    }
-    if (f < 0) return 1;
-    char t[24]; unsigned k = sh_put_int(t, 0, (int)sh_mono_ms()); t[k++] = ' '; write(f, t, k);
-    unsigned n = 0; while (s[n]) ++n;
-    write(f, s, n); write(f, "\n", 1); close(f);
+    if (sh_logs) plugin_log_line(s);
     return 1;
 }
 static void sh_clog_val(const char* tag, int value) {
     if (!sh_logs) return;
-    char b[112]; unsigned n = sh_put_str(b, 0, tag); n = sh_put_str(b, n, "="); n = sh_put_int(b, n, value); b[n] = 0; sh_clog(b);
+    char b[PLUGIN_LOG_VAL_CAP]; plugin_log_val_line(b, tag, value); sh_clog(b);
 }
 
 /* ---------------- UI & PluginApp bridge ---------------- */
@@ -309,11 +278,6 @@ static void sh_buttons(void* a) {
 static void sh_trigger_event(void* a, unsigned e) {
     if (a && sh_menu_loaded) static_cast<bmw::PluginApp*>(a)->triggerEvent(e);
 }
-static int sh_spawn(void* (*fn)(void*)) {
-    int tid = 0; int rc = pthread_create(&tid, 0, fn, 0);
-    if (rc == 0) pthread_detach(tid);
-    return rc;
-}
 static void sh_add(bmw::PluginApp* app, unsigned id, bool (*stub)(void*, const bmw::Parcel&)) {
     Handler h; h.object = app; h.stub = stub; app->addHandler(id, h);
 }
@@ -416,7 +380,7 @@ static int load_hmi(void* app) {
             sh_hmi = ops; ok = 1;
         }
 #else
-        if (!sh_file_exists(CPL_LIB)) { sh_clog("install: " CPL_LIB " missing"); sh_status(app, CPL_MSG_LIB_MISSING); }
+        if (!file_exists(CPL_LIB)) { sh_clog("install: " CPL_LIB " missing"); sh_status(app, CPL_MSG_LIB_MISSING); }
         else {
             void* h = dlopen(CPL_LIB, RTLD_NOW);
             if (!h) { sh_clog("install: dlopen " CPL_LIB " failed"); sh_status(app, CPL_MSG_LIB_LOAD_FAILED); }
@@ -485,8 +449,8 @@ static const unsigned long kPuB1003 = 0x08aa2d50UL, kPuB0909 = 0x08a1c9f4UL;
 
 static int sh_menu_load(bmw::PluginApp* app) {
     if (!app || sh_menu_loaded || g_ao_quit) return sh_menu_loaded;
-    if (!sh_logs && sh_file_exists(CPL_LOGS_ON)) sh_logs = 1;
-    if (!sh_file_exists(CPL_XML)) return 0;
+    if (!sh_logs && file_exists(CPL_LOGS_ON)) sh_logs = 1;
+    if (!file_exists(CPL_XML)) return 0;
     if (sh_menu_mtx_ready) pthread_mutex_lock(sh_menu_mtx);
     int already = sh_menu_loaded || !sh_app || g_ao_quit;
     if (!already && sh_native_vt) *reinterpret_cast<unsigned long**>(app) = sh_native_vt;
@@ -512,7 +476,7 @@ static void sh_menu_load_cb(void* arg) {
 }
 
 static bool sh_plugin_start(bmw::PluginApp*) {
-    if (!sh_logs && sh_file_exists(CPL_LOGS_ON)) sh_logs = 1;
+    if (!sh_logs && file_exists(CPL_LOGS_ON)) sh_logs = 1;
     sh_clog("[cpl.menu.defer] plugin start deferred until HMI ready");
     return true;
 }
@@ -543,15 +507,15 @@ static int sh_vt_install(bmw::PluginApp* app) {
 
 static void sh_menu_try_deferred() {
     if (sh_menu_loaded || !sh_hmi_ready || !sh_app || g_ao_quit) return;
-    if (!sh_file_exists(CPL_XML)) return;
-    if (!sh_logs && sh_file_exists(CPL_LOGS_ON)) sh_logs = 1;
+    if (!file_exists(CPL_XML)) return;
+    if (!sh_logs && file_exists(CPL_LOGS_ON)) sh_logs = 1;
     if (sh_menu_posted) {
-        if (sh_mono_ms() - sh_menu_post_ms < 15000L) return;
+        if (mono_ms() - sh_menu_post_ms < 15000L) return;
         sh_menu_posted = 0;
     }
     if (load_hmi(0) && sh_hmi_run) {
         sh_menu_posted = 1;
-        sh_menu_post_ms = sh_mono_ms();
+        sh_menu_post_ms = mono_ms();
         if (sh_hmi_run(&sh_menu_load_cb, sh_app)) {
             sh_clog("[cpl.menu.deferred] HMI menu load posted to HMI thread");
             return;
@@ -760,8 +724,8 @@ static bool onTuiVideoParcel(void*, const bmw::Parcel& p) {
     if (!sh_logs) return false;
     unsigned char b[16]; char hex[64];
     parcel_bytes(p, b, sizeof b, hex, sizeof hex);
-    char t[112]; unsigned k = sh_put_str(t, 0, "TUI video channel event (HmiMain's own TUI video, not ours): ");
-    k = sh_put_str(t, k, hex); t[k] = 0; sh_clog(t);
+    char t[112]; unsigned k = put_str(t, 0, "TUI video channel event (HmiMain's own TUI video, not ours): ");
+    k = put_str(t, k, hex); t[k] = 0; sh_clog(t);
     return false;
 }
 
@@ -866,7 +830,7 @@ enum { LANG_ASK_TRIES = 12, LANG_ASK_MS = 2000, LANG_ASK_PLAIN = 2 };
 static void sh_language_request(void* app) {
     static long last_ms = 0;
     if (!sh_lang_model || sh_lang_seen || !app || sh_lang_tries >= LANG_ASK_TRIES) return;
-    long now = sh_mono_ms();
+    long now = mono_ms();
     if (sh_lang_tries && (unsigned long)(now - last_ms) < (unsigned long)LANG_ASK_MS) return;
     last_ms = now;
     ++sh_lang_tries;
@@ -922,10 +886,10 @@ static bool onDisconnect(void* obj, const bmw::Parcel&) {
 static void sh_logs_toggle(void* obj) {
     if (sh_logs) {
         unlink(CPL_LOGS_ON);
-        if (!sh_file_exists(CPL_LOGS_ON)) sh_logs = 0;
+        if (!file_exists(CPL_LOGS_ON)) sh_logs = 0;
     } else {
         mkdir(CPL_LOGDIR, 0755);
-        if (sh_touch(CPL_LOGS_ON, 0)) {
+        if (touch(CPL_LOGS_ON, 0)) {
             sh_logs = 1;
             sh_clog("=== logs ON, CPPlugin " CPL_VERSION " ===");
         }
@@ -941,7 +905,7 @@ static bool onSetting(void* obj, const bmw::Parcel&) {
     sh_language_request(app);
     if (!load_hmi(app)) return true;   /* load_hmi has put the reason in the status line */
     int i = (int)((unsigned char*)obj - sh_set_obj);
-    if (i == 0) sh_logs = sh_file_exists(CPL_LOGS_ON);   /* as libcicplay does for the tick */
+    if (i == 0) sh_logs = file_exists(CPL_LOGS_ON);   /* as libcicplay does for the tick */
     if (sh_hmi_settings && sh_hmi_settings(app, i) == 1) sh_logs_toggle(app);
     return true;
 }
@@ -1100,22 +1064,22 @@ static int ptt_stock_write() {
 /* Runs at ~9-10 s after boot (before the auto-open thread's wait and well before iSpeech starts). */
 enum { NOSVS_WAIT_MS = 10000 };
 static void nosvs_apply() {
-    if (!sh_file_exists(CPL_NOSVS_ON)) return;
-    if (!sh_file_exists(CPL_AUXSRC)) { sh_clog("nosvs.on: auxsrc not on the CIC"); return; }
+    if (!file_exists(CPL_NOSVS_ON)) return;
+    if (!file_exists(CPL_AUXSRC)) { sh_clog("nosvs.on: auxsrc not on the CIC"); return; }
     int pid = spawnl(P_NOWAIT, CPL_AUXSRC, CPL_AUXSRC, "nosvs", (char*)0);
     if (pid <= 0) { sh_clog_val("nosvs.on: auxsrc nosvs spawn failed, pid", pid); return; }
     sh_clog_val("nosvs.on: auxsrc nosvs spawned, pid", pid);
-    long t0 = sh_mono_ms();
+    long t0 = mono_ms();
     int st = -1;
     while (!g_ao_quit) {
         int r = waitpid(pid, &st, WNOHANG);
         if (r == pid) {
             sh_clog_val("nosvs.on: auxsrc nosvs status", st);
-            sh_clog_val("nosvs.on: auxsrc nosvs ms", (int)(sh_mono_ms() - t0));
+            sh_clog_val("nosvs.on: auxsrc nosvs ms", (int)(mono_ms() - t0));
             return;
         }
         if (r < 0) { sh_clog("nosvs.on: waitpid failed"); return; }
-        if (sh_mono_ms() - t0 > NOSVS_WAIT_MS) { sh_clog("nosvs.on: auxsrc nosvs did not end in 10 s"); return; }
+        if (mono_ms() - t0 > NOSVS_WAIT_MS) { sh_clog("nosvs.on: auxsrc nosvs did not end in 10 s"); return; }
         struct timespec ts = { 0, 100000000L };
         nanosleep(&ts, 0);
     }
@@ -1137,15 +1101,15 @@ enum { EARLY_NOT_ASKED, EARLY_REQUESTED, EARLY_RUNNING, EARLY_FAILED };
 static int sh_usb_logged = 0;
 static void early_log(const char* code_text, int a, const char* b_tag, int b) {
     if (!sh_logs) return;
-    char m[200]; unsigned n = sh_put_str(m, 0, code_text);
-    if (a >= 0) n = sh_put_int(m, n, a);
-    if (b_tag) { n = sh_put_str(m, n, b_tag); n = sh_put_int(m, n, b); }
+    char m[200]; unsigned n = put_str(m, 0, code_text);
+    if (a >= 0) n = put_int(m, n, a);
+    if (b_tag) { n = put_str(m, n, b_tag); n = put_int(m, n, b); }
     m[n] = 0;
     sh_clog(m);
 }
 /* io-usb's device seen for the first time (each second of the auto-open thread until libcicplay is loaded). */
 static void early_usb_seen() {
-    if (sh_usb_logged || !sh_file_exists(CPL_IO_USB)) return;
+    if (sh_usb_logged || !file_exists(CPL_IO_USB)) return;
     sh_usb_logged = 1;
     early_log("[cpl.iousb.up] io-usb up", -1, 0, 0);
 }
@@ -1175,7 +1139,7 @@ static int early_find(int fd, unsigned* index, unsigned* requested, unsigned* st
 }
 /* EARLY_REQUESTED: the run request was written (the only case in which the auto-open thread shortens its wait). */
 static int early_request() {
-    if (sh_file_exists(CPL_AUTO_OFF) || sh_file_exists(CPL_AUTO_MARK)) {
+    if (file_exists(CPL_AUTO_OFF) || file_exists(CPL_AUTO_MARK)) {
         early_log("[cpl.iousb.not_asked] early io-usb: not asked, Auto-open is off", -1, 0, 0);
         return EARLY_NOT_ASKED;
     }
@@ -1199,8 +1163,8 @@ static int early_request() {
         const char* what = said; while (*what && *what != ' ') ++what;
         char m[160]; unsigned n = 0;
         for (const char* p = said; p < what; ++p) m[n++] = *p;
-        n = sh_put_str(m, n, " early io-usb: " CPL_STARTER_PKG " index "); n = sh_put_int(m, n, (int)idx);
-        n = sh_put_str(m, n, " state "); n = sh_put_int(m, n, (int)state); n = sh_put_str(m, n, what); m[n] = 0;
+        n = put_str(m, n, " early io-usb: " CPL_STARTER_PKG " index "); n = put_int(m, n, (int)idx);
+        n = put_str(m, n, " state "); n = put_int(m, n, (int)state); n = put_str(m, n, what); m[n] = 0;
         early_log(m, e, 0, 0);
     }
     return r;
@@ -1212,12 +1176,12 @@ static int early_request() {
  * CPL_AUTO_RETRY is on the HDD before the marker goes: cut short in between, the next CIC start finds both, so off. */
 static int sh_auto_crash() {
     static int judged = 0;
-    if (!sh_file_exists(CPL_AUTO_MARK)) return 0;
+    if (!file_exists(CPL_AUTO_MARK)) return 0;
     if (judged) return 1;
     judged = 1;
     if (auto_mark_core_new()) { sh_clog("[cpl.auto.crash] auto-open: HmiMain crashed during the last automatic start -> off"); return 1; }
-    if (sh_file_exists(CPL_AUTO_RETRY)) { sh_clog("[cpl.auto.unfinished] auto-open: two automatic starts in a row did not finish -> off"); return 1; }
-    if (!sh_touch(CPL_AUTO_RETRY, 1) || unlink(CPL_AUTO_MARK) != 0) {
+    if (file_exists(CPL_AUTO_RETRY)) { sh_clog("[cpl.auto.unfinished] auto-open: two automatic starts in a row did not finish -> off"); return 1; }
+    if (!touch(CPL_AUTO_RETRY, 1) || unlink(CPL_AUTO_MARK) != 0) {
         sh_clog_val("[cpl.auto.retry_failed] auto-open: autostart.run not replaced -> off, errno", errno);
         return 1;
     }
@@ -1251,7 +1215,7 @@ static void* ao_thread(void*) {
         }
         if (sh_hmi) break;
         int crash = sh_auto_crash();
-        int off = sh_file_exists(CPL_AUTO_OFF);
+        int off = file_exists(CPL_AUTO_OFF);
         early_usb_seen();
         /* Not only once io-usb is up: loading takes about 2 s while the CIC starts, and is done by then. Its loop waits
            for io-usb. */
@@ -1277,7 +1241,7 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     if (!name || !*name) return 0;
     bmw::PluginApp* app = new bmw::PluginApp(dispatcher, bmw::BasicString<char>(name), dependencies, parameters);
     if (!app) return 0;
-    sh_logs = sh_file_exists(CPL_LOGS_ON);
+    sh_logs = file_exists(CPL_LOGS_ON);
     if (sh_logs) mkdir(CPL_LOGDIR, 0755);   /* not there before the first Connect: the lines below would be lost */
     sh_add(app, ACTION_CONNECT, &onConnect);
     sh_add(app, ACTION_DISCONNECT, &onDisconnect);
@@ -1316,8 +1280,8 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     sh_app = app;
     capture_hmi_pu();
     g_ao_quit = 0;
-    sh_spawn(&lang_thread);
-    sh_spawn(&ao_thread);     /* runs nosvs_apply(), then sleeps CPL_AUTO_DELAY_S */
+    spawn(&lang_thread);
+    spawn(&ao_thread);     /* runs nosvs_apply(), then sleeps CPL_AUTO_DELAY_S */
     return app;
 }
 
