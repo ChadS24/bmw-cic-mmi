@@ -174,20 +174,10 @@ void cicplay_screen_visible(int);
 }
 
 namespace {
-enum {
-    MODEL_STATUS = 382,
-    MODEL_PHONE_LIST = 621,
-    MODEL_PHONE_CONNECT = 628, MODEL_PHONE_MAIN = 629 /* raBoolModel */, MODEL_PHONE_REMOVE = 630,
-    MODEL_PHONE_MAIN_TEXT = 636, MODEL_PHONE_DEL_LINE = 637, MODEL_PHONE_DEL_YES = 639, MODEL_PHONE_DEL_NO = 641,
-    MODEL_PHONE_TITLE = 666,   /* the Phone page's title: the phone's name */
-    MODEL_PAIR_TEXT = 653 /* an Info label: wraps */, MODEL_PAIR_CODE = 654, MODEL_PAIR_YES = 656, MODEL_PAIR_NO = 657,
-    MODEL_ADD_TEXT = 661 /* an Info label: wraps */, MODEL_ADD_NEXT = 662,
-    EVENT_OPEN_CP = 402, EVENT_MAIN = 406, EVENT_PHONES = 634, EVENT_PHONE = 635, EVENT_PHONE_DEL = 642,
-    EVENT_PAIR = 658, EVENT_ADD = 664
-};
 #else
 extern "C" void cicplay_night(int);   /* the test's, in place of libcicplay's */
 #endif /* !CPL_HMI_HOST_TEST */
+#include "cpl_rhmi_ids.h"   /* in the anonymous namespace, as CPPlugin.cpp's */
 /* enum airplay_button values (src/airplay/airplay.h), passed through cicplay_input. */
 enum { AP_BUTTON_SELECT = 0, AP_BUTTON_HOME = 1, AP_BUTTON_BACK = 2,
        AP_BUTTON_PLAY = 3, AP_BUTTON_PAUSE = 4, AP_BUTTON_PLAY_PAUSE = 5,

@@ -130,7 +130,9 @@ typedef char delegate_must_be_two_words[sizeof(Handler) == 8 ? 1 : -1];
 
 namespace {
 
-/* IDs must match CPPlugin.xml. */
+/* IDs must match CPPlugin.xml. The models and events libcicplay's cpl_hmi.cpp also uses (it fills them) are
+ * in cpl_rhmi_ids.h. */
+#include "cpl_rhmi_ids.h"
 enum {
     ACTION_BACK_MAIN = 303,
     ACTION_CONNECT = 381, ACTION_DISCONNECT = 387,
@@ -139,23 +141,14 @@ enum {
     ACTION_PHONE_DEL_YES = 638, ACTION_PHONE_DEL_NO = 644,
     PAGE_PHONES = 40, PAGE_PHONES_FIRST = 41, PAGE_PHONE = 50, PAGE_PHONE_FIRST = 51,
     PAGE_PHONE_DEL = 60, PAGE_PHONE_DEL_FIRST = 61,
-    /* libcicplay's cpl_hmi.cpp fills them */
-    MODEL_PHONE_LIST = 621,
-    MODEL_PHONE_CONNECT = 628, MODEL_PHONE_MAIN = 629 /* raBoolModel */, MODEL_PHONE_REMOVE = 630,
-    MODEL_PHONE_MAIN_TEXT = 636, MODEL_PHONE_DEL_LINE = 637, MODEL_PHONE_DEL_YES = 639, MODEL_PHONE_DEL_NO = 641,
-    EVENT_PHONES = 634, EVENT_PHONE = 635, EVENT_PHONE_DEL = 642,
     /* "Add a phone": the steps before the code (an Info label), Next */
     ACTION_ADD_NEXT = 660, PAGE_ADD = 80, PAGE_ADD_FIRST = 81, PAGE_ADD_NEXT = 82,
-    MODEL_ADD_TEXT = 661, MODEL_ADD_NEXT = 662, EVENT_ADD = 664, MODEL_PHONE_TITLE = 666,
     /* Bluetooth pairing: the code to compare with the iPhone's, Yes / No */
     ACTION_PAIR_YES = 650, ACTION_PAIR_NO = 651, PAGE_PAIR = 70, PAGE_PAIR_FIRST = 71, PAGE_PAIR_CODE = 72,
     PAGE_PAIR_YES = 74,
-    MODEL_PAIR_TEXT = 653 /* an Info label */, MODEL_PAIR_CODE = 654, MODEL_PAIR_YES = 656, MODEL_PAIR_NO = 657,
-    EVENT_PAIR = 658,
     /* "Dark mode" page (Settings' Dark mode row opens it): libcicplay fills it, saves the choice and opens it */
     ACTION_DARK_FIRST = 391,   /* 391..394: the radio buttons, the modes of dark_mode.h in order */
     PAGE_DARK = 30, PAGE_DARK_FIRST = 31,
-    MODEL_STATUS = 382,
     MODEL_GAP = 386,         /* the blank line between the buttons and the status */
     MODEL_BTN_FIRST = 440,   /* 440..442: button labels, in CPL_W_BTN_* order */
     ACTION_SET_FIRST = 520, ACTION_SET_ROWS = 3,   /* 520..522: Settings and its rows (cicplay_hmi_settings 0..2) */
@@ -164,7 +157,6 @@ enum {
     CP_SCREEN = 410, CP_KEYS = 411,
     CP_EVENT_VISIBLE = 11, CP_PARAM_VISIBLE = 23,
     TUI_EVENT_VIDEOCHANNEL = 6,
-    EVENT_OPEN_CP = 402, EVENT_MAIN = 406,
     DATA_LOCATION = 430, DATA_LANGUAGE = 431, DATA_MILEAGE = 432, DATA_RANGE = 433, DATA_UNITS = 434
 };
 
