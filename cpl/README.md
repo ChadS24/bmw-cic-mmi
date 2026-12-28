@@ -70,6 +70,7 @@ Each is an empty file in `CPLSET/` (`vehiclestatus.on` may hold one word), and n
 | [`vehiclestatus.on`](#the-cars-range-for-the-phone-cplsetvehiclestatuson) | The car's range for the phone, and its low-fuel warning | the warning: `B1107-501-1123S` |
 | [`callcontrol.on`](#call-commands-as-iap2-messages-cplsetcallcontrolon) | Answer, hang up and mute as CarPlay's own call commands; hold and DTMF tones on a button | |
 | [`cardata.on`](#wireless) | Every value the car's CarData service tells, on `http://192.168.50.1/cardata` | `B1107-501-1123S` |
+| [`telnet.on`](#the-cics-shell-from-the-phone-cplsettelneton) | The CIC's own shell from the phone: `telnet 192.168.50.1` while wireless CarPlay runs | wireless CarPlay; the CIC's telnet server |
 | [`arrowtest.on`](#turn-arrows-in-the-instrument-cluster) | A test without a route: two arrows and a chart of the cluster's colours after each Connect | `arrows.on` |
 | [`apnnav.on`](#troubleshooting) | Navigation prompts on an Asian CIC (experimental; also "ASN nav prompts" in the install menu's Config) | an Asian CIC |
 
@@ -244,7 +245,7 @@ menu's Config sets some of them too ([`com/instmenu`](../com/instmenu/README.md)
 | `tank.txt` | The tank's size for the status page's fuel bar ([Wireless](#wireless)) | litres; learned from the fullest the tank has been | set only |
 | `apnnav.on` | Navigation prompts on an Asian CIC ([Troubleshooting](#troubleshooting)) | the file is there or not; off | set only |
 | `lanes.txt` | Where the lanes are drawn in the cluster ([Lanes](#lanes-cplsetlaneson)) | `x y width height`; BMW's place for them | both ways |
-| `arrows.on`, `junction.on`, `bar.on`, `lanes.on`, `arrival.on`, `tracklist.on`, `songlist.on`, `calllist.on`, `vehiclestatus.on`, `callcontrol.on`, `cardata.on`, `arrowtest.on` | The switches of [Switched on from the stick](#switched-on-from-the-stick) | the file is there or not; off. `vehiclestatus.on` may also hold a word for the engine's kind ([The car's range for the phone](#the-cars-range-for-the-phone-cplsetvehiclestatuson)) | both ways |
+| `arrows.on`, `junction.on`, `bar.on`, `lanes.on`, `arrival.on`, `tracklist.on`, `songlist.on`, `calllist.on`, `vehiclestatus.on`, `callcontrol.on`, `cardata.on`, `telnet.on`, `arrowtest.on` | The switches of [Switched on from the stick](#switched-on-from-the-stick) | the file is there or not; off. `vehiclestatus.on` may also hold a word for the engine's kind ([The car's range for the phone](#the-cars-range-for-the-phone-cplsetvehiclestatuson)) | both ways |
 | `nosvs.on` | See [Picture and sound](#picture-and-sound) | not on the stick as built; made by the installer where the CIC needs it | both ways on a CIC that has `00170001.swt`; never taken off one that has not |
 
 The Dark mode choice is not on the stick: it is kept on the CIC (`dark.txt`) and no installer touches it. Neither are
@@ -313,6 +314,19 @@ In a wireless session the car is also in the iPhone's Control Centre under Scree
 the mirroring ends. A phone held upright is shown turned on its side, so that its picture fills the screen's height;
 held sideways it is shown in the middle of the screen. Its sound is heard while CarPlay plays no music of its own.
 Not in a wired session.
+
+### The CIC's shell from the phone (`CPLSET/telnet.on`)
+
+With the switch `telnet.on` (an empty file) a telnet app on the phone reaches the CIC's own shell at
+`telnet 192.168.50.1` (port 23) while wireless CarPlay runs. The plugin's Wi-Fi is a network of its own that nothing
+of the CIC's can reach, so the plugin passes the connection on to the CIC's telnet server (`127.0.0.1:23`), which
+asks for the login and runs the shell as it does on the CIC's Ethernet. One connection at a time; a second one is
+told so and closed. It ends with the session, or when either side closes it.
+
+It is a root shell on the car's head unit: only a device on the CarPlay Wi-Fi can open it, and that is the phone
+that joined with the network's password. What goes through it is never logged; `cicplay.log` says when a
+connection opens and ends, and if the CIC's telnet server does not answer. Off as built; take `telnet.on` off the
+stick and install again to switch it off.
 
 ## What the phone is told about the car
 

@@ -23,6 +23,7 @@
 #include "net/cp_ctrl.h"
 #include "net/cp_dhcpd.h"
 #include "net/cp_logpage.h"
+#include "net/cp_telnet.h"
 #include "net/cp_mdns.h"
 #include "net/cp_net_eth.h"
 #include "wireless/ap_mlme.h"
@@ -116,6 +117,7 @@ struct cp_wireless {
     struct cp_mdns *mdns;
     struct cp_ctrl *ctrl;
     struct cp_logpage *logpage;
+    struct cp_telnet *telnet;   /* telnet.on only */
     struct bt_stack *bt;
     uint8_t shut_out[AP_SHUT_OUT_MAX][6]; /* as last given to mlme */
     int shut_out_n;
@@ -1013,6 +1015,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     if (!w->dhcpd || !w->mdns || !w->ctrl) /* the phone could join and nothing more */
         goto fail;
     w->logpage = cp_logpage_start();
+    w->telnet = cp_telnet_start();
 
     /* 5. Start WLAN RX thread. */
     if (pthread_create(&w->rx_thread, NULL, rx_thread_main, w) != 0)
@@ -1068,6 +1071,8 @@ void cp_wireless_stop(struct cp_wireless *w)
     w->ctrl = NULL;
     cp_logpage_stop(w->logpage);
     w->logpage = NULL;
+    cp_telnet_stop(w->telnet);
+    w->telnet = NULL;
     if (w->mdns) {
         cp_mdns_stop(w->mdns);
         w->mdns = NULL;

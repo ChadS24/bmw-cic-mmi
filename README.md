@@ -58,6 +58,7 @@ build only and stay off in every other:
 | [`vehiclestatus.on`](cpl/README.md#the-cars-range-for-the-phone-cplsetvehiclestatuson) | The car's range for the phone, and its low-fuel warning | the warning: `B1107-501-1123S` |
 | [`callcontrol.on`](cpl/README.md#call-commands-as-iap2-messages-cplsetcallcontrolon) | Answer, hang up and mute as CarPlay's own call commands; hold and DTMF tones on a button | |
 | [`cardata.on`](cpl/README.md#wireless) | Every value the car's CarData service tells, on a web page | `B1107-501-1123S` |
+| [`telnet.on`](cpl/README.md#the-cics-shell-from-the-phone-cplsettelneton) | The CIC's own shell from a telnet app on the phone, over the CarPlay Wi-Fi | wireless CarPlay |
 
 Not offered: a touch screen (the CIC has none), HEVC video, CarPlay's own screen in the instrument cluster and sound
 with more than two channels.

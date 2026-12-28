@@ -523,6 +523,8 @@ struct cpl_location {
 #define CP_CDS_NAME 48
 #define CP_CDS_TEXT 256
 #define CPL_ARROWTEST_ON CPL_DIR "/arrowtest.on" /* for a test: two arrows without a route after each Connect */
+/* exists = the CIC's own shell at telnet 192.168.50.1 from the phone, while wireless CarPlay runs (net/cp_telnet.h) */
+#define CPL_TELNET_ON CPL_DIR "/telnet.on"
 
 /* The phone's route guidance (iAP2 0x5201 / 0x5202), cicplay_guidance(). type: the maneuver's kind as the phone numbers
  * it; angle: the way out, clockwise from straight on; unit: 0 km, 1 mi, 2 m, 3 yd, 4 ft; road: the road after the
