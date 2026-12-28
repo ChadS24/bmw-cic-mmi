@@ -62,10 +62,12 @@ static int key_next(int which, void* self, void* msg) {
  * mfl_btn_hook does for the voice and telephone keys. A press stays with whoever took it until its release, for each
  * proxy instance (one message reaches several): a key BMW saw go down is BMW's until it comes up, and ours likewise. */
 struct QuietInst { const void* self; unsigned char bmw_down, own_down; };
+/* A skip key's state as the getter gives it (steering wheel; the panel's is turned round in key_hook). */
+enum { SKIP_UP = 0, SKIP_NEXT = 1, SKIP_PREV = 2 };
 struct KeyQuiet { unsigned long valid, decode; int dec_n; long data; QuietInst inst[4]; };   /* data: decode's this + data */
 static QuietInst* key_quiet_inst(KeyQuiet* q, const void* self) {
-    for (int i = 0; i < 4; ++i) if (q->inst[i].self == self) return &q->inst[i];
-    for (int i = 0; i < 4; ++i) if (!q->inst[i].self) { q->inst[i].self = self; return &q->inst[i]; }
+    for (int i = 0; i < (int)IBA_N(q->inst); ++i) if (q->inst[i].self == self) return &q->inst[i];
+    for (int i = 0; i < (int)IBA_N(q->inst); ++i) if (!q->inst[i].self) { q->inst[i].self = self; return &q->inst[i]; }
     return 0;                                              /* more instances than expected: HmiMain's */
 }
 /* This status message is ours to decode, given whether CarPlay would take the key now. */
@@ -91,13 +93,13 @@ static void key_quiet_note(QuietInst* in, int ours, int down) {
     in->bmw_down = (unsigned char)(!ours && down);
 }
 static void key_quiet_reset(KeyQuiet* q) {
-    for (int i = 0; i < 4; ++i) { q->inst[i].self = 0; q->inst[i].bmw_down = 0; q->inst[i].own_down = 0; }
+    for (int i = 0; i < (int)IBA_N(q->inst); ++i) { q->inst[i].self = 0; q->inst[i].bmw_down = 0; q->inst[i].own_down = 0; }
 }
 /* The functions of the handler at h (dec_n as in ptt_scan_dec); none found: valid = 0 and HmiMain's handler runs. */
 static void key_quiet_find(KeyQuiet* q, unsigned long h, int dec_n, const char* tag) {
     PttFns f = {0, 0, 0, 0};
     int why = h ? ptt_scan_dec((const unsigned char*)h, PTT_SCAN_BYTES, h, &f, dec_n) : PTT_SCAN_NO_CALLS;
-    q->valid = 0; q->decode = 0; q->dec_n = dec_n; q->data = 124; key_quiet_reset(q);
+    q->valid = 0; q->decode = 0; q->dec_n = dec_n; q->data = PROP_DATA_STD; key_quiet_reset(q);
     if (why == PTT_SCAN_OK) { q->valid = f.valid; q->decode = f.decode; q->data = f.data; }
     char t[160]; unsigned n = put_str(t, 0, tag);
     n = put_str(t, n, why == PTT_SCAN_OK ? ": CarPlay's while it is the source, valid " : ": HmiMain's handler always runs, scan");
@@ -112,9 +114,9 @@ static int cp_is_source() {
 }
 static void key_forward(int v) {
     if (!g_cp_input) return;
-    int button = v == 1 ? AP_BUTTON_NEXT : v == 2 ? AP_BUTTON_PREVIOUS : -1;
+    int button = v == SKIP_NEXT ? AP_BUTTON_NEXT : v == SKIP_PREV ? AP_BUTTON_PREVIOUS : -1;
     if (button < 0) {                                      /* released */
-        if (v == 0 && g_key_held) { g_cp_input(CICPLAY_IN_BUTTON, g_key_held - 1, 0); g_key_held = 0; }
+        if (v == SKIP_UP && g_key_held) { g_cp_input(CICPLAY_IN_BUTTON, g_key_held - 1, 0); g_key_held = 0; }
         return;
     }
     if (button + 1 == g_key_held) return;                  /* repeated state */
@@ -139,7 +141,7 @@ static void btn_cfg_on_err(void*, unsigned line_no, int err, const char* key, co
 static void buttons_load() {
     cpl_buttons_defaults(&g_btn_cfg);
     g_btn_cfg_init = 1;
-    int fd = open(CPL_BUTTONS_TXT, 0 /* O_RDONLY */, 0);
+    int fd = open(CPL_BUTTONS_TXT, O_RDONLY, 0);
     if (fd < 0) {
         if (g_logs) clog("buttons: defaults (no " CPL_BUTTONS_TXT ")");
         return;
@@ -235,19 +237,19 @@ static int key_hook(int which, void* self, void* msg) {
     KeyQuiet* q = &g_kq[which];
     int pair = which == 0 ? CPL_BTN_MFL_SKIP : CPL_BTN_PANEL_SKIP;
     int on = cpl_button_pair_on(btn_cfg(), pair);
-    QuietInst* in = on && *((const unsigned char*)msg + 8) == 12 ? key_quiet_inst(q, self) : 0;
+    QuietInst* in = on && *((const unsigned char*)msg + MSG_OP_AT) == MSG_OP_STATUS ? key_quiet_inst(q, self) : 0;
     int ours = key_quiet_take(q, in, dir_ready(pair, cp_is_source()));
     int rc = ours ? key_quiet_decode(q, self, msg) : key_next(which, self, msg);
     if (!on || (ours && !rc)) return rc;
     int v = -1;
     ((KeyGetter)g_kh[which].getter)(self, &v);
-    key_quiet_note(in, ours, v == 1 || v == 2);
+    key_quiet_note(in, ours, v == SKIP_NEXT || v == SKIP_PREV);
     if (g_logs) {
         char t[64]; unsigned n = put_str(t, 0, g_kh[which].tag); n = put_str(t, n, ours ? " (CarPlay's)" : " (BMW's)");
         t[n] = 0; clog_val(t, v);
     }
-    if (which == 1 && (v == 1 || v == 2)) v = 3 - v;      /* panel: 1 = previous, 2 = next */
-    if (ours || v == 0) key_send(which, v);                /* a press we sent is let go however it ends */
+    if (which == 1 && (v == SKIP_NEXT || v == SKIP_PREV)) v = SKIP_NEXT + SKIP_PREV - v;      /* panel: 1 = previous, 2 = next */
+    if (ours || v == SKIP_UP) key_send(which, v);                /* a press we sent is let go however it ends */
     return rc;
 }
 static int key_hook_mfl(void* self, void* msg) { return key_hook(0, self, msg); }
@@ -285,17 +287,17 @@ static int roller_on(int push) {
                 : cpl_button_pair_on(btn_cfg(), CPL_BTN_MFL_WHEEL);
 }
 static int roller_hook(int push, void* self, void* msg) {
-    int op = *((const unsigned char*)msg + 8);             /* before the handler: 12 is a status message */
+    int op = *((const unsigned char*)msg + MSG_OP_AT);             /* before the handler: 12 is a status message */
     int src = roller_source_ok();
     int list = klist_wheel_open();                         /* the cluster's call list is open: the wheel is its */
     int songs = !list && klist_songs_take(push, src);      /* the song list: a turn opens it, a push is its while open */
     int stock_ok = push ? act_ready(roller_push_act(0), src) && act_ready(roller_push_act(1), src)
                         : dir_ready(CPL_BTN_MFL_WHEEL, src);
     int ok = list || songs || stock_ok;
-    QuietInst* in = op == 12 ? key_quiet_inst(&g_rol_q[push], self) : 0;
+    QuietInst* in = op == MSG_OP_STATUS ? key_quiet_inst(&g_rol_q[push], self) : 0;
     int ours = key_quiet_take(&g_rol_q[push], in, ok);
     int rc = ours ? key_quiet_decode(&g_rol_q[push], self, msg) : ((MsgHandler)g_rol_orig[push])(self, msg);
-    if (op != 12 || rc != 1) return rc;
+    if (op != MSG_OP_STATUS || rc != 1) return rc;
     const char* val = (const char*)self + g_rol_q[push].data;
     int raw = push ? *(const int*)val : (int)*(const unsigned char*)val;
     if (push) key_quiet_note(in, ours, raw == 1);
@@ -340,12 +342,12 @@ static void roller_install(void* self) {
             continue;
         }
         unsigned long* vt = self ? (unsigned long*)dlsym(self, kRollerVtable[k]) : 0;
-        unsigned long* slot = vt ? vt + 8 : 0;             /* vtable symbol + 32 bytes */
+        unsigned long* slot = vt ? vt + PROP_HANDLER_SLOT : 0;             /* vtable symbol + 32 bytes */
         unsigned long h = slot ? *slot : 0;
-        int ok = h >= 0x08040000UL + ROLLER_GETTER_BYTES && h < 0x0a000000UL && !(h & 1) &&
+        int ok = h >= HMI_LINK_ADDR + ROLLER_GETTER_BYTES && h < HMI_CODE_HI && !(h & 1) &&
                  roller_code_ok((const unsigned short*)h, k);
         if (ok) {
-            key_quiet_find(&g_rol_q[k], h, k ? 3 : PTT_DEC_2ARG, k ? "roller push" : "roller turn");
+            key_quiet_find(&g_rol_q[k], h, k ? PTT_DEC_STD : PTT_DEC_2ARG, k ? "roller push" : "roller turn");
             g_rol_orig[k] = h; g_rol_slot[k] = slot;
             *slot = (unsigned long)(k ? &roller_hook_push : &roller_hook_turn);   /* one aligned store */
         }

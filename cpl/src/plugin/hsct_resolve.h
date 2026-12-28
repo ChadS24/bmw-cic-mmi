@@ -1,5 +1,6 @@
 #ifndef HSCT_RESOLVE_H
 #define HSCT_RESOLVE_H
+#include "hmi_object.h"
 /* Runtime resolution of HmiMain's HighSyncConnectionTableExt vptr and entertainment-connection list
  * (CAudioSourceSinkData::entData minus irtData, excluding mute 0x12), replacing per-build hardcoded
  * vptr and ID tables.
@@ -24,6 +25,7 @@
 
 enum {
     HSCT_ROW_BYTES      = 16,
+    HSCT_ROW_SHIFT      = 4,      /* log2 HSCT_ROW_BYTES: rows counted without a division */
     HSCT_MAX_TABLE_ROWS = 256,
     HSCT_MAX_ENT_CONNS  = 256,
     HSCT_CONN_ENT       = 0x80,
@@ -85,7 +87,9 @@ enum {
     HSCT_DT_STRTAB = 5,
     HSCT_DT_SYMTAB = 6,
     HSCT_DT_STRSZ  = 10,
-    HSCT_DT_SYMENT = 11
+    HSCT_DT_SYMENT = 11,
+    HSCT_STT_MASK  = 0xf,   /* ELF32_ST_TYPE of st_info */
+    HSCT_STT_FUNC  = 2      /* STT_FUNC */
 };
 
 static unsigned int hsct_rd32(const unsigned char* p) {
@@ -114,7 +118,7 @@ static unsigned long hsct_maddr(const struct HsctLinkMap* m, unsigned long v) {
 static unsigned long hsct_vptr_from_vtable(const void* vtable_sym) {
     unsigned long a = (unsigned long)vtable_sym;
     if (!a || (a & 3UL) != 0) return 0;
-    return a + 8UL;
+    return a + VTABLE_HEAD_BYTES;
 }
 
 /* Finds the ELF st_size of a non-function defined dynamic symbol whose runtime address matches
@@ -164,7 +168,7 @@ static int hsct_elf_sym_size(const struct HsctRDebug* rdbg, const char* sym_name
         for (i = 1u; i < nchain; ++i) {
             const HsctElfSym* s = (const HsctElfSym*)(symtab + (unsigned long)i * sizeof(HsctElfSym));
             if (s->shndx == 0 || s->value == 0) continue;
-            if ((s->info & 0xfu) == 2u) continue; /* STT_FUNC: not a data table */
+            if ((s->info & (unsigned)HSCT_STT_MASK) == (unsigned)HSCT_STT_FUNC) continue; /* not a data table */
             if (hsct_maddr(m, (unsigned long)s->value) != want_addr) continue;
             if ((unsigned long)s->name >= strsz) continue;
             if (hsct_str_eq_bounded(strtab + s->name, strsz - (unsigned long)s->name, sym_name)) {
@@ -204,8 +208,8 @@ static int hsct_parse_ent_conns(const unsigned char* ent, unsigned long ent_size
 
     if (ent_size == 0 || (ent_size & (HSCT_ROW_BYTES - 1UL)) != 0) return HSCT_ERR_ENT_SIZE;
     if (!no_irt && (irt_size == 0 || (irt_size & (HSCT_ROW_BYTES - 1UL)) != 0)) return HSCT_ERR_IRT_SIZE;
-    ent_rows = ent_size >> 4;
-    irt_rows = irt_size >> 4;
+    ent_rows = ent_size >> HSCT_ROW_SHIFT;
+    irt_rows = irt_size >> HSCT_ROW_SHIFT;
     if (ent_rows > HSCT_MAX_TABLE_ROWS) return HSCT_ERR_ENT_SIZE;
     if (irt_rows > HSCT_MAX_TABLE_ROWS) return HSCT_ERR_IRT_SIZE;
 
@@ -218,16 +222,16 @@ static int hsct_parse_ent_conns(const unsigned char* ent, unsigned long ent_size
     /* Validate all irtData rows first so a corrupt irtData table is never half-accepted. */
     for (j = 0; j < irt_rows; ++j) {
         unsigned int id = 0;
-        if (!hsct_row_ok(irt + (j << 4), &id)) return HSCT_ERR_BAD_ROW;
+        if (!hsct_row_ok(irt + (j << HSCT_ROW_SHIFT), &id)) return HSCT_ERR_BAD_ROW;
     }
 
     for (i = 0; i < ent_rows; ++i) {
         unsigned int id = 0;
         int skip = 0;
-        if (!hsct_row_ok(ent + (i << 4), &id)) return HSCT_ERR_BAD_ROW;
+        if (!hsct_row_ok(ent + (i << HSCT_ROW_SHIFT), &id)) return HSCT_ERR_BAD_ROW;
         if (id == HSCT_CONN_MUTE) continue;
         for (j = 0; j < irt_rows; ++j) {
-            if (hsct_rd32(irt + (j << 4)) == id) { skip = 1; break; }
+            if (hsct_rd32(irt + (j << HSCT_ROW_SHIFT)) == id) { skip = 1; break; }
         }
         if (skip) continue;
         for (j = 0; j < n; ++j) {

@@ -21,6 +21,7 @@
  * thread's proxies and ours on the HMI thread's, the ones the rest of this file reads: neither sees the other's. What
  * both use is the creators' table, which is only read once it is filled; filling it has a flag and no lock in HmiMain,
  * so the one moment the two could meet is each one's very first property of a boot. */
+enum { CDS_CODE_FILL, CDS_CODE_ENV, CDS_CODE_MAKE, CDS_CODE_DROP };   /* kCdsCode1123S's rows */
 static const DarkCode kCdsCode1123S[] = {
     {0x08de4478UL, 0x50, 0xb5528b77u},    /* the creators' table is filled, once */
     {0x08e1ace8UL, 0x1ac, 0xc996b880u},   /* CCdsEnvironment's constructor */
@@ -45,7 +46,7 @@ static int cds_is_vtable(unsigned long v) { return !(v & 3UL) && v >= g_cds_hi &
 static void cds_drop() {
     for (int id = 1; id <= CDS_IDS; ++id) {
         if (!g_cds_p[id]) continue;
-        ((void (*)(void*))kCdsCode1123S[3].at)(g_cds_p[id]);
+        ((void (*)(void*))kCdsCode1123S[CDS_CODE_DROP].at)(g_cds_p[id]);
         g_cds_p[id] = 0; g_cds_h[id] = 0;
         if (g_cp_car_text) g_cp_car_text(id, 0, 0);
     }
@@ -58,8 +59,8 @@ static void cds_tick(long now) {
     if (g_cds_at && now - g_cds_at < CDS_TICK_MS) return;
     g_cds_at = now ? now : 1;
     if (!g_cds_env_made) {
-        ((void* (*)())kCdsCode1123S[0].at)();
-        ((void (*)(void*))kCdsCode1123S[1].at)(g_cds_env);
+        ((void* (*)())kCdsCode1123S[CDS_CODE_FILL].at)();
+        ((void (*)(void*))kCdsCode1123S[CDS_CODE_ENV].at)(g_cds_env);
         if (g_cds_env[0] != g_cds_env_vptr) { g_cds_ok = 0; clog("CarData: off, HmiMain's environment is not as it was read"); return; }
         for (int i = 1; i <= CDS_ENV_PROXIES; ++i)
             if (!g_cds_env[i]) { g_cds_ok = 0; clog_val("CarData: off, HmiMain has no proxy at place", i - 1); return; }
@@ -73,7 +74,7 @@ static void cds_tick(long now) {
         if (!cds_is_vtable(cr[0]) || !hud_code_in(((const unsigned long*)cr[0])[2], 4, g_cds_lo, g_cds_hi)) {
             clog_val("CarData: a creator is not as it was read, number", id); continue;
         }
-        char* p = (char*)((void* (*)(int, void*))kCdsCode1123S[2].at)(id, g_cds_env);
+        char* p = (char*)((void* (*)(int, void*))kCdsCode1123S[CDS_CODE_MAKE].at)(id, g_cds_env);
         if (!p || (unsigned long)p == kCdsNone1123S) continue;             /* the car has none of it */
         g_cds_p[id] = p; ++g_cds_n;
     }
@@ -91,8 +92,8 @@ static void cds_tick(long now) {
         char* p = g_cds_p[id];
         const char* t = p ? *(const char* const*)(p + CDS_TEXT_AT) : 0;
         if (!t) continue;
-        unsigned h = 2166136261u; int n = 0;
-        for (; n < CDS_TEXT_MAX && t[n]; ++n) h = ((h ^ (unsigned char)t[n]) * 16777619u) & 0xffffffffu;
+        unsigned h = FNV1A_BASIS; int n = 0;
+        for (; n < CDS_TEXT_MAX && t[n]; ++n) h = ((h ^ (unsigned char)t[n]) * FNV1A_PRIME) & 0xffffffffu;
         if (!n || h == g_cds_h[id]) continue;              /* no value yet, or the one handed on */
         g_cds_h[id] = h;
         const char* cr = (const char*)table[id];
@@ -110,7 +111,7 @@ static void cds_install(void* self) {
     for (unsigned i = 0; ok && i < IBA_N(kCdsCode1123S); ++i)
         ok = hud_code_in(kCdsCode1123S[i].at, kCdsCode1123S[i].bytes, lo, hi) &&
              dark_fnv((const unsigned char*)kCdsCode1123S[i].at, kCdsCode1123S[i].bytes) == kCdsCode1123S[i].fnv;
-    if (ok) { g_cds_lo = lo; g_cds_hi = hi; g_cds_env_vptr = (unsigned long)(ev + 2); }
+    if (ok) { g_cds_lo = lo; g_cds_hi = hi; g_cds_env_vptr = (unsigned long)(ev + VTABLE_HEAD_WORDS); }
     g_cds_ok = ok;
     clog_val("CarData ready", ok);
 }

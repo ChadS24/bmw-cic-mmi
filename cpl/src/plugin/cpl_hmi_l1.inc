@@ -25,6 +25,7 @@
  *  - display stop: cicplay_rgb_stop() (L1 handed back, enable 0) and the HMI list back at once (rgb_hide), the
  *    surfaces freed later in cicplay_rgb_poll, after cicaalive ended and 0x80 is released, once the DSP is idle (kept
  *    ticking for it). */
+#define CPP_RGB_IDLE_WAIT_MS 10000   /* a stop whose DSP is still busy this long after it: the surfaces kept (rgb_tick) */
 #define CPP_RGB_WAIT_MS 20000   /* never shown this long after the start: libcicplay's 8 s do not run while it waits for the DSP of the last display */
 static int rgb_lib() { return g_cp_rgb_offered && g_cp_rgb_start && g_cp_rgb_poll && g_cp_rgb_stop && g_cp_l1_state; }
 static void rgb_stop_lib(const char* why) {
@@ -82,7 +83,7 @@ static int l1_auto(int ev) {
         if (!g_cam_seen) { g_cam_seen_app = cam_app(); g_cam_seen = 1; }
         return 0;
     }
-    if (!g_iba_layer || g_disp_hidden || *(volatile unsigned long*)iba_a(0x091fda28UL) != 0) return 0;
+    if (!g_iba_layer || g_disp_hidden || *(volatile unsigned long*)iba_a(kIbaVideoLayerCounter) != 0) return 0;
     return !(user_left() || (g_cam_b && (g_cam || (g_cam_left && !g_live_user))));
 }
 static int rgb_show() {
@@ -91,11 +92,11 @@ static int rgb_show() {
     int l1 = g_cp_l1_state();
     /* not while HmiMain shows the camera / video (cid 28) or the video layer 26 is on, nor without a running route:
        later, by rgb_tick */
-    if (l1 == CPL_L1ST_OFF || l1 == CPL_L1ST_BLOCKED || *(unsigned long*)iba_a(0x091fda28UL) != 0) return 1;
+    if (l1 == CPL_L1ST_OFF || l1 == CPL_L1ST_BLOCKED || *(unsigned long*)iba_a(kIbaVideoLayerCounter) != 0) return 1;
     if (menu_hide() != 0) return 0;
     g_rgb_shown = 1; g_session_shown = 1;
     /* popups.on: each of HmiMain's lists while the picture is up garbled it for a frame or two; ours stays instead */
-    if (g_cp_l1_keep_list) g_cp_l1_keep_list(g_hmi_alpha ? 256 : 0);
+    if (g_cp_l1_keep_list) g_cp_l1_keep_list(g_hmi_alpha ? CPL_L1_CID_MENU : 0);
     int rc = g_cp_l1_take();
     clog_val("L1: take (0 taken: capture unbound, picture on L1; 1 later by libcicplay; -1 failed -> display stops)", rc);
     /* the take hands libcicplay's checks on if an earlier session (without popups.on) armed them; they would put {29} back */
@@ -113,7 +114,7 @@ static void l1_lost(const char* why) {
     else if (g_menu_idx >= 0 && g_iba_mgr) {
         unsigned long* vt = *(unsigned long**)g_iba_mgr;
         typedef void (*SetAlpha)(void*, unsigned, unsigned);
-        ((SetAlpha)vt[lm_slot(14)])(g_iba_mgr, (unsigned)g_menu_idx, g_menu_saved); g_menu_idx = -1;
+        ((SetAlpha)vt[lm_slot(LM_SLOT_SET_ALPHA)])(g_iba_mgr, (unsigned)g_menu_idx, g_menu_saved); g_menu_idx = -1;
     }
     clog_val("L1: our list released, HmiMain's on screen; re-asserts", g_menu_reasserts);
     g_menu_reasserts = 0; g_menu_last = 0;
@@ -148,7 +149,7 @@ static const char* rgb_tick() {
         if (l1 != g_l1_last) { clog_val("L1: state (0 off, 1 ready, 2 taken, 3 blocked by cid 28, 4 paused: DSP stall, 5 given back by libcicplay)", l1); g_l1_last = l1; }
         if (g_rgb_shown) {
             if (l1 == CPL_L1ST_BLOCKED) l1_lost("L1: HmiMain shows cid 28 (camera / video) -> capture bound back (libcicplay)");
-            else if (*(unsigned long*)iba_a(0x091fda28UL) != 0) l1_lost("L1: video layer 26 on -> capture bound back");
+            else if (*(unsigned long*)iba_a(kIbaVideoLayerCounter) != 0) l1_lost("L1: video layer 26 on -> capture bound back");
             else if (l1 == CPL_L1ST_GIVEN) l1_lost("L1: libcicplay gave the screen back (the user left, or video) -> HmiMain's own list");
         }
         if (st == CPL_RGBST_SHOWING) {
@@ -160,7 +161,7 @@ static const char* rgb_tick() {
     }
     if (st == CPL_RGBST_FAILED) { g_cp_rgb_stop(); return 0; }   /* failed after our stop: stop it too */
     if (st == CPL_RGBST_IDLE) { g_rgb_pending = 0; clog("RGB: L1 surfaces freed (DSP idle)"); return 0; }
-    if ((unsigned long)(mono_ms() - g_rgb_pending_ms) > 10000UL) {
+    if ((unsigned long)(mono_ms() - g_rgb_pending_ms) > (unsigned long)CPP_RGB_IDLE_WAIT_MS) {
         g_rgb_pending = 0;
         clog("RGB: DSP still busy 10 s after the stop: L1 surfaces kept (the next start reuses them)");
     }
@@ -189,17 +190,17 @@ static void iba_do(void* app, int stopping) {
     }
     if (op == CPL_OP_SHOW) {
         /* LayerToolkit's count of clients that have layer 26 (the CIC's video layer) on; we never enable it. */
-        if (*(unsigned long*)iba_a(0x091fda28UL) != 0) { g_iba.failed = 1; iba_ui(app, CPL_MSG_LAYER_BUSY); return; }
+        if (*(unsigned long*)iba_a(kIbaVideoLayerCounter) != 0) { g_iba.failed = 1; iba_ui(app, CPL_MSG_LAYER_BUSY); return; }
         if (!live_prepare(app)) return;
         if (!iba_before("show picture")) return;
-        typedef void* (*Draw)(); void* draw = ((Draw)iba_a(0x08ae34e4UL))();
+        typedef void* (*Draw)(); void* draw = ((Draw)iba_a(kIbaDrawGetter))();
         if (!draw) { g_iba.failed = 1; return; }
         unsigned long* vt = *(unsigned long**)draw;
-        if (vt[20] != iba_a(kIbaLayerManagerGetter)) { g_iba.failed = 1; return; }
-        typedef void* (*Manager)(void*); g_iba_mgr = ((Manager)vt[20])(draw);
+        if (vt[DRAW_SLOT_LAYER_MGR] != iba_a(kIbaLayerManagerGetter)) { g_iba.failed = 1; return; }
+        typedef void* (*Manager)(void*); g_iba_mgr = ((Manager)vt[DRAW_SLOT_LAYER_MGR])(draw);
         if (!g_iba_mgr) { g_iba.failed = 1; return; }
         vt = *(unsigned long**)g_iba_mgr;
-        if (vt[lm_slot(14)] != iba_a(0x08af0210UL) || vt[lm_slot(15)] != iba_a(0x08af0278UL)) { g_iba.failed = 1; return; }
+        if (vt[lm_slot(LM_SLOT_SET_ALPHA)] != iba_a(kIbaLmSetAlpha) || vt[lm_slot(LM_SLOT_GET_ALPHA)] != iba_a(kIbaLmGetAlpha)) { g_iba.failed = 1; return; }
         cam_arm();   /* always returns 1 (degrades with status note if checks fail); a start under a view waits for its end */
         g_iba.issue(op, 0, mono_ms());
         g_iba_layer = 1;
@@ -229,8 +230,8 @@ static void iba_do(void* app, int stopping) {
         g_iba.ack(op, h, 1); voice_media_released();
         return;
     }
-    if (op == CPL_OP_AUDIO) rc = ((Connection)iba_a(0x08b9d308UL))(iba_cm(CM_BUILD), (unsigned short)h, CONN_ENT);
-    else if (op == CPL_OP_RELEASE) rc = ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT);
+    if (op == CPL_OP_AUDIO) rc = ((Connection)iba_a(kIbaCmBuild))(iba_cm(CM_BUILD), (unsigned short)h, CONN_ENT);
+    else if (op == CPL_OP_RELEASE) rc = ((Connection)iba_a(kIbaCmRemove))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT);
     clog_media(op == CPL_OP_AUDIO ? "requested, rc" : "release requested, rc", rc);
     clog_val(kIbaNames[op], rc);
     /* A release that was not even sent stays unanswered: media_unanswered sends it again. */
@@ -255,16 +256,18 @@ static unsigned long g_iba_run[16];
 static void iba_run_noop(void*) {}
 static unsigned long g_iba_run_vt[12];
 static const unsigned long kExecVptr = 0x0922d2b8UL, kExecLoop = 0x08d5fce4UL;
+enum { EXEC_SLOT_LOOP = 5 };   /* the executor loop: slot 5 of the executor's vtable */
 typedef void* (*IbaCurrentPU)();
 /* Where the executor sits in the ProcUnit: try 0x3c8 first, else scan
  * PU_SCAN_FROM..PU_SCAN_TO for the executor vtable with the executor loop in
  * slot 5 (handles builds such as B1009-500-1019C where the offset differs),
  * logging each outcome. */
-static unsigned g_iba_pu_exec = 0x3c8;
+static const unsigned PU_EXEC_AT = 0x3c8;   /* where it is tried first */
+static unsigned g_iba_pu_exec = PU_EXEC_AT;
 static const unsigned PU_SCAN_FROM = 0x100, PU_SCAN_TO = 0x800;
 static int iba_is_exec(void* pu, unsigned off) {
     unsigned long* ex = *(unsigned long**)iba_off(pu, off);
-    return (unsigned long)ex == iba_a(kExecVptr) && ex[5] == iba_a(kExecLoop);
+    return (unsigned long)ex == iba_a(kExecVptr) && ex[EXEC_SLOT_LOOP] == iba_a(kExecLoop);
 }
 /* No profile for this HmiMain build: no display is possible, so Connect is refused with CPL_MSG_UNSUPPORTED_VERSION. */
 static int g_iba_no_profile = 0;
@@ -272,14 +275,14 @@ static void iba_capture_pu() {
     if (g_iba_marshal_ok) return;
     g_iba_no_profile = !iba_profile_select();
     if (g_iba_no_profile) { clog("IBA: no HmiMain profile matched: display steps off"); return; }
-    unsigned long cur_fn = iba_a(0x08d5c528UL);
+    unsigned long cur_fn = iba_a(kIbaCurPu);
     void* pu = 0;
     if (g_host.hmi_pu && g_host.hmi_pu_fn == cur_fn) pu = g_host.hmi_pu;
     else if (pthread_self() == g_hmi_tid) pu = ((IbaCurrentPU)cur_fn)();
     if (!pu) { clog("IBA: no HMI ProcUnit on the loading thread: display steps off"); return; }
-    unsigned off = 0x3c8;
+    unsigned off = PU_EXEC_AT;
     if (!iba_is_exec(pu, off)) {
-        clog_val("IBA: no executor at ProcUnit+0x3c8, word there", (int)*(unsigned long*)iba_off(pu, 0x3c8));
+        clog_val("IBA: no executor at ProcUnit+0x3c8, word there", (int)*(unsigned long*)iba_off(pu, PU_EXEC_AT));
         for (off = PU_SCAN_FROM; off < PU_SCAN_TO && !iba_is_exec(pu, off); off += 4) {}
         if (off >= PU_SCAN_TO) { clog("IBA: executor vtable not found in the ProcUnit: display steps off"); return; }
     }
@@ -309,16 +312,17 @@ static unsigned long udiv(unsigned long a, unsigned long b) {
     }
     return q;
 }
+enum { EXEC_LONG_WAIT_MS = 2000, EXEC_SLOW_WAIT_MS = 5000, EXEC_SLOW_RUN_MS = 1000, EXEC_LOG_EVERY_MS = 60000 };
 static void exec_timing(long queued, long start, long end) {
     long wait = queued && start > queued ? start - queued : 0, run = end - start;
     if (!g_ex.since) g_ex.since = start;
     ++g_ex.jobs; g_ex.wait_sum += wait;
     if (wait > g_ex.wait_max) g_ex.wait_max = wait;
     if (run > g_ex.run_max) g_ex.run_max = run;
-    if (wait >= 2000) ++g_ex.over2s;
-    if (wait >= 5000 || run >= 1000) exec_line("HMI executor: our job waited ", wait, " ms in the queue, our tick ran ", run, " ms");
+    if (wait >= EXEC_LONG_WAIT_MS) ++g_ex.over2s;
+    if (wait >= EXEC_SLOW_WAIT_MS || run >= EXEC_SLOW_RUN_MS) exec_line("HMI executor: our job waited ", wait, " ms in the queue, our tick ran ", run, " ms");
     long span = end - g_ex.since;
-    if (span < 60000) return;
+    if (span < EXEC_LOG_EVERY_MS) return;
     if (g_logs) {
         char t[200]; unsigned n = put_str(t, 0, "HMI executor ");
         n = put_int(t, n, (int)(span / 1000)); n = put_str(t, n, " s: "); n = put_int(t, n, (int)g_ex.jobs);
@@ -336,7 +340,7 @@ static void iba_cb(void* epoch, int, void* runnable) {
     long queued = g_iba_queued_ms;
     if ((unsigned long)epoch != g_iba_epoch || auto_is_shutdown()) { g_iba_pending = 0; pthread_mutex_unlock(g_iba_queue_mtx); return; }
     pthread_mutex_unlock(g_iba_queue_mtx);
-    int pu_ok = pthread_self() == g_hmi_tid && runnable == (void*)g_iba_run && ((IbaCurrentPU)iba_a(0x08d5c528UL))() == g_iba_pu;
+    int pu_ok = pthread_self() == g_hmi_tid && runnable == (void*)g_iba_run && ((IbaCurrentPU)iba_a(kIbaCurPu))() == g_iba_pu;
     if (!pu_ok) { g_iba_msg = CPL_MSG_HMI_THREAD; auto_fail_control(CPL_MSG_CIC_THREAD); }
     else { g_iba_tid = pthread_self(); g_in_auto_tick = 1; auto_tick(g_app); g_in_auto_tick = 0; exec_timing(queued, start, mono_ms()); }
     pthread_mutex_lock(g_iba_queue_mtx); g_iba_pending = 0; pthread_mutex_unlock(g_iba_queue_mtx);
@@ -351,12 +355,12 @@ static int iba_queue() {
         if (!told_pending++) clog("IBA: queue refused: the last job has not run on the HMI thread yet");
         return 0;
     }
-    for (unsigned i = 0; i < 16; ++i) g_iba_run[i] = 0;
-    for (unsigned i = 0; i < 12; ++i) g_iba_run_vt[i] = (unsigned long)&iba_run_noop;
+    for (unsigned i = 0; i < IBA_N(g_iba_run); ++i) g_iba_run[i] = 0;
+    for (unsigned i = 0; i < IBA_N(g_iba_run_vt); ++i) g_iba_run_vt[i] = (unsigned long)&iba_run_noop;
     g_iba_run[0] = (unsigned long)g_iba_run_vt;
     g_iba_pending = 1; g_iba_queued_ms = mono_ms();
     typedef int (*Add)(void*, void*, void*, int, void*);
-    int id = ((Add)iba_a(0x08d5f9a4UL))(iba_off(g_iba_pu, g_iba_pu_exec), (void*)g_iba_epoch, (void*)&iba_cb, 0, (void*)g_iba_run);
+    int id = ((Add)iba_a(kIbaExecAdd))(iba_off(g_iba_pu, g_iba_pu_exec), (void*)g_iba_epoch, (void*)&iba_cb, 0, (void*)g_iba_run);
     if (id == -1) g_iba_pending = 0;
     pthread_mutex_unlock(g_iba_queue_mtx);
     if (id == -1) clog("IBA: the HMI executor refused the job (add returned -1)");

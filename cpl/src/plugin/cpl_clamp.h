@@ -87,6 +87,7 @@ static void cpl_clamp_user(CplClamp* c) { c->held = 0; c->waiting = 0; c->ended 
 
 /* The delay in offdelay.txt's text: whole seconds, 0 to max_s in steps of 5 (rounded down to one); anything else (no
  * file: text 0) is def_s. */
+enum { CPL_OFF_DELAY_STEP_S = 5 };
 static int cpl_clamp_delay_s(const char* text, int def_s, int max_s) {
     int v = 0, digits = 0;
     if (!text) return def_s;
@@ -95,7 +96,7 @@ static int cpl_clamp_delay_s(const char* text, int def_s, int max_s) {
     while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n') ++text;
     if (!digits || *text || v > max_s) return def_s;
     digits = v;                                  /* v rounded down to a step of 5, without a division (SH4 libgcc) */
-    while (digits >= 5) digits -= 5;
+    while (digits >= CPL_OFF_DELAY_STEP_S) digits -= CPL_OFF_DELAY_STEP_S;
     return v - digits;
 }
 

@@ -7,6 +7,7 @@
  * busy check against a cicaalive that is not ours (foreign_live()) and telling libcicplay when the
  * display is ours (route_set()). */
 #include "cpl_state.h"
+#include "hmi_object.h"
 #include "iba_firmware.h"
 #include "iba_marshal.h"
 #include "iba_profiles.h"
@@ -34,11 +35,30 @@ static unsigned long iba_xlat(const IbaProfile* p, unsigned long a) {
     return a;
 }
 static unsigned long iba_a(unsigned long a) { return iba_xlat(g_iba_profile, a); }
+/* HmiMain's functions and data the plugin calls or reads, at their E9x addresses (iba_a() translates them; what each
+ * is, per build: the rows of iba_profiles.h). */
+static const unsigned long kIbaTargetCtor = 0x08201c58UL,        /* CDelegateTarget ctor */
+                           kIbaTargetDtor = 0x08d6ed6cUL,        /* CDelegateTarget dtor */
+                           kIbaAddListener = 0x082c2148UL,       /* addListener */
+                           kIbaAddListenerProp = 0x082c2268UL,   /* addListener (property) */
+                           kIbaCmFactory = 0x08b9d1b0UL,         /* the connection master's factory */
+                           kIbaCmBuildVptr = 0x0920cbbcUL,       /* vptr N20CPxyConnectionMaster24CBuildHighSyncConnectionE */
+                           kIbaCmBuild = 0x08b9d308UL,           /* build an audio connection (cm build) */
+                           kIbaCmRemove = 0x08b9d460UL,          /* remove an audio connection (cm remove) */
+                           kIbaPropValid = 0x08d1ae64UL,         /* a property's valid() */
+                           kIbaRoleId = 0x08d6ebbcUL,            /* role id */
+                           kIbaDrawGetter = 0x08ae34e4UL,        /* draw getter */
+                           kIbaLmSetAlpha = 0x08af0210UL,        /* COSQNXGFLayerMgr SetAlpha */
+                           kIbaLmGetAlpha = 0x08af0278UL,        /* COSQNXGFLayerMgr GetAlpha */
+                           kIbaVideoLayerCounter = 0x091fda28UL, /* s_videoLayerEnablingCounter: clients with layer 26 on */
+                           kIbaCurPu = 0x08d5c528UL,             /* the current ProcUnit */
+                           kIbaExecAdd = 0x08d5f9a4UL;           /* executor add */
+enum { IBA_SIG_BYTES = 32 };   /* a fingerprint: the bytes[32] of IbaAnchor, IbaMarshalSig, IbaSigFix */
 static int iba_sig_ok(const IbaProfile* p, unsigned long a, const unsigned char* bytes) {
     for (unsigned i = 0; i < p->nfix; ++i) if (p->fix[i].from == a) { bytes = p->fix[i].bytes; break; }
     const unsigned char* code = (const unsigned char*)iba_xlat(p, a);
     if (!code) return 1;   /* a row to 0: the build has no such function (iba_profiles.h), nothing calls it */
-    for (unsigned j = 0; j < 32; ++j) if (code[j] != bytes[j]) return 0;
+    for (unsigned j = 0; j < IBA_SIG_BYTES; ++j) if (code[j] != bytes[j]) return 0;
     return 1;
 }
 /* First profile whose anchors and marshal fingerprints all match the running HmiMain. */
@@ -105,6 +125,10 @@ static unsigned cm_off(CmMember m) {
     return g_iba_profile && !g_iba_profile->layout ? o + g_iba_profile->pxy_delta : o;
 }
 static void* iba_cm(CmMember m) { return iba_off(g_iba_cm, cm_off(m)); }
+/* COSQNXGFLayerMgr's SetAlpha / GetAlpha / commit (lm_slot adds the build's delta); COSQNXGFDraw's begin, end and
+ * layer manager getter (vptr word 20); a layer's alpha when nothing of it is hidden. */
+enum { LM_SLOT_SET_ALPHA = 14, LM_SLOT_GET_ALPHA = 15, LM_SLOT_COMMIT = 18,
+       DRAW_SLOT_END = 9, DRAW_SLOT_BEGIN = 11, DRAW_SLOT_LAYER_MGR = 20, ALPHA_OPAQUE = 255 };
 static unsigned lm_slot(unsigned s) { return s + (g_iba_profile ? g_iba_profile->lm_slot_delta : 0); }
 static int iba_before(const char* tag) {
     if (g_logs) { char b[112]; unsigned n = put_str(b, 0, "BEFORE "); n = put_str(b, n, tag); b[n] = 0; clog(b); }
@@ -166,16 +190,17 @@ static int iba_signatures() {
 static int iba_list(CmMember m, void* cb, int property = 0) {
     typedef int (*AddListener)(void*, void*, void*, unsigned);
     if (!iba_before("register listener")) return 0;
-    return ((AddListener)(property ? iba_a(0x082c2268UL) : iba_a(0x082c2148UL)))(iba_cm(m), g_iba_target, cb, 0);
+    return ((AddListener)(property ? iba_a(kIbaAddListenerProp) : iba_a(kIbaAddListener)))(iba_cm(m), g_iba_target, cb, 0);
 }
 /* The connection master's HighSyncConnectionTableExt (cm+0x890, layout cm_hsct): every audio connection
  * that is built, as 8-byte entries {u16 connection id, u16 pad, u32 state}; the entry
  * count is the byte at +116, the array pointer the word at +132 (layout hsct_count / hsct_array). Resolved at run time via
  * dlsym (_ZTVN20CPxyConnectionMaster27CHighSyncConnectionTableExtE + 8) rather than per-build
  * address tables, and verified against the object at cm+0x890 before use. */
+enum { HSCT_ENTRY_BYTES = 8, HSCT_ENTRY_STATE_AT = 4 };   /* the table's entries, above */
 static unsigned long hsct_vptr_want(void* self = 0) {
     if (!g_iba_profile) return 0;
-    if (!self) self = dlopen(0, 2);
+    if (!self) self = dlopen(0, RTLD_NOW);
     return self ? hsct_vptr_from_vtable(dlsym(self, HSCT_VTABLE_SYM)) : 0;
 }
 static int g_hsct_on = 0;
@@ -185,14 +210,14 @@ static void hsct_log(const char* why) {
     void* prop = iba_cm(CM_HSCT);
     typedef int (*Valid)(void*);
     char b[200]; unsigned n = put_str(b, 0, "HSCT ");
-    if (!((Valid)iba_a(0x08d1ae64UL))(prop)) n = put_str(b, n, "(not valid)");
+    if (!((Valid)iba_a(kIbaPropValid))(prop)) n = put_str(b, n, "(not valid)");
     else {
         unsigned count = *((unsigned char*)prop + iba_lay()->hsct_count);
         const unsigned char* arr = *(const unsigned char* const*)((char*)prop + iba_lay()->hsct_array);
         n = put_str(b, n, "n="); n = put_int(b, n, (int)count);
         for (unsigned i = 0; arr && i < count && i < 16 && n < 170; ++i) {
-            unsigned id = *(const unsigned short*)(arr + 8 * i);
-            unsigned st = *(const unsigned*)(arr + 8 * i + 4);
+            unsigned id = *(const unsigned short*)(arr + HSCT_ENTRY_BYTES * i);
+            unsigned st = *(const unsigned*)(arr + HSCT_ENTRY_BYTES * i + HSCT_ENTRY_STATE_AT);
             n = put_str(b, n, " 0x");
             static const char hx[] = "0123456789abcdef";
             for (int s = 8; s >= 0; s -= 4) b[n++] = hx[(id >> s) & 15];
@@ -222,9 +247,11 @@ static int g_ent_seen = 0;                       /* 0x80 was listed in this disp
 static int g_ent_stray = 0;                      /* a request was given up: 0x80 may still get connected */
 static long g_ent_gone_ms = 0; static int g_ent_other = 0;
 static volatile int g_aux = 0;                   /* AuxIn's input: 0 not set yet, 2 DEC2, -1 auxsrc failed (this session) */
+enum { AUX_DEC2 = 2, AUX_FAILED = -1 };
 /* Decoder 3 (poll thread): the probe at the session start, then cicplay_audio_state each second. Not working -> a note on
  * the status line and one log line with a stable code (aux_ensure); working again -> the note goes. */
 static volatile int g_dra_fail = 0;              /* 0 works or not known yet, 1 the probe failed, 2 failed in a display */
+enum { DRA_PROBE_FAILED = 1, DRA_FAILED = 2 };
 static const char* volatile g_dra_note = "";     /* status line */
 static const char* media_name() { return "0x80"; }
 static void clog_media(const char* what, int v) {
@@ -238,6 +265,8 @@ static unsigned long g_hsct_vptr = 0;            /* 0: table/vptr not resolved o
 static unsigned short g_ent_conns[HSCT_MAX_ENT_CONNS];
 static unsigned g_ent_conns_n = 0;
 static int g_hsct_err = 0;                       /* last logged resolution failure, avoids repeat spam */
+/* Its values: the log line's tag (no_vtable, no_ent_syms, bad_vptr; bad_ent_table + the parser's HsctErr). */
+enum { HSCT_SAID_NO_VTABLE = 100, HSCT_SAID_NO_ENT_SYMS = 101, HSCT_SAID_BAD_VPTR = 102, HSCT_SAID_BAD_TABLE = 200 };
 /* Discs: their player holds the DSP (writer_dm642) as long as its graph lives. */
 static const unsigned short kDiscConns[] = {0x24, 0x27, 0x28, 0x86, 0xb4, 0xb7};
 static int ent_conns_load(void* self) {
@@ -250,8 +279,8 @@ static int ent_conns_load(void* self) {
     int no_irt = 0;   /* B1003-500-0947B: neither table, one CAudioSourceSinkData::data with entData's rows, no IRT rows */
     if (!ent && !irt) { ent = (const unsigned char*)dlsym(self, HSCT_DATA_SYM); no_irt = ent != 0; if (no_irt) ent_sym = HSCT_DATA_SYM; }
     if (!ent || (!irt && !no_irt) || !rdbg) {
-        if (g_hsct_err != 101) {
-            g_hsct_err = 101;
+        if (g_hsct_err != HSCT_SAID_NO_ENT_SYMS) {
+            g_hsct_err = HSCT_SAID_NO_ENT_SYMS;
             char b[160]; unsigned n = put_str(b, 0, "[cpl.hsct.no_ent_syms] missing entData=");
             n = put_hex(b, n, (unsigned long)ent); n = put_str(b, n, " irtData=");
             n = put_hex(b, n, (unsigned long)irt); n = put_str(b, n, " _r_debug=");
@@ -266,8 +295,8 @@ static int ent_conns_load(void* self) {
              hsct_parse_ent_conns(ent, ent_sz, irt, irt_sz, g_ent_conns, HSCT_MAX_ENT_CONNS, &g_ent_conns_n);
     if (rc != HSCT_OK) {
         g_ent_conns_n = 0;
-        if (g_hsct_err != 200 + rc) {
-            g_hsct_err = 200 + rc;
+        if (g_hsct_err != HSCT_SAID_BAD_TABLE + rc) {
+            g_hsct_err = HSCT_SAID_BAD_TABLE + rc;
             char b[180]; unsigned n = put_str(b, 0, "[cpl.hsct.bad_ent_table] parse failed err=");
             n = put_int(b, n, rc); n = put_str(b, n, " ent_sz=0x"); n = put_hex(b, n, ent_sz);
             n = put_str(b, n, " irt_sz=0x"); n = put_hex(b, n, irt_sz); b[n] = 0; clog(b);
@@ -277,8 +306,8 @@ static int ent_conns_load(void* self) {
     if (g_logs) {
         char b[160]; unsigned n = put_str(b, 0, "HSCT: entConns=");
         n = put_int(b, n, (int)g_ent_conns_n); n = put_str(b, n, " (ent=");
-        n = put_int(b, n, (int)(ent_sz >> 4)); n = put_str(b, n, " irt=");
-        n = put_int(b, n, (int)(irt_sz >> 4)); n = put_str(b, n, ")"); b[n] = 0; clog(b);
+        n = put_int(b, n, (int)(ent_sz >> HSCT_ROW_SHIFT)); n = put_str(b, n, " irt=");
+        n = put_int(b, n, (int)(irt_sz >> HSCT_ROW_SHIFT)); n = put_str(b, n, ")"); b[n] = 0; clog(b);
     }
     return HSCT_OK;
 }
@@ -287,13 +316,13 @@ static int hsct_has(const unsigned short* ids, unsigned cnt, unsigned skip, unsi
     typedef int (*Valid)(void*);
     if (!g_iba_cm || !g_hsct_vptr) return -1;
     void* prop = iba_cm(CM_HSCT);
-    if (*(unsigned long*)prop != g_hsct_vptr || !((Valid)iba_a(0x08d1ae64UL))(prop)) return -1;
+    if (*(unsigned long*)prop != g_hsct_vptr || !((Valid)iba_a(kIbaPropValid))(prop)) return -1;
     unsigned count = *((unsigned char*)prop + iba_lay()->hsct_count);
     const unsigned char* arr = *(const unsigned char* const*)((char*)prop + iba_lay()->hsct_array);
     if (!arr) return count ? -1 : 0;
     for (unsigned i = 0; i < count; ++i) {
-        unsigned id = *(const unsigned short*)(arr + 8 * i);
-        for (unsigned k = 0; id != skip && k < cnt; ++k) if (ids[k] == id) { if (state) *state = *(const unsigned*)(arr + 8 * i + 4); return 1; }
+        unsigned id = *(const unsigned short*)(arr + HSCT_ENTRY_BYTES * i);
+        for (unsigned k = 0; id != skip && k < cnt; ++k) if (ids[k] == id) { if (state) *state = *(const unsigned*)(arr + HSCT_ENTRY_BYTES * i + HSCT_ENTRY_STATE_AT); return 1; }
     }
     return 0;
 }
@@ -306,19 +335,19 @@ static int ent_taken() { return g_ent_seen && ent_listed() == 0; }
 static void hsct_subscribe(int need) {
     if ((g_hsct_on && g_hsct_vptr && g_ent_conns_n) || !g_iba_cm) return;
     if (!need && !g_logs) return;
-    void* self = dlopen(0, 2);
+    void* self = dlopen(0, RTLD_NOW);
     unsigned long want = hsct_vptr_want(self);
     if (!want) {
-        if (g_hsct_err != 100) {
-            g_hsct_err = 100;
+        if (g_hsct_err != HSCT_SAID_NO_VTABLE) {
+            g_hsct_err = HSCT_SAID_NO_VTABLE;
             clog("[cpl.hsct.no_vtable] HSCT vtable symbol not found");
         }
         return;
     }
     unsigned long got = *(unsigned long*)iba_cm(CM_HSCT);
     if (got != want) {
-        if (g_hsct_err != 102) {
-            g_hsct_err = 102;
+        if (g_hsct_err != HSCT_SAID_BAD_VPTR) {
+            g_hsct_err = HSCT_SAID_BAD_VPTR;
             char b[160]; unsigned n = put_str(b, 0, "[cpl.hsct.bad_vptr] HSCT: unexpected object at cm+0x890 got=");
             n = put_hex(b, n, got); n = put_str(b, n, " want="); n = put_hex(b, n, want); b[n] = 0; clog(b);
         }
@@ -345,10 +374,10 @@ static int iba_check(void* app) {
     if (!iba_signatures()) { iba_ui(app, CPL_MSG_HMIMAIN_DIFFERENT); return 0; }
     typedef void* (*Factory)(unsigned);
     typedef void (*Ctor)(void*);
-    ((Ctor)iba_a(0x08201c58UL))(g_iba_target); g_iba_target_live = 1;
-    g_iba_cm = ((Factory)iba_a(0x08b9d1b0UL))(0);
+    ((Ctor)iba_a(kIbaTargetCtor))(g_iba_target); g_iba_target_live = 1;
+    g_iba_cm = ((Factory)iba_a(kIbaCmFactory))(0);
     if (!g_iba_cm) { iba_ui(app, CPL_MSG_AUDIO_SERVICE_MISSING); return 0; }
-    if (*(unsigned long*)iba_cm(CM_BUILD) != iba_a(0x0920cbbcUL)) { iba_ui(app, CPL_MSG_SERVICE_LAYOUT); return 0; }
+    if (*(unsigned long*)iba_cm(CM_BUILD) != iba_a(kIbaCmBuildVptr)) { iba_ui(app, CPL_MSG_SERVICE_LAYOUT); return 0; }
 #define IBA_LIST(m, f) if (!iba_list(m, (void*)&f)) { iba_ui(app, CPL_MSG_LISTENER_FAILED); return 0; }
     IBA_LIST(CM_BUILD_ACK, iba_audio_ack)
     IBA_LIST(CM_BUILD_ERR, iba_audio_err)
@@ -362,7 +391,7 @@ static void* g_iba_pu = 0;   /* the HMI ProcUnit (iba_capture_pu) */
 static unsigned iba_handle() {
     typedef unsigned short (*Role)();
     unsigned pr = iba_lay()->pu_role;   /* no role function: the u16 at ProcUnit + pu_role (B0909-500-0920E) */
-    unsigned role = pr ? (g_iba_pu ? *(const unsigned short*)iba_off(g_iba_pu, pr) : 0) : ((Role)iba_a(0x08d6ebbcUL))();
+    unsigned role = pr ? (g_iba_pu ? *(const unsigned short*)iba_off(g_iba_pu, pr) : 0) : ((Role)iba_a(kIbaRoleId))();
     unsigned h = ((role & 0xffffU) << 4) | 0xf000U;
     return (h + (g_iba_sequence++ & 15U)) & 0xffffU;
 }
@@ -373,15 +402,16 @@ static int g_dsp_attempted = 0;
  * (/cicaa_live, only looked at: opened read-only, never created): its pid, else 0. The ring header (aa_ring.h): magic,
  * size, wpos, rpos, reader_pid (set by cicaalive while attached, 0 when it leaves). A pid left behind by a killed
  * cicaalive is not alive any more (kill(pid, 0) -> ESRCH). */
+enum { PAGE_BYTES = 4096, RING_READER_PID = 4 };   /* a QNX page; the ring header's word reader_pid */
 static int ring_reader(const char* name) {
-    int fd = shm_open(name, 0 /* O_RDONLY */, 0);
+    int fd = shm_open(name, O_RDONLY, 0);
     if (fd < 0) return 0;
-    void* m = mmap(0, 4096, 0x100 /* QNX PROT_READ */, 1 /* MAP_SHARED */, fd, 0);
+    void* m = mmap(0, PAGE_BYTES, 0x100 /* QNX PROT_READ */, MAP_SHARED, fd, 0);
     close(fd);
     if (m == (void*)-1) return 0;
     const volatile unsigned* h = (const volatile unsigned*)m;
-    int pid = h[0] == CPL_LIVE_MAGIC ? (int)h[4] : 0;
-    munmap(m, 4096);
+    int pid = h[0] == CPL_LIVE_MAGIC ? (int)h[RING_READER_PID] : 0;
+    munmap(m, PAGE_BYTES);
     if (pid <= 0 || pid == g_dsp_pid) return 0;
     if (kill(pid, 0) == 0 || errno != ESRCH) return pid;
     return 0;
@@ -474,19 +504,20 @@ static long g_rgb_pending_ms = 0, g_rgb_begin_ms = 0;
 static int g_rgb_last = -9;      /* last cicplay_rgb_poll() result (logged on change) */
 static int g_l1_last = -9;       /* last cicplay_l1_state() (logged on change) */
 static void l1_release(const char* why);
-static unsigned char g_menu_saved = 255;
+static unsigned char g_menu_saved = ALPHA_OPAQUE;
 static long g_menu_last = 0;
 static unsigned long g_menu_hmi_seen = 0;   /* cicplay_l1_hmi_shows() at our last show */
 static int g_hmi_alpha = 0;                 /* the menu layer's alpha over CarPlay: 255 with popups.on, else 0 */
-static int menu_list_cid() { return g_hmi_alpha ? 256 : CPL_L1_CID_NONE; }
+static int menu_list_cid() { return g_hmi_alpha ? CPL_L1_CID_MENU : CPL_L1_CID_NONE; }
 static int text_ptr(unsigned long v) { return v >= 0x08000000UL && v < 0x09000000UL; }
 static LmgrShow lmgr_show_fn() {
     if (g_lmgr_show) return g_lmgr_show;
-    void* h = dlopen("libproject_qnxapp_collect_srvlayermanager_client.so", 2);
-    if (!h) h = dlopen("/usr/lib/libproject_qnxapp_collect_srvlayermanager_client.so", 2);
+    void* h = dlopen("libproject_qnxapp_collect_srvlayermanager_client.so", RTLD_NOW);
+    if (!h) h = dlopen("/usr/lib/libproject_qnxapp_collect_srvlayermanager_client.so", RTLD_NOW);
     if (h) g_lmgr_show = (LmgrShow)dlsym(h, "lmgrShowDisplayables");
     return g_lmgr_show;
 }
+enum { LM_LAYER_CID_SLOT = 17 };   /* a layer object's cid getter */
 static int menu_find_layer() {
     if (!g_iba_mgr) return -1;
     for (int i = 0; i < 28; i++) {
@@ -495,9 +526,9 @@ static int menu_find_layer() {
         if (obj) {
             unsigned long* vt = *(unsigned long**)obj;
             if (text_ptr((unsigned long)vt) || ((unsigned long)vt >= 0x09000000UL && (unsigned long)vt < 0x0a000000UL))
-                if (text_ptr(vt[17])) { typedef int (*Cid)(void*); cid = ((Cid)vt[17])(obj); }
+                if (text_ptr(vt[LM_LAYER_CID_SLOT])) { typedef int (*Cid)(void*); cid = ((Cid)vt[LM_LAYER_CID_SLOT])(obj); }
         }
-        if (cid == 256) return i;
+        if (cid == CPL_L1_CID_MENU) return i;
     }
     return -1;
 }
@@ -544,6 +575,7 @@ static CamBuild kCamBuilds[] = {
 static const CamBuild* g_cam_b = 0;   /* checked: the guard works */
 /* g_cam: above, with the display's state */
 static int g_cam_off = 0;             /* ticks since the last view */
+enum { CAM_COOLDOWN_TICKS = 2 };      /* the view's cooldown (cam_page_event) */
 static int g_cam_last = -1;           /* last logged state */
 static int g_cam_open = 0;            /* the open of page 410 waits for the view's end (cam_event) */
 static int g_cam_app = -1;            /* the application before the view, -1 not known */
@@ -557,15 +589,15 @@ static int cam_arm() {
     for (unsigned i = 0; i < IBA_N(kCamBuilds); ++i)
         if (g_iba_profile && str_eq(kCamBuilds[i].profile, g_iba_profile->name)) b = &kCamBuilds[i];
     if (!b || g_cam_b) return 1;
-    typedef void* (*Draw)(); void* draw = ((Draw)iba_a(0x08ae34e4UL))();
-    void* self = dlopen(0, 2);
+    typedef void* (*Draw)(); void* draw = ((Draw)iba_a(kIbaDrawGetter))();
+    void* self = dlopen(0, RTLD_NOW);
     unsigned long* appvt = self ? (unsigned long*)dlsym(self, "_ZTV22CHmiApplicationManager") : 0;
     unsigned long* mvt = g_iba_mgr ? *(unsigned long**)g_iba_mgr : 0;
     unsigned long* dvt = draw ? *(unsigned long**)draw : 0;
-    int ok = appvt && (unsigned long)appvt + 8 == b->app_vptr && *(unsigned long*)b->appmgr == b->app_vptr &&
-             mvt && mvt[lm_slot(18)] == b->commit && *(const unsigned long*)b->commit == b->commit_sig0 &&
+    int ok = appvt && (unsigned long)appvt + VTABLE_HEAD_BYTES == b->app_vptr && *(unsigned long*)b->appmgr == b->app_vptr &&
+             mvt && mvt[lm_slot(LM_SLOT_COMMIT)] == b->commit && *(const unsigned long*)b->commit == b->commit_sig0 &&
              *(const unsigned long*)(b->commit + 4) == b->commit_sig1 &&
-             dvt && dvt[11] == b->draw_begin && dvt[9] == b->draw_end;
+             dvt && dvt[DRAW_SLOT_BEGIN] == b->draw_begin && dvt[DRAW_SLOT_END] == b->draw_end;
     clog_val("camera guard armed", ok ? 1 : 0);
     if (ok) g_cam_b = b;
     g_cam_note = "";
@@ -573,17 +605,18 @@ static int cam_arm() {
     return 1;
 }
 /* The active application (word at +60 of the static application manager), -1 if it is not what was checked. */
+enum { APPMGR_ACTIVE_WORD = 15 };   /* +60 */
 static int cam_app() {
     if (!g_cam_b || *(unsigned long*)g_cam_b->appmgr != g_cam_b->app_vptr) return -1;
-    return (int)((volatile unsigned long*)g_cam_b->appmgr)[15];
+    return (int)((volatile unsigned long*)g_cam_b->appmgr)[APPMGR_ACTIVE_WORD];
 }
 /* cam_view() from HmiMain's memory alone, for any thread (l1_auto: libcicplay's flip thread). */
 static int cam_view_mem() {
     if (!g_cam_b) return 0;
     int app = cam_app();
     if (app < 0) return 0;
-    if (app >= 11 && app <= 13) return 1;
-    return (!g_cam_b->need_tuiv || tuiv_installed()) && *(volatile unsigned long*)iba_a(0x091fda28UL) != 0;
+    if (app >= CIC_APP_VIEW_FIRST && app <= CIC_APP_VIEW_LAST) return 1;
+    return (!g_cam_b->need_tuiv || tuiv_installed()) && *(volatile unsigned long*)iba_a(kIbaVideoLayerCounter) != 0;
 }
 /* libcicplay's flip thread saw a view while our picture had the screen (l1_auto): which application, for the log. */
 static volatile int g_cam_seen = 0;
@@ -596,27 +629,27 @@ static int cam_view() {
 }
 /* HmiMain re-applies its own list: the menu layer's alpha back, dirty flag (mgr + 4), commit. No list of ours. */
 static void cam_give_back() {
-    typedef void* (*Draw)(); void* draw = ((Draw)iba_a(0x08ae34e4UL))();
+    typedef void* (*Draw)(); void* draw = ((Draw)iba_a(kIbaDrawGetter))();
     if (!g_iba_mgr || !draw) return;
     unsigned long* vt = *(unsigned long**)g_iba_mgr; unsigned long* dvt = *(unsigned long**)draw;
     typedef int (*Begin)(void*); typedef void (*End)(void*); typedef void (*Commit)(void*);
     typedef int (*GetAlpha)(void*, unsigned, unsigned char*); typedef void (*SetAlpha)(void*, unsigned, unsigned);
-    int d = ((Begin)dvt[11])(draw);
+    int d = ((Begin)dvt[DRAW_SLOT_BEGIN])(draw);
     int i = menu_find_layer(); if (i < 0) i = g_menu_idx;
     if (i >= 0) {
         unsigned char a = 0;
-        if (((GetAlpha)vt[lm_slot(15)])(g_iba_mgr, (unsigned)i, &a) && a == 0)
-            ((SetAlpha)vt[lm_slot(14)])(g_iba_mgr, (unsigned)i, g_menu_saved ? g_menu_saved : 255);
+        if (((GetAlpha)vt[lm_slot(LM_SLOT_GET_ALPHA)])(g_iba_mgr, (unsigned)i, &a) && a == 0)
+            ((SetAlpha)vt[lm_slot(LM_SLOT_SET_ALPHA)])(g_iba_mgr, (unsigned)i, g_menu_saved ? g_menu_saved : ALPHA_OPAQUE);
     }
     unsigned long* dirty = (unsigned long*)g_iba_mgr + 1;
     if (*dirty != 1) *dirty = 1;
-    ((Commit)vt[lm_slot(18)])(g_iba_mgr);
-    if (d == 1) ((End)dvt[9])(draw);
+    ((Commit)vt[lm_slot(LM_SLOT_COMMIT)])(g_iba_mgr);
+    if (d == 1) ((End)dvt[DRAW_SLOT_END])(draw);
     if (*dirty == 1) {   /* not applied: at least menu and camera */
-        LmgrShow f = lmgr_show_fn(); int cids[2] = {256, 28}; int rc = f ? f(cids, 2, 0) : -1;
+        LmgrShow f = lmgr_show_fn(); int cids[2] = {CPL_L1_CID_MENU, CPL_L1_CID_CAMERA}; int rc = f ? f(cids, 2, 0) : -1;
         clog_val("camera guard: HmiMain did not re-apply, list {256, 28} rc", rc);
     }
-    g_menu_idx = -1; g_menu_saved = 255;
+    g_menu_idx = -1; g_menu_saved = ALPHA_OPAQUE;
 }
 /* keep: the user went to another page while a view was up. As a focus loss: the poll thread hides or stops the display,
  * and until it has, rgb_show does not bring the picture back. */
@@ -627,7 +660,7 @@ static int cam_tick() {
     if (!g_iba_layer) { g_cam = 0; return 0; }   /* no display: nothing to guard */
     int v = cam_view();
     if (v != g_cam_last) { g_cam_last = v; clog_val("camera guard: view on screen", v); clog_val("  active application", cam_app());
-        clog_val("  layer 26 counter", (int)*(unsigned long*)iba_a(0x091fda28UL)); }
+        clog_val("  layer 26 counter", (int)*(unsigned long*)iba_a(kIbaVideoLayerCounter)); }
     if (g_cam_seen) {
         clog_val("camera guard: libcicplay saw the view first, application then", g_cam_seen_app);
         g_cam_seen = 0;
@@ -652,7 +685,7 @@ static int cam_tick() {
     int app = cam_app();
     if (g_live_disp && g_live_user && g_cam_app >= 0 && app >= 0 && app != g_cam_app)
         cam_leave("camera guard: another application after the view -> leave CarPlay display");
-    if (++g_cam_off >= 2) {
+    if (++g_cam_off >= CAM_COOLDOWN_TICKS) {
         g_cam = 0; clog("camera guard: view gone, the picture may show again");
         /* page 410 in front again whatever the view left there (e.g. B1107 returning to page 20 Connect), so keys and L1 restore */
         if (g_live_disp && g_live_user) { g_cam_open = 1; g_live_disp_ms = mono_ms(); }
@@ -710,23 +743,23 @@ static void cam_event(void* app, unsigned e) {
 static int menu_hide() {
     if (!g_menu_hidden) {
         g_menu_hidden = 1; g_menu_idx = -1;
-        g_hmi_alpha = file_exists(CPL_POPUPS_ON) ? 255 : 0;
+        g_hmi_alpha = file_exists(CPL_POPUPS_ON) ? ALPHA_OPAQUE : 0;
         if (g_hmi_alpha) clog("popups.on: HMI menu layer kept over CarPlay");
         if (g_iba_mgr) {
             int i = menu_find_layer();
             unsigned long* vt = *(unsigned long**)g_iba_mgr;
-            if (i >= 0 && vt[lm_slot(14)] == iba_a(0x08af0210UL) && vt[lm_slot(15)] == iba_a(0x08af0278UL)) {
+            if (i >= 0 && vt[lm_slot(LM_SLOT_SET_ALPHA)] == iba_a(kIbaLmSetAlpha) && vt[lm_slot(LM_SLOT_GET_ALPHA)] == iba_a(kIbaLmGetAlpha)) {
                 typedef int (*GetAlpha)(void*, unsigned, unsigned char*);
                 typedef void (*SetAlpha)(void*, unsigned, unsigned);
-                unsigned char a = 255; if (((GetAlpha)vt[lm_slot(15)])(g_iba_mgr, (unsigned)i, &a)) g_menu_saved = a;
-                ((SetAlpha)vt[lm_slot(14)])(g_iba_mgr, (unsigned)i, (unsigned)g_hmi_alpha); g_menu_idx = i;
+                unsigned char a = ALPHA_OPAQUE; if (((GetAlpha)vt[lm_slot(LM_SLOT_GET_ALPHA)])(g_iba_mgr, (unsigned)i, &a)) g_menu_saved = a;
+                ((SetAlpha)vt[lm_slot(LM_SLOT_SET_ALPHA)])(g_iba_mgr, (unsigned)i, (unsigned)g_hmi_alpha); g_menu_idx = i;
                 if (g_cam_b && !g_cam_b->need_tuiv) {   /* committed now on B1107, or HmiMain's next update would replace our list */
-                    typedef void* (*Draw)(); void* draw = ((Draw)iba_a(0x08ae34e4UL))();
+                    typedef void* (*Draw)(); void* draw = ((Draw)iba_a(kIbaDrawGetter))();
                     typedef int (*Begin)(void*); typedef void (*End)(void*); typedef void (*Commit)(void*);
                     unsigned long* dvt = draw ? *(unsigned long**)draw : 0;
-                    int d = dvt ? ((Begin)dvt[11])(draw) : 0;
-                    ((Commit)vt[lm_slot(18)])(g_iba_mgr);
-                    if (d == 1) ((End)dvt[9])(draw);
+                    int d = dvt ? ((Begin)dvt[DRAW_SLOT_BEGIN])(draw) : 0;
+                    ((Commit)vt[lm_slot(LM_SLOT_COMMIT)])(g_iba_mgr);
+                    if (d == 1) ((End)dvt[DRAW_SLOT_END])(draw);
                 }
             }
         }
@@ -735,7 +768,7 @@ static int menu_hide() {
     if (g_cp_l1_hmi_shows) g_menu_hmi_seen = g_cp_l1_hmi_shows();
     /* libcicplay has shown this list already and HmiMain none since: not again, each list blanks L1 for a moment
        (its list is {29}: with popups.on ours is {0x100}, and libcicplay's own show is not armed then) */
-    if (!g_hmi_alpha && g_cp_l1_auto_end && g_cp_l1_auto_end() == 2) { clog("show list {29}: libcicplay's is up"); g_menu_last = mono_ms(); return 0; }
+    if (!g_hmi_alpha && g_cp_l1_auto_end && g_cp_l1_auto_end() == CPL_L1END_OURS) { clog("show list {29}: libcicplay's is up"); g_menu_last = mono_ms(); return 0; }
     int cids[1] = {menu_list_cid()}, rc = f ? f(cids, 1, 0) : -1;
     if (f) clog_val(g_hmi_alpha ? "show list {0x100} (the HMI over L1): rc" : "show list {29} (nothing of display 0 but L1): rc", rc);
     else clog("show list: lmgrShowDisplayables not found");
@@ -743,8 +776,9 @@ static int menu_hide() {
     g_menu_last = mono_ms();
     return rc;
 }
+enum { MENU_HOLD_MS = 500 };   /* menu_hold re-applies the list at most this often */
 static void menu_hold(long now) {
-    if (!g_menu_hidden || !g_lmgr_show || now - g_menu_last < 500) return;
+    if (!g_menu_hidden || !g_lmgr_show || now - g_menu_last < MENU_HOLD_MS) return;
     if (g_cp_l1_hmi_shows) {
         unsigned long n = g_cp_l1_hmi_shows();
         if (n == g_menu_hmi_seen) return;      /* no list of HmiMain's since ours: ours is still the one shown */
@@ -778,10 +812,10 @@ static void menu_restore() {
     if (g_menu_idx >= 0 && g_iba_mgr) {
         unsigned long* vt = *(unsigned long**)g_iba_mgr;
         typedef void (*SetAlpha)(void*, unsigned, unsigned);
-        ((SetAlpha)vt[lm_slot(14)])(g_iba_mgr, (unsigned)g_menu_idx, g_menu_saved); g_menu_idx = -1;
+        ((SetAlpha)vt[lm_slot(LM_SLOT_SET_ALPHA)])(g_iba_mgr, (unsigned)g_menu_idx, g_menu_saved); g_menu_idx = -1;
     }
     LmgrShow f = lmgr_show_fn();
-    if (f) { int cids[1] = {256}; f(cids, 1, 0); }
+    if (f) { int cids[1] = {CPL_L1_CID_MENU}; f(cids, 1, 0); }
     clog_val("show list {0x100} after the L1 picture, re-asserts", g_menu_reasserts);
     g_menu_reasserts = 0; g_menu_last = 0;
 }
@@ -789,7 +823,7 @@ static void menu_restore() {
  * log folder, which the stick collects. One unreaped ksh per call (at stop only). */
 static void slog_dump(const char* tag) {
     if (!g_logs) return;
-    struct timespec t; clock_gettime(0 /* CLOCK_REALTIME */, &t);
+    struct timespec t; clock_gettime(CLOCK_REALTIME, &t);
     clog_val("realtime s (sloginfo clock)", (int)t.tv_sec);
     char cmd[160]; unsigned n = put_str(cmd, 0, "sloginfo > " CPL_LOGDIR "/slog_");
     n = put_str(cmd, n, tag); n = put_str(cmd, n, ".txt 2>&1"); cmd[n] = 0;

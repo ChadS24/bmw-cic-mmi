@@ -43,6 +43,7 @@ static void obc_not_read(int at) {
 static int g_obc_hour = -1, g_obc_minute = -1, g_obc_km = -1;      /* as sent last */
 static unsigned long g_obc_vptr[3] = {0, 0, 0};        /* COperationBordcomputer, CShowTimeDate, CCalculatedNaviKI */
 static long g_obc_at = 0;
+static const unsigned long kObcClockStatus1123S = 0x08be4e50UL;   /* CShowTimeDate's status, its vtable entry 8 (above) */
 static void obc_install(void* self) {
     /* g_obc_live stays: a distance that could not be taken back when the last session ended is still to go */
     g_obc_ok = 0; g_obc_hour = g_obc_minute = g_obc_km = -1; g_obc_at = 0;
@@ -57,36 +58,36 @@ static void obc_install(void* self) {
     int ok = 1;
     for (int i = 0; i < 3; ++i) {
         unsigned long* st = (unsigned long*)dlsym(self, name[i]);
-        g_obc_vptr[i] = st ? (unsigned long)(st + 2) : 0;
+        g_obc_vptr[i] = st ? (unsigned long)(st + VTABLE_HEAD_WORDS) : 0;
         /* the clock's fields are where they were read, and it is asked as the car's values are */
-        ok = ok && st && (i != 1 || (st[8] == 0x08be4e50UL && st[15] == g_cc[3].at));
+        ok = ok && st && (i != 1 || (st[PROP_HANDLER_SLOT] == kObcClockStatus1123S && st[PROP_SLOT_NOTIFY] == g_cc[CAR_CODE_NOTIFY].at));
     }
     g_obc_ok = ok;
     clog_val("on-board computer: arrival time and distance ready", ok);
 }
 /* The cluster's proxy if it can send (as car_tick asks for it), else 0. */
 static char* obc_proxy() {
-    char* p = (char*)((void* (*)(int))g_cc[1].at)(0);
-    return p && *(unsigned long*)p == g_car_vptr[1] && *(int*)(p + 88) == 2 && *(void**)(p + 52) ? p : 0;
+    char* p = (char*)((void* (*)(int))g_cc[CAR_CODE_CLUSTER].at)(0);
+    return p && *(unsigned long*)p == g_car_vptr[1] && *(int*)(p + PROXY_STATE_AT) == PROXY_CONNECTED && *(void**)(p + PROXY_LINK_AT) ? p : 0;
 }
 /* One Set to a function of the cluster: its parameters, each 1 or 2 bytes wide as wide[] says. 1: sent. */
 static int obc_send(char* kp, int at, unsigned long vptr, unsigned fkt, const unsigned char* b, const unsigned char* wide, unsigned fields) {
     char* fn = kp + at;
     if (*(unsigned long*)fn != vptr || *(char**)(fn + 20) != kp) { obc_not_read(at); return 0; }
     unsigned long m[16] = {0};
-    ((void (*)(void*, int))g_hud_code[1].at)(m, -1);
-    int ok = ((int (*)(void*, void*, int))g_hud_code[2].at)(fn, m, 0);
+    ((void (*)(void*, int))g_hud_code[HUD_CODE_MAKE].at)(m, -1);
+    int ok = ((int (*)(void*, void*, int))g_hud_code[HUD_CODE_ADDRESS].at)(fn, m, 0);
     unsigned char* h = (unsigned char*)m;
-    if (ok && (h[4] != OBC_FBLOCK || *(unsigned short*)(h + 6) != fkt)) {  /* not the function that was read: nothing goes */
-        clog_val("on-board computer: off: the cluster's function has another number", *(unsigned short*)(h + 6));
-        clog_val("  expected", (int)fkt); clog_val("  in block", h[4]);
+    if (ok && (h[MSG_BLOCK_AT] != OBC_FBLOCK || *(unsigned short*)(h + MSG_FKT_AT) != fkt)) {  /* not the function that was read: nothing goes */
+        clog_val("on-board computer: off: the cluster's function has another number", *(unsigned short*)(h + MSG_FKT_AT));
+        clog_val("  expected", (int)fkt); clog_val("  in block", h[MSG_BLOCK_AT]);
         g_obc_ok = 0; ok = 0;
     }
     for (unsigned i = 0; ok && i < fields; b += wide[i], ++i)
-        ok = wide[i] == 2 ? ((int (*)(void*, unsigned))g_hud_code[3].at)(m, (unsigned)b[0] << 8 | b[1])
-                          : ((int (*)(void*, unsigned))g_hud_code[4].at)(m, b[0]);
-    if (ok) ok = ((int (*)(void*, void*))g_hud_code[5].at)(fn, m);
-    ((void (*)(void*))g_hud_code[6].at)(m);
+        ok = wide[i] == 2 ? ((int (*)(void*, unsigned))g_hud_code[HUD_CODE_ADD16].at)(m, (unsigned)b[0] << 8 | b[1])
+                          : ((int (*)(void*, unsigned))g_hud_code[HUD_CODE_ADD8].at)(m, b[0]);
+    if (ok) ok = ((int (*)(void*, void*))g_hud_code[HUD_CODE_SEND].at)(fn, m);
+    ((void (*)(void*))g_hud_code[HUD_CODE_END].at)(m);
     if (!ok && g_obc_ok && g_obc_fail < 3) { ++g_obc_fail; clog_val("on-board computer: a message did not go, function", (int)fkt); }
     return ok;
 }
@@ -131,11 +132,11 @@ static void obc_tick(long now) {
     char* clock = kp + OBC_AT_CLOCK;
     int hour = 0, minute = 0;
     if (*(unsigned long*)clock != g_obc_vptr[1] || *(char**)(clock + 20) != kp) { obc_not_read(OBC_AT_CLOCK); return; }
-    if (g_obc_asked != clock) { g_obc_asked = clock; ((int (*)(void*))g_cc[3].at)(clock); }
+    if (g_obc_asked != clock) { g_obc_asked = clock; ((int (*)(void*))g_cc[CAR_CODE_NOTIFY].at)(clock); }
     if (g.left_s < 0) return;                              /* the phone tells no time left: no arrival time */
     if (!g_obc_route_at) g_obc_route_at = now ? now : 1;
     int ch = *(unsigned char*)(clock + OBC_CLOCK_HOUR), cm = *(unsigned char*)(clock + OBC_CLOCK_MINUTE);
-    int known = ((int (*)(void*))g_cc[2].at)(clock);
+    int known = ((int (*)(void*))g_cc[CAR_CODE_VALID].at)(clock);
     if (!known || !obc_arrival(ch, cm, g.left_s, &hour, &minute)) {
         if (g_obc_clock_told != 2 && now - g_obc_route_at > OBC_CLOCK_WAIT_MS) {       /* said, not passed over */
             g_obc_clock_told = 2;
@@ -224,7 +225,7 @@ static void klist_install(void* self) {
     unsigned long lo = self ? (unsigned long)dlsym(self, "_btext") : 0, hi = self ? (unsigned long)dlsym(self, "_fini") : 0;
     static const char* const name[3] = {"_ZTVN17CStbKombiMiscFkts11CKIListInfoE", "_ZTVN17CStbKombiMiscFkts14CKIListContentE",
                                         "_ZTVN17CStbKombiMiscFkts15CKIListPositionE"};
-    static const int hud[4] = {1, 3, 4, 6};                /* of kHudCode1123S: make, add two bytes, add a byte, end */
+    static const int hud[4] = {HUD_CODE_MAKE, HUD_CODE_ADD16, HUD_CODE_ADD8, HUD_CODE_END};                /* of kHudCode1123S: make, add two bytes, add a byte, end */
     int ok = lo && hi > lo && g_car_ok && g_cc == kCarCode1123S;
     for (unsigned i = 0; ok && i < IBA_N(kKlCode1123S); ++i)
         ok = hud_code_in(kKlCode1123S[i].at, kKlCode1123S[i].bytes, lo, hi) &&
@@ -235,7 +236,7 @@ static void klist_install(void* self) {
     }
     for (int i = 0; ok && i < 3; ++i) {
         unsigned long* st = (unsigned long*)dlsym(self, name[i]);
-        g_kl_vptr[i] = st ? (unsigned long)(st + 2) : 0;
+        g_kl_vptr[i] = st ? (unsigned long)(st + VTABLE_HEAD_WORDS) : 0;
         ok = st != 0;
     }
     g_kl_ok = ok;
@@ -263,21 +264,21 @@ static int klist_msg(char* stub, int at, unsigned long vptr, unsigned fkt, unsig
     char* fn = stub + at;
     if (*(unsigned long*)fn != vptr || *(char**)(fn + 20) != stub) return -1;
     unsigned long m[16] = {0};
-    ((void (*)(void*, int))kHudCode1123S[1].at)(m, -1);
+    ((void (*)(void*, int))kHudCode1123S[HUD_CODE_MAKE].at)(m, -1);
     int ok = ((int (*)(void*, void*, int))kKlCode1123S[KL_CODE_ADDRESS].at)(fn, m, KL_OP_STATUS);
     unsigned char* h = (unsigned char*)m;
-    if (ok && (h[4] != KL_FBLOCK || *(unsigned short*)(h + 6) != fkt)) {   /* not the function that was read: nothing goes */
-        clog_val("cluster lists: off: the list's function has another number", *(unsigned short*)(h + 6));
-        clog_val("  expected", (int)fkt); clog_val("  in block", h[4]);
+    if (ok && (h[MSG_BLOCK_AT] != KL_FBLOCK || *(unsigned short*)(h + MSG_FKT_AT) != fkt)) {   /* not the function that was read: nothing goes */
+        clog_val("cluster lists: off: the list's function has another number", *(unsigned short*)(h + MSG_FKT_AT));
+        clog_val("  expected", (int)fkt); clog_val("  in block", h[MSG_BLOCK_AT]);
         g_kl_ok = 0; ok = 0;
     }
-    if (ok) *(unsigned short*)(h + 2) = (unsigned short)target;
+    if (ok) *(unsigned short*)(h + MSG_DEVICE_AT) = (unsigned short)target;
     for (unsigned i = 0; ok && i < n; ++i)
-        ok = it[i].kind == KL_BYTE ? ((int (*)(void*, unsigned))kHudCode1123S[4].at)(m, it[i].v)
-           : it[i].kind == KL_WORD ? ((int (*)(void*, unsigned))kHudCode1123S[3].at)(m, it[i].v)
+        ok = it[i].kind == KL_BYTE ? ((int (*)(void*, unsigned))kHudCode1123S[HUD_CODE_ADD8].at)(m, it[i].v)
+           : it[i].kind == KL_WORD ? ((int (*)(void*, unsigned))kHudCode1123S[HUD_CODE_ADD16].at)(m, it[i].v)
            : ((int (*)(void*, const unsigned short*, unsigned))kKlCode1123S[KL_CODE_TEXT].at)(m, it[i].text, KL_TEXT_MOST);
     if (ok) ok = ((int (*)(void*, void*))kKlCode1123S[KL_CODE_SEND].at)(fn, m);
-    ((void (*)(void*))kHudCode1123S[6].at)(m);
+    ((void (*)(void*))kHudCode1123S[HUD_CODE_END].at)(m);
     return ok != 0;
 }
 /* A list to the cluster: content, position, info, with a new number, as HmiMain sends its own. 1: all three went. */
@@ -315,7 +316,7 @@ static int klist_needs_tick() {
     if (!g_kl_calls || !g_cp_busy || !g_cp_busy()) return 0;
     struct cpl_phone_view v;                               /* its own: the HMI thread's is g_kl_pv */
     cicplay_phone_view(&v);
-    return v.call == 1 || v.call == 2 || v.call == 3 || (g_kl_st.ended_known && v.ended != g_kl_st.ended_seen);
+    return v.call == CPL_PV_CALL_SENDING || v.call == CPL_PV_CALL_RINGING || v.call == CPL_PV_CALL_CONNECTING || (g_kl_st.ended_known && v.ended != g_kl_st.ended_seen);
 }
 /* A media key of ours went to the phone: the track shows for a while. */
 static void klist_poke() {

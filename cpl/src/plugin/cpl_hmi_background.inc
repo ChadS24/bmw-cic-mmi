@@ -54,7 +54,7 @@ struct NativeBackend {
         if (g_ent_stray && ent_listed() == 1) {   /* connected after all: a Build would change nothing, its input would stay */
             typedef int (*Connection)(void*, unsigned short, unsigned short);
             unsigned h = iba_handle();
-            if (iba_before("release a late 0x80")) clog_val("late 0x80 released, rc", ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT));
+            if (iba_before("release a late 0x80")) clog_val("late 0x80 released, rc", ((Connection)iba_a(kIbaCmRemove))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT));
             message(CPL_MSG_SOURCE_LATE); return false;
         }
         g_ent_stray = 0;
@@ -101,13 +101,13 @@ struct NativeBackend {
         auto_publish(s);
     }
     int helper_status() {
-        if (!g_dsp_pid) return 2;
+        if (!g_dsp_pid) return HELPER_FAILED;
         int st = 0; int r = waitpid(g_dsp_pid, &st, WNOHANG); int error = r < 0 ? errno : 0;
-        if (r == 0) return 0;
-        if (r < 0 && error != ECHILD) return 0;
+        if (r == 0) return HELPER_RUNNING;
+        if (r < 0 && error != ECHILD) return HELPER_RUNNING;
         g_dsp_pid = 0; clog_val("cicaalive exit", st);
         if (r > 0) live_exit_seen(st);
-        return r < 0 || st != 0 ? 2 : 1;
+        return r < 0 || st != 0 ? HELPER_FAILED : HELPER_ENDED;
     }
 };
 /* ---- 0x80 requests and releases without an answer; a close left over ---- */
@@ -120,19 +120,19 @@ static int g_show_pending = 0;   /* show asked (command 1 / 6) */
  *  - release, refused or 5 s without an answer: not listed any more -> released; else sent again, REL_TRIES times;
  *    then dropped. A connection that is still up after that does no harm to the next start: 0x80 is released first or
  *    the start is refused with a text (ent_clear, preflight). */
-enum { REL_TRIES = 2, REL_WAIT_MS = 5000 };
+enum { REL_TRIES = 2, REL_WAIT_MS = 5000, MEDIA_ANSWER_MS = 8000 };
 static int g_rel_tries = 0;
 static int media_listed() { return ent_listed(); }
 static void media_unanswered(long now) {
     if (!g_iba.ready || pthread_self() != g_iba_tid) return;
     typedef int (*Connection)(void*, unsigned short, unsigned short);
-    if (g_iba.sent[CPL_OP_AUDIO] && !g_iba.result[CPL_OP_AUDIO] && (unsigned long)(now - g_iba.issued_at[CPL_OP_AUDIO]) > 8000UL) {
+    if (g_iba.sent[CPL_OP_AUDIO] && !g_iba.result[CPL_OP_AUDIO] && (unsigned long)(now - g_iba.issued_at[CPL_OP_AUDIO]) > (unsigned long)MEDIA_ANSWER_MS) {
         int in = media_listed();
         clog_media("no answer in 8 s, listed (1 taken as granted, else as refused)", in);
         if (in == 1) { iba_event(CPL_OP_AUDIO, g_iba.handles[CPL_OP_AUDIO], 1); return; }
         unsigned h = iba_handle(); g_ent_stray = 1;
         if (iba_before("take back the media audio"))
-            clog_media("taken back, rc", ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT));
+            clog_media("taken back, rc", ((Connection)iba_a(kIbaCmRemove))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT));
         if (iba_event(CPL_OP_AUDIO, g_iba.handles[CPL_OP_AUDIO], 0))
             g_iba_msg = CPL_MSG_SOURCE_NO_ANSWER;
     }
@@ -152,7 +152,7 @@ static void media_unanswered(long now) {
         unsigned h = iba_handle();
         if (!iba_before("release audio again")) return;
         g_iba.release_again(h, now);
-        clog_media("release requested, rc", ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT));
+        clog_media("release requested, rc", ((Connection)iba_a(kIbaCmRemove))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT));
         return;
     }
     clog_media("release given up (the CIC does not confirm it); listed", media_listed());
@@ -181,13 +181,14 @@ static int close_retry(void* app) {
     /* An answer that came on another thread was not taken; media_unanswered ends the wait for it. */
     g_iba_suspended = 0;
     if (g_auto_player.phase == AUTO_BLOCKED) g_rel_tries = 0;
-    clog_val("close left over: tried again, worker", auto_request(4));
+    clog_val("close left over: tried again, worker", auto_request(AUTO_CMD_STOP));
     ui(app, MODEL_STATUS, close_left_text());
     return 1;
 }
 /* ---- another source picked, 0x80 renewed after an aborted sleep (bg_tick) ---- */
 /* Entertainment source (0x80), hidden or shown: another source picked -> 1. Another one listed instead for two ticks,
  * or ours gone for 3 s; not while 0x31 is in use or our source still has to come back after it. */
+enum { ENT_OTHER_TICKS = 2, ENT_GONE_MS = 3000 };
 static int ent_lost(long now) {
     int in = ent_listed();
     if (in == 1) { if (!g_ent_seen) clog("0x80 listed in the connection table"); g_ent_seen = 1; }
@@ -196,7 +197,7 @@ static int ent_lost(long now) {
     }
     if (!g_ent_gone_ms) { g_ent_gone_ms = now; clog("0x80 is not in the connection table any more"); }
     if (ent_other_listed() == 1) ++g_ent_other; else g_ent_other = 0;
-    return g_ent_other >= 2 || (unsigned long)(now - g_ent_gone_ms) > 3000UL;
+    return g_ent_other >= ENT_OTHER_TICKS || (unsigned long)(now - g_ent_gone_ms) > (unsigned long)ENT_GONE_MS;
 }
 /* A CIC that is about to sleep and woken again within seconds calls its shutdown off. 0x80 then stays in the connection
  * table (0x080/1 with mute 0x12 listed, a little later 0x080/0), but the head unit has dropped AUX as its source: the
@@ -232,7 +233,7 @@ static void ent_renew_tick(long now) {
         g_renew.st = R_IDLE;
         if (!iba_before("release 0x80 to renew it")) return;
         unsigned h = iba_handle();
-        int rc = ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT);
+        int rc = ((Connection)iba_a(kIbaCmRemove))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT);
         clog_val("0x80 released to renew it, rc", rc);
         if (rc) { g_renew.st = R_REL; g_renew.at = now; }
     } else if (g_renew.st == R_REL) {
@@ -261,13 +262,14 @@ static int ent_release_foreign(const char* why) {
     unsigned h = iba_handle();
     hsct_log(why);
     if (!iba_before("release a 0x80 that is not ours")) return 0;
-    clog_val("0x80 already up: released first, rc", ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT));
+    clog_val("0x80 already up: released first, rc", ((Connection)iba_a(kIbaCmRemove))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_ENT));
     return 1;
 }
 /* HMI thread, before a display start over 0x80: the CIC brings its last source back at boot, so 0x80 can be up already, built
  * before its input was set. Released first; 1 = the start waits, at most 5 s. Not while another cicaalive (Android Auto)
  * runs: the 0x80 may be its own, and the start is refused then anyway (preflight). */
 static long g_ent_clear_ms = 0;
+enum { ENT_CLEAR_WAIT_MS = 5000 };
 static int ent_clear(void* app, long now) {
     if (g_aux <= 0 || g_auto_player.active() || foreign_live() || !iba_check(app)) { g_ent_clear_ms = 0; return 0; }
     hsct_subscribe(1);
@@ -276,7 +278,7 @@ static int ent_clear(void* app, long now) {
         if (!ent_release_foreign("0x80 listed before the start")) return 0;
         g_ent_clear_ms = now ? now : 1; return 1;
     }
-    if ((unsigned long)(now - g_ent_clear_ms) <= 5000UL) return 1;
+    if ((unsigned long)(now - g_ent_clear_ms) <= (unsigned long)ENT_CLEAR_WAIT_MS) return 1;
     clog("0x80 still listed 5 s after its release"); g_ent_clear_ms = 0;
     return 0;
 }
@@ -367,7 +369,7 @@ static void auto_tick(void* app) {
     if (abort) {
         tilt_release("executor abort");
         tui_keys_release("executor abort");
-        if (close_left() && auto_request(4)) {
+        if (close_left() && auto_request(AUTO_CMD_STOP)) {
             clog("executor job ran after the give-up -> close");
             g_v.begin_wait = 0; g_auto_player.fail(b, CPL_MSG_CIC_SLOW, now);
         } else if (close_left()) { g_auto_player.phase = AUTO_BLOCKED; auto_publish(CPL_MSG_CIC_NOT_RESPONDING_RETRY); }
@@ -384,19 +386,19 @@ static void auto_tick(void* app) {
            asked: its start (1), show (6) or hide (5) is not done, nor a start that waits; a display still starting or
            playing stops now, the stop (4) the poll thread asks for once it sees the end. A tick without any of them goes
            on as before; should it come to show the picture, the show stops the display instead (show_refused_over). */
-        const char* over = command == 4 ? 0 : session_over();
+        const char* over = command == AUTO_CMD_STOP ? 0 : session_over();
         if (over && (command || g_v.begin_wait)) {
             int running = phase == AUTO_STARTING || phase == AUTO_PLAYING;
             clog_over(over, running ? "stop display, nothing shown" : "nothing started or shown", command);
             g_v.begin_wait = 0; g_show_pending = 0;
-            command = running ? 4 : 0;
+            command = running ? AUTO_CMD_STOP : 0;
         }
         /* A display start in the same tick does the same steps itself. */
-        if ((jobs & JOB_PREP) && command != 1 && !over) display_prep(app);
+        if ((jobs & JOB_PREP) && command != AUTO_CMD_START && !over) display_prep(app);
         /* 5 = user left (hide, else stop), 6 = user back (show): background audio */
-        if ((command == 1 || command == 6) && g_disp_hidden) g_show_pending = 1;
-        if (command == 6 || (command == 1 && (phase == AUTO_STARTING || phase == AUTO_PLAYING))) {}
-        else if (command == 5) {
+        if ((command == AUTO_CMD_START || command == AUTO_CMD_BACK) && g_disp_hidden) g_show_pending = 1;
+        if (command == AUTO_CMD_BACK || (command == AUTO_CMD_START && (phase == AUTO_STARTING || phase == AUTO_PLAYING))) {}
+        else if (command == AUTO_CMD_LEAVE) {
             g_show_pending = 0;
             if (phase == AUTO_PLAYING && bg_audio_ok() && (g_disp_hidden || disp_hide())) {}
             else if (phase == AUTO_STARTING || phase == AUTO_PLAYING) {
@@ -404,16 +406,16 @@ static void auto_tick(void* app) {
                 g_v.begin_wait = 0; g_auto_player.stop(b, now);
             } else g_disp_closed = 1;   /* nothing running: the poll thread goes idle */
         }
-        else if (command == 1 && (voice_blocks_begin() || phase == AUTO_STOPPING)) {
+        else if (command == AUTO_CMD_START && (voice_blocks_begin() || phase == AUTO_STOPPING)) {
             if (!g_v.begin_wait) clog(voice_blocks_begin() ? "display start waits for the CIC's answer to a voice request" : "display start waits for the close");
             g_v.begin_wait = 1;
-        } else if (command == 1) { g_v.begin_wait = ent_clear(app, now); if (!g_v.begin_wait) display_begin(b, now); }
-        else if (command == 4) { g_v.begin_wait = 0; g_auto_player.stop(b, now); }
+        } else if (command == AUTO_CMD_START) { g_v.begin_wait = ent_clear(app, now); if (!g_v.begin_wait) display_begin(b, now); }
+        else if (command == AUTO_CMD_STOP) { g_v.begin_wait = 0; g_auto_player.stop(b, now); }
         else if (g_v.begin_wait && !voice_blocks_begin() && phase != AUTO_STOPPING) {
             g_v.begin_wait = g_cp_polling && g_live_user && ent_clear(app, now);
             if (!g_v.begin_wait && g_cp_polling && g_live_user) display_begin(b, now);
         }
-        if (command != 4) handle_phone_request_ui(app, b, now);
+        if (command != AUTO_CMD_STOP) handle_phone_request_ui(app, b, now);
         media_unanswered(now);
         g_auto_player.tick(b, now);
         ent_renew_tick(now);
@@ -482,8 +484,9 @@ static void auto_tick(void* app) {
  * then start anew, as they do when the display prep's hold becomes the display start's.
  * The decision is auto_wait.h's auto_wait_hold(), the new 15 s its auto_wait_anew(). */
 static int ao_waits();
+enum { AUTO_TICK_NS = 250000000, AUTO_TICK_HIDDEN_NS = 500000000, AUTO_TICK_STARTING_NS = 50000000 };   /* 4 Hz, 2 Hz, 20 Hz */
 static void* auto_worker(void*) {
-    struct timespec pause = {0, 250000000}; long waiting = 0; int queue_failed = 0, told_late = 0, held = 0;
+    struct timespec pause = {0, AUTO_TICK_NS}; long waiting = 0; int queue_failed = 0, told_late = 0, held = 0;
     for (;;) {
         pthread_mutex_lock(g_auto_mtx); int shutdown = g_auto_shutdown, need = g_auto_need_tick || g_auto_command || g_hmi_jobs; pthread_mutex_unlock(g_auto_mtx);
         int finish = shutdown;
@@ -496,10 +499,10 @@ static void* auto_worker(void*) {
             /* ao_waits() and session_over() read flags only; they are called with the lock released, and only for the
                case that asks them. */
             int hold = auto_wait_hold(command, seen == AUTO_IDLE, aborted, jobs == JOB_PREP, has_connect,
-                                      has_connect && ao_waits(), command == 1 && !session_over());
+                                      has_connect && ao_waits(), command == AUTO_CMD_START && !session_over());
             if (!waiting || auto_wait_anew(held, hold)) { waiting = mono_ms(); told_late = 0; }
             held = hold;
-            if ((unsigned long)(mono_ms() - waiting) > 15000UL && hold) {
+            if ((unsigned long)(mono_ms() - waiting) > (unsigned long)AUTO_GIVE_UP_MS && hold) {
                 if (!told_late) {
                     told_late = 1;
                     clog(hold == AUTO_HOLD_CONNECT ? "HMI executor: the automatic Connect has waited 15 s; its session is alive, so no give-up: it waits on"
@@ -507,7 +510,7 @@ static void* auto_worker(void*) {
                        : "HMI executor: the display start's job has waited 15 s; nothing of a display is held and the session is alive, so no give-up: it waits on");
                     if (hold == AUTO_HOLD_START) auto_publish(CPL_MSG_CIC_NOT_RESPONDING);
                 }
-            } else if ((unsigned long)(mono_ms() - waiting) > 15000UL) {
+            } else if ((unsigned long)(mono_ms() - waiting) > (unsigned long)AUTO_GIVE_UP_MS) {
                 pthread_mutex_lock(g_auto_mtx);
                 int playing = g_auto_phase_seen == AUTO_PLAYING && !g_auto_abort;
                 if (!playing) { g_auto_abort = 1; g_auto_need_tick = 0; g_auto_command = 0; g_hmi_jobs = 0; }
@@ -534,7 +537,7 @@ static void* auto_worker(void*) {
             int hidden_idle = g_auto_phase_seen == AUTO_PLAYING && g_disp_hidden && !g_cam && !g_show_pending &&
                               !g_auto_command && !g_hmi_jobs && !voice_needs_tick() && !prompt_needs_tick();
             pthread_mutex_unlock(g_auto_mtx);
-            pause.tv_nsec = starting ? 50000000 : hidden_idle ? 500000000 : 250000000;
+            pause.tv_nsec = starting ? AUTO_TICK_STARTING_NS : hidden_idle ? AUTO_TICK_HIDDEN_NS : AUTO_TICK_NS;
             nanosleep(&pause, 0);
         }
     }
@@ -547,10 +550,10 @@ static int auto_request(int command) {
     int previous = 0;
     pthread_mutex_lock(g_auto_mtx);
     if (g_auto_worker) {
-        if (command == 4) { g_auto_command = 4; g_auto_abort = 0; }
+        if (command == AUTO_CMD_STOP) { g_auto_command = AUTO_CMD_STOP; g_auto_abort = 0; }
         /* The worker also runs for voice with the picture hidden: a display start must
            not be lost then (a pending stop is not overridden; the latest of 1/5/6 wins). */
-        else if ((command == 1 || command == 5 || command == 6) && g_auto_command != 4) g_auto_command = command;
+        else if ((command == AUTO_CMD_START || command == AUTO_CMD_LEAVE || command == AUTO_CMD_BACK) && g_auto_command != AUTO_CMD_STOP) g_auto_command = command;
         pthread_mutex_unlock(g_auto_mtx);
         return 1;
     }

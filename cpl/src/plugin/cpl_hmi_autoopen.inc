@@ -116,6 +116,8 @@ static long g_mme_t0 = 0, g_mme_paused_ms = 0;
 static int g_mme_started = 0;                  /* a CarPlay start was seen since the pause */
 static int g_mme_resume_fails = 0;
 static int g_mme_said = 0;                     /* MME_SAID_*: repeated failures logged once */
+/* mme_sync_status_t as u16 words: completed @8, current @10, pending @12 (mme_pass). */
+enum { MME_ST_COMPLETED = 4, MME_ST_CURRENT = 5, MME_ST_PENDING = 6 };
 enum { MME_SAID_QDB = 1, MME_SAID_QUERY = 2, MME_SAID_ROWS = 4, MME_SAID_STATUS = 8, MME_SAID_CTRL = 16 };
 static unsigned long g_mme_mtx[16];
 static volatile int g_mme_mtx_ready = 0;
@@ -129,9 +131,9 @@ static int mme_load() {
     static const char* const kName[MF_N] = {
         "mme_connect", "mme_disconnect", "mme_set_api_timeout", "mme_sync_get_msid_status", "mme_sync_suspend",
         "mme_sync_resume", "qdb_connect", "qdb_query", "qdb_rows", "qdb_cell", "qdb_freeresult", "qdb_disconnect"};
-    void* m = dlopen(CPL_MME_LIB, 2 /* RTLD_NOW */);
+    void* m = dlopen(CPL_MME_LIB, RTLD_NOW);
     if (!m) { clog("MME: " CPL_MME_LIB " not loaded: the owner's manual sync is not paused"); return 0; }
-    void* q = dlopen(CPL_QDB_LIB, 2 /* RTLD_NOW */);
+    void* q = dlopen(CPL_QDB_LIB, RTLD_NOW);
     if (!q) { clog("MME: " CPL_QDB_LIB " not loaded: the owner's manual sync is not paused"); return 0; }
     for (int i = 0; i < MF_N; ++i) {
         g_mme_fn[i] = dlsym(i < QF_CONNECT ? m : q, kName[i]);
@@ -276,7 +278,7 @@ static void mme_pass(int on, int watching) {
         int e = errno;
         if (rc != 0) {
             if (!(g_mme_said & MME_SAID_STATUS)) { g_mme_said |= MME_SAID_STATUS; mme_fail("sync_get_msid_status", rc, e); }
-        } else if (st[5]) {
+        } else if (st[MME_ST_CURRENT]) {
             rc = ((mme_suspend_t)g_mme_fn[MF_SUSPEND])(g_mme_h, g_mme_msid, 0);
             e = errno;
             /* A timeout leaves it unknown whether MME took it: taken as paused, so that it is resumed. */
@@ -284,8 +286,8 @@ static void mme_pass(int on, int watching) {
                 g_mme = MME_PAUSED; g_mme_paused_ms = mono_ms(); g_mme_ao_end = MME_AO_NONE; g_mme_resume_fails = 0;
                 g_mme_started = g_cp_polling || g_ao_running;
                 if (rc != 0) mme_fail("sync_suspend (taken as suspended)", rc, e);
-                char b[160]; unsigned n = put_str(b, 0, "MME: sync suspended (completed "); n = put_int(b, n, st[4]);
-                n = put_str(b, n, ", current "); n = put_int(b, n, st[5]); n = put_str(b, n, ", pending "); n = put_int(b, n, st[6]);
+                char b[160]; unsigned n = put_str(b, 0, "MME: sync suspended (completed "); n = put_int(b, n, st[MME_ST_COMPLETED]);
+                n = put_str(b, n, ", current "); n = put_int(b, n, st[MME_ST_CURRENT]); n = put_str(b, n, ", pending "); n = put_int(b, n, st[MME_ST_PENDING]);
                 n = put_str(b, n, ")"); b[n] = 0; clog(b);
             } else {
                 mme_fail("sync_suspend", rc, e);
@@ -313,10 +315,11 @@ static int ao_settled(long armed, long usb_ms) {
     if (g_ao_last_end || g_ao_need_unplug) usb_ms = armed;
     return (unsigned long)(now - usb_ms) >= (unsigned long)CPL_AUTO_SETTLE_MS && (unsigned long)(now - armed) >= (unsigned long)CPL_AUTO_ARMED_MS;
 }
+enum { AO_STEPS = 5, AO_STEP_NS = 200000000 };   /* the auto-open thread's second, in steps */
 static void ao_wait(int for_usb, int for_settle, long armed, long usb_ms) {
     if (!for_usb && !for_settle) { sleep(1); return; }
-    for (int i = 0; i < 5; ++i) {
-        struct timespec t = {0, 200000000}; nanosleep(&t, 0);
+    for (int i = 0; i < AO_STEPS; ++i) {
+        struct timespec t = {0, AO_STEP_NS}; nanosleep(&t, 0);
         if (for_usb ? file_exists(CPL_IO_USB) : ao_settled(armed, usb_ms)) return;
     }
 }
@@ -335,7 +338,7 @@ static void hmi_ao_loop(volatile int* quit_flag) {
        seen not listed; dw_ms: the last change. */
     int dwatch = 0, dw_on = 0, dw_arr = 0, dw_seen = 0, dw_gone = 0;
     long dw_ms = 0;
-    void* self = dlopen(0, 2);
+    void* self = dlopen(0, RTLD_NOW);
     if (!g_mme_mtx_ready) g_mme_mtx_ready = pthread_mutex_init(g_mme_mtx, 0) == 0;
     g_mme_t0 = mono_ms();
     while (!(*quit_flag) && g_app) {

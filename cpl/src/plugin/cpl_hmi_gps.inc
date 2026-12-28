@@ -130,6 +130,7 @@ static const char kPosVtable[] = "_ZTVN14CPxyNavigation13CPos_PositionE";
 static const GpsRawBuild* volatile g_gps_b = 0;   /* set once checked; kept after restore */
 static unsigned long* g_gps_slot = 0;
 static unsigned long* g_pos_slot = 0;
+static const unsigned kNavGpsRaw = 0x1b28;   /* CPxyNavigation: CGPS_RawData, on every build with a nav_get */
 static void log_pos_first(const char* src, unsigned short rel, unsigned char hdg, short spd) {
     if (!g_logs) return;
     char t[128]; unsigned n = put_str(t, 0, "GPS pos (");
@@ -145,8 +146,8 @@ static int pos_hook(void* self, void* msg) {
     int rc = ((MsgHandler)b->pos_handler)(self, msg);
     if (self && msg) {
         const unsigned char* p = (const unsigned char*)self;
-        unsigned char mtype = *((const unsigned char*)msg + 8);
-        if (rc == 1 && mtype == 0x0c) {
+        unsigned char mtype = *((const unsigned char*)msg + MSG_OP_AT);
+        if (rc == 1 && mtype == MSG_OP_STATUS) {
             const unsigned char* d = p + iba_lay()->prop_data;
             unsigned short rel = *(const unsigned short*)d;
             int lon = *(const int*)(d + 4);
@@ -169,10 +170,10 @@ static int pos_hook(void* self, void* msg) {
                 g_pos_raw.captured = 1;
                 g_pos_raw.hold_logged = 0;
                 if (!g_pos_logged) { g_pos_logged = 1; log_first = 1; }
-                pace = spd >= kGpsRawMinCourseSpd || spd <= -kGpsRawMinCourseSpd ? 2 : spd ? 1 : 0;
+                pace = spd >= kGpsRawMinCourseSpd || spd <= -kGpsRawMinCourseSpd ? POS_PACE_DRIVING : spd ? POS_PACE_SLOW : POS_PACE_STOPPED;
                 if (!g_gps_raw.valid && !g_loc_sent.valid &&
                     (g_pos_asn || (unsigned long)(now - g_gps_hooked_ms) >= (unsigned long)kPosOnlyAfterMs) &&
-                    (!g_pos_only || (unsigned long)(now - g_pos_only_ms) >= 900UL || pace < g_pos_only_pace)) {
+                    (!g_pos_only || (unsigned long)(now - g_pos_only_ms) >= (unsigned long)kLocGapMs || pace < g_pos_only_pace)) {
                     /* coming to a stop is sent at once: that position is the one repeated */
                     gps_fill_loc(&ploc, lat, lon, 1, 0, spd, hdg, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
                     ploc.flags |= CPL_LOC_REPEAT;
@@ -194,7 +195,7 @@ static int pos_hook(void* self, void* msg) {
             }
             if (log_only) clog(g_pos_asn ? "[cpl.gps.pos_asn] the car's navigation gives its position (CPos_Position)"
                                          : "[cpl.gps.pos_only] no CGPS_RawData from the CIC: the position is sent from CPos_Position");
-        } else if (mtype == 0x0f || (mtype == 0x0c && rc == 0)) {
+        } else if (mtype == 0x0f || (mtype == MSG_OP_STATUS && rc == 0)) {
             if (*(const int*)(p + iba_lay()->prop_valid) == 0) {
                 if (g_gps_mtx_ready) pthread_mutex_lock(g_gps_mtx);
                 g_pos_raw.valid = 0;
@@ -205,10 +206,10 @@ static int pos_hook(void* self, void* msg) {
     return rc;
 }
 static int gps_hook(void* self, void* msg) {
-    if (self) g_nav_obj = (char*)self - 0x1b28;
+    if (self) g_nav_obj = (char*)self - kNavGpsRaw;
     const GpsRawBuild* b = g_gps_b;
     int rc = ((MsgHandler)b->handler)(self, msg);
-    if (rc == 1 && self && msg && *((const unsigned char*)msg + 8) == 0x0c) {
+    if (rc == 1 && self && msg && *((const unsigned char*)msg + MSG_OP_AT) == MSG_OP_STATUS) {
         const unsigned char* p = (const unsigned char*)self;
         const IbaLayout* l = iba_lay();
         const unsigned char* d = p + l->prop_data;   /* 0x7c; 0x1b4 on B0909-500-0920E, the same fields after it */
@@ -227,9 +228,9 @@ static int gps_hook(void* self, void* msg) {
         int sib_ok = 0, sib_invalid = 0;
         unsigned short sib_rel = 0; int sib_lon = 0, sib_lat = 0;
         unsigned char sib_hdg = 0; short sib_spd = 0;
-        if (b->pos_vtable && *(const unsigned long*)p == b->vtable + 2 * sizeof(unsigned long)) {
+        if (b->pos_vtable && *(const unsigned long*)p == b->vtable + VTABLE_HEAD_WORDS * sizeof(unsigned long)) {
             const unsigned char* pos = p - l->pos_before_raw;
-            if (*(const unsigned long*)pos == b->pos_vtable + 2 * sizeof(unsigned long)) {
+            if (*(const unsigned long*)pos == b->pos_vtable + VTABLE_HEAD_WORDS * sizeof(unsigned long)) {
                 if (*(const int*)(pos + l->prop_valid) != 0) {
                     const unsigned char* pd = pos + l->prop_data;
                     sib_rel = *(const unsigned short*)pd;
@@ -280,8 +281,8 @@ static int gps_hook(void* self, void* msg) {
         int log_fix = (fix != g_gps_last_fix);
         if (log_fix) g_gps_last_fix = fix;
         if ((fix == 3 || fix == 4) && g_loc_sent.valid &&
-            (unsigned long)(now - g_loc_sent.onloc_ms) >= 1300UL &&
-            (unsigned long)(now - g_loc_sent.at_ms) >= 900UL) {
+            (unsigned long)(now - g_loc_sent.onloc_ms) >= (unsigned long)kOnLocQuietMs &&
+            (unsigned long)(now - g_loc_sent.at_ms) >= (unsigned long)kLocGapMs) {
             int b_lat = 0, b_lon = 0;
             if (g_pos_raw.valid && (g_pos_raw.lat || g_pos_raw.lon)) {
                 b_lat = g_pos_raw.lat; b_lon = g_pos_raw.lon;
@@ -318,7 +319,7 @@ static int gps_hook(void* self, void* msg) {
         g_gps_undecoded = 1;
         if (g_logs) {
             char t[96]; unsigned n = put_str(t, 0, "GPS raw message not taken by HmiMain: type=");
-            n = put_int(t, n, (int)*((const unsigned char*)msg + 8));
+            n = put_int(t, n, (int)*((const unsigned char*)msg + MSG_OP_AT));
             n = put_str(t, n, " rc="); n = put_int(t, n, rc);
             t[n] = 0; clog(t);
         }
@@ -334,7 +335,6 @@ typedef void* (*NavGet)(int);
 typedef int (*PropAsk)(void*);
 static unsigned long g_nav_get_sig[2] = {0x2fe62fc6UL, 0xc70d4f22UL};
 static unsigned long g_pos_ask_sig = 0x2f962f86UL;
-static const unsigned kNavGpsRaw = 0x1b28;   /* CPxyNavigation: CGPS_RawData, on every build with a nav_get */
 static void pos_ask(long now) {
     static const char* const kSaid[] = {
         "[cpl.gps.pos_ask] the car's navigation is asked for its position",
@@ -348,14 +348,14 @@ static void pos_ask(long now) {
     if (!b->nav_get) said = 1;
     else {
         const unsigned long* get = (const unsigned long*)b->nav_get;
-        unsigned long ask = ((const unsigned long*)b->pos_vtable)[15];
+        unsigned long ask = ((const unsigned long*)b->pos_vtable)[PROP_SLOT_NOTIFY];
         if (get[0] != g_nav_get_sig[0] || get[1] != g_nav_get_sig[1] || !ask || (ask & 1UL) ||
             *(const unsigned long*)ask != g_pos_ask_sig) said = 2;
         else {
             unsigned char* nav = (unsigned char*)((NavGet)b->nav_get)(0);
             unsigned char* pos = nav ? nav + kNavGpsRaw - iba_lay()->pos_before_raw : 0;
             if (!nav) said = 3;
-            else if (*(const unsigned long*)pos != b->pos_vtable + 2 * sizeof(unsigned long)) said = 2;
+            else if (*(const unsigned long*)pos != b->pos_vtable + VTABLE_HEAD_WORDS * sizeof(unsigned long)) said = 2;
             else ((PropAsk)ask)(pos);
         }
     }
@@ -379,7 +379,7 @@ static void gps_install(void* self) {
     if (!g_gps_mtx_ready) g_gps_mtx_ready = (pthread_mutex_init(g_gps_mtx, 0) == 0);
     if (!g_gps_slot) {
         unsigned long* vt = self ? (unsigned long*)dlsym(self, kGpsRawVtable) : 0;
-        unsigned long* slot = vt ? vt + 8 : 0;
+        unsigned long* slot = vt ? vt + PROP_HANDLER_SLOT : 0;
         int vt_ok = vt && (unsigned long)vt == b->vtable;
         int slot_ok = vt_ok && slot && *slot == b->handler;
         const unsigned long* code = slot_ok ? (const unsigned long*)b->handler : 0;
@@ -398,7 +398,7 @@ static void gps_install(void* self) {
     }
     if (!g_pos_slot && b->pos_vtable && b->pos_handler) {
         unsigned long* pvt = self ? (unsigned long*)dlsym(self, kPosVtable) : 0;
-        unsigned long* pslot = pvt ? pvt + 8 : 0;
+        unsigned long* pslot = pvt ? pvt + PROP_HANDLER_SLOT : 0;
         int pvt_ok = pvt && (unsigned long)pvt == b->pos_vtable;
         int pslot_ok = pvt_ok && pslot && *pslot == b->pos_handler;
         const unsigned long* pcode = pslot_ok ? (const unsigned long*)b->pos_handler : 0;

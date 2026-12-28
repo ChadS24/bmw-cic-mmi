@@ -39,6 +39,7 @@ static int tel_call_state() { return g_cp_call_state ? g_cp_call_state() : CPL_C
  * and Play is sent once only when every hold reason has cleared (so Clamp R coming back neither sends a second Play
  * nor resumes under an active 0x08 knob mute or while 0x80 is still muted). */
 enum { PAUSE_MUTE = 1, PAUSE_CLAMP = 2 };
+enum { PAUSE_NOT_PLAYING = 0, PAUSE_SENT = 1, PAUSE_ADDED = 2, PAUSE_HELD = 3 };   /* pause_hold() */
 static int g_pause_mask = 0;
 static int pause_playing_locked(int allow_unknown);   /* Clamp R's Now Playing reader, below */
 static void pause_lock()   { if (g_auto_ready) pthread_mutex_lock(g_auto_mtx); }
@@ -50,11 +51,11 @@ static int pause_hold(int bit, int allow_unknown) {
     if (!g_cp_input) return 0;
     int r = 0;
     pause_lock();
-    if (g_pause_mask & bit) r = 3;
-    else if (g_pause_mask != 0) { g_pause_mask |= bit; r = 2; }
-    else if (pause_playing_locked(allow_unknown)) { g_pause_mask = bit; r = 1; }
+    if (g_pause_mask & bit) r = PAUSE_HELD;
+    else if (g_pause_mask != 0) { g_pause_mask |= bit; r = PAUSE_ADDED; }
+    else if (pause_playing_locked(allow_unknown)) { g_pause_mask = bit; r = PAUSE_SENT; }
     pause_unlock();
-    if (r == 1 && g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_PAUSE, 1) == 0)
+    if (r == PAUSE_SENT && g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_PAUSE, 1) == 0)
         g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_PAUSE, 0);
     return r;
 }
@@ -88,9 +89,9 @@ static void mute_pause_seen() {
     if (!g_cp_input || !g_cp_busy || !g_cp_busy()) { pause_clear(); return; }
     if (muted && tel_call_state() == CPL_CALL_IDLE) {
         int r = pause_hold(PAUSE_MUTE, m8 != 0);
-        if (r == 1) clog("mute: CarPlay paused");
-        else if (r == 2) clog("mute: CarPlay already paused");
-        else if (r == 0) clog("mute: the phone is not playing, nothing to pause");
+        if (r == PAUSE_SENT) clog("mute: CarPlay paused");
+        else if (r == PAUSE_ADDED) clog("mute: CarPlay already paused");
+        else if (r == PAUSE_NOT_PLAYING) clog("mute: the phone is not playing, nothing to pause");
     } else if (!muted && (pause_held() & PAUSE_MUTE)) {
         if (ent && state) return;          /* not sounding yet: the table changes again when it is */
         int in_call = tel_call_state() != CPL_CALL_IDLE;
@@ -105,7 +106,7 @@ static int tui_code_ptr(unsigned long a) {
 #ifdef __SH__
     if (a & 1UL) return 0;
 #endif
-    return a >= 0x08000000UL && a < 0x0a000000UL;
+    return a >= HMI_CODE_LO && a < HMI_CODE_HI;
 }
 static int g_tk_appmgr_ready();
 /* Whether CarPlay takes a steering-wheel button set to act now. */
@@ -217,7 +218,7 @@ static void mfl_btn_up(MflBtnState* st, const char* tag) {
 }
 static int mfl_btn_hook(MflBtnState* st, int btn_id, const char* tag, const char* cic_tag, void* self, void* msg) {
     const PttFnsAt* b = st->b;
-    int status = *((const unsigned char*)msg + 8) == 12;
+    int status = *((const unsigned char*)msg + MSG_OP_AT) == MSG_OP_STATUS;
     if (!status || !mfl_btn_take(st, btn_id)) {
         int rc;
         if (st->in_next || b->handler == b->stock) rc = ((MsgHandler)b->stock)(self, msg);
@@ -231,7 +232,7 @@ static int mfl_btn_hook(MflBtnState* st, int btn_id, const char* tag, const char
     typedef void (*Valid)(void*, int);
     typedef int (*Decode)(void*, void*, int);
     ((Valid)b->f.valid)(self, 0);
-    if (!((Decode)b->f.decode)(msg, (char*)self + b->f.data, 3)) return 0;   /* as the original */
+    if (!((Decode)b->f.decode)(msg, (char*)self + b->f.data, PTT_DEC_STD)) return 0;   /* as the original */
     ((Valid)b->f.valid)(self, 1);
     int v = *((const unsigned char*)self + b->f.data);
     if (v == 1 && !st->swallowed) {
@@ -268,7 +269,7 @@ static void mfl_btn_install(MflBtnState* st, int btn_id, const char* vtable_sym,
         return;
     }
     unsigned long* vt = self ? (unsigned long*)dlsym(self, vtable_sym) : 0;
-    unsigned long* slot = vt ? vt + 8 : 0;                 /* vtable symbol + 32 bytes */
+    unsigned long* slot = vt ? vt + PROP_HANDLER_SLOT : 0;                 /* vtable symbol + 32 bytes */
     unsigned long h = slot ? *slot : 0;
     if (h && h == (unsigned long)hook_fn && st->b) {       /* ours, given back by a hook that went in front of it */
         st->slot = slot;
@@ -370,22 +371,22 @@ static void roller_send(int push, int act) {
 static void key_send(int which, int v) {
     MflBtnState* st = &g_key_btn[which];
     const char* tag = which ? "skip panel" : "skip mfl";
-    if (v == 0) {
-        if (g_key_held) key_forward(0);
+    if (v == SKIP_UP) {
+        if (g_key_held) key_forward(SKIP_UP);
         if (st->swallowed) mfl_btn_up(st, tag);
         return;
     }
-    if (v != 1 && v != 2) return;
-    int act = cpl_button_dir_action(btn_cfg(), which ? CPL_BTN_PANEL_SKIP : CPL_BTN_MFL_SKIP, v == 2);
-    if (act == CPL_ACT_NEXT || act == CPL_ACT_PREV) { key_forward(act == CPL_ACT_NEXT ? 1 : 2); klist_poke(); return; }
+    if (v != SKIP_NEXT && v != SKIP_PREV) return;
+    int act = cpl_button_dir_action(btn_cfg(), which ? CPL_BTN_PANEL_SKIP : CPL_BTN_MFL_SKIP, v == SKIP_PREV);
+    if (act == CPL_ACT_NEXT || act == CPL_ACT_PREV) { key_forward(act == CPL_ACT_NEXT ? SKIP_NEXT : SKIP_PREV); klist_poke(); return; }
     if (act == CPL_ACT_STOCK || st->swallowed || !act_ready(act, cp_is_source())) return;
     btn_press_act(st, act, tag);
 }
 /* Knob, its push, BACK and the tilts, which HmiMain gives CarPlay's page while it is shown: 1 = done here, 0 = the
  * default (cp_forward_key). stock: nothing is sent, the car has no use for them on this page. */
 static int page_key(unsigned key, int steps, int down) {
-    if (key == 13 || key == 14) {
-        int act = cpl_button_dir_action(btn_cfg(), CPL_BTN_KNOB, key == 14);
+    if (key == CIC_KEY_ROTARY_PLUS || key == CIC_KEY_ROTARY_MINUS) {
+        int act = cpl_button_dir_action(btn_cfg(), CPL_BTN_KNOB, key == CIC_KEY_ROTARY_MINUS);
         if (act == CPL_ACT_KNOB_RIGHT || act == CPL_ACT_KNOB_LEFT) {
             g_cp_input(CICPLAY_IN_KNOB, act == CPL_ACT_KNOB_RIGHT ? steps : -steps, 0);
         } else if (act != CPL_ACT_STOCK && btn_act_ready(act)) {
@@ -432,15 +433,7 @@ static void page_keys_release(const char* why) {
 static const char kTuiKeyVtable[] = "_ZTV23CTerminalUIInputHandler";
 static const char kMainMenuCtrlEv[] = "_ZN14CHmiMainMenuL615controllerEventEPK9CHmiEvent";
 static const char kAppMgrVtable[] = "_ZTV22CHmiApplicationManager";
-enum {
-    CIC_KEY_MENU   = 1,
-    CIC_KEY_OPTION = 3,
-    CIC_KEY_MEDIA  = 4,   /* CD / MEDIA hardkey */
-    CIC_KEY_RADIO  = 5,   /* RADIO hardkey */
-    CIC_KEY_TEL    = 6,   /* TEL hardkey */
-    CIC_KEY_NAV    = 7,   /* NAV hardkey */
-    CIC_APP_MAINMENU = 15
-};
+/* CIC_KEY_* (the hardkeys' codes) and CIC_APP_MAINMENU: hmi_object.h. */
 typedef int (*TuiKeyFn)(void*, unsigned, int, int, int*);
 struct TuiKeyState {
     unsigned long orig;

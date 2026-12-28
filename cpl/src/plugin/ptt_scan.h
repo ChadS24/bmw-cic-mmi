@@ -1,5 +1,6 @@
 #ifndef PTT_SCAN_H
 #define PTT_SCAN_H
+#include "hmi_object.h"
 /* Finds, in the code of HmiMain's voice-key handler (CPxyControlElementsMFL::CPTTButton1, vtable entry 8), the
  * three functions CPPlugin's ptt_hook() calls in its place, so no per-build address table is needed.
  * The handler, for a status message (byte msg+8 == 12), calls in this order:
@@ -21,7 +22,9 @@ typedef struct { unsigned long target; PttVal a[3]; int status_seen; unsigned ne
 typedef struct { unsigned long valid, decode, notify; long data; } PttFns;   /* data: decode's this + data */
 /* The property layouts a handler may use: decode's target, the two notify lists (this + each). */
 typedef struct { long data, notify1, notify2; } PttLayout;
-static const PttLayout kPttLayouts[] = {{124, 80, 112}, {0x1b4, 0x120, 0x174}};
+/* The property's data at this + 124 (kIbaLayoutStd's prop_data 0x7c) on every build but B0909-500-0920E. */
+enum { PROP_DATA_STD = 124 };
+static const PttLayout kPttLayouts[] = {{PROP_DATA_STD, 80, 112}, {0x1b4, 0x120, 0x174}};
 
 enum {
     PTT_SCAN_OK = 0,
@@ -78,7 +81,7 @@ static void ptt_step(PttVal* r, unsigned op, unsigned long pc, const unsigned ch
     }
     if ((op & 0xf00f) == 0x600c) { if (r[m].kind == PTT_MSGBYTE) r[n] = r[m]; else r[n] = u; return; } /* extu.b */
     if ((op & 0xff00) == 0x8800) {                                                         /* cmp/eq #i,r0 */
-        if (ptt_is(r[0], PTT_MSGBYTE, 8) && (op & 0xff) == 12) *status_seen = 1;
+        if (ptt_is(r[0], PTT_MSGBYTE, MSG_OP_AT) && (op & 0xff) == MSG_OP_STATUS) *status_seen = 1;
         return;
     }
     /* Instructions that write no general register: nop, rts, bra, braf, jmp, bt/bf(.s), tst, cmp, stores. */
@@ -103,7 +106,7 @@ typedef struct { unsigned long pc; PttVal r[16]; } PttSnap;
 /* code: the handler's bytes as mapped at vaddr, len of them readable. 0 and *out set when found.
  * dec_n: decode's third argument, decode(msg, this+data, dec_n); PTT_DEC_2ARG for a two-argument decode(msg, this+data)
  * (r6 left unknown: CRotarySteps' byte decoder), which keeps the two kinds of handler apart. */
-enum { PTT_DEC_2ARG = -1 };
+enum { PTT_DEC_2ARG = -1, PTT_DEC_STD = 3 /* decode(msg, this+124, 3), above */ };
 static int ptt_scan_dec(const unsigned char* code, unsigned long len, unsigned long vaddr, PttFns* out, int dec_n) {
     PttVal r[16];
     PttCall calls[PTT_SCAN_CALLS];
@@ -200,6 +203,6 @@ static int ptt_scan_dec(const unsigned char* code, unsigned long len, unsigned l
 }
 /* The voice and telephone keys (and CRotaryPress): decode(msg, this+124, 3). */
 static int ptt_scan(const unsigned char* code, unsigned long len, unsigned long vaddr, PttFns* out) {
-    return ptt_scan_dec(code, len, vaddr, out, 3);
+    return ptt_scan_dec(code, len, vaddr, out, PTT_DEC_STD);
 }
 #endif

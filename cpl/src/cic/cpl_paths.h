@@ -316,6 +316,9 @@
   3 /* L1 handed back, enable 0 written, waiting for the DSP before the        \
        surfaces go */
 #define CPL_L1_CID_NONE 29
+/* In a show list: the HMI menu's logical layer (cid 256) and the camera / DVD / TV / AUX video one (cid 28). */
+#define CPL_L1_CID_MENU 256
+#define CPL_L1_CID_CAMERA 28
 /* cicplay_l1_state() results. */
 #define CPL_L1ST_OFF 0 /* the route is not running (or failed) */
 #define CPL_L1ST_READY                                                         \
@@ -334,6 +337,11 @@
  * (l1_layer.h l1_arm). On the flip thread. */
 #define CPL_L1AUTO_MAY 0   /* may our picture be on screen now? 1 yes */
 #define CPL_L1AUTO_SHOWN 1 /* it is (the return value is not used) */
+/* cicplay_l1_auto_end() (l1_layer.h l1_auto_end): 0 the flip thread has put no list up since the arm; 1 it has, and
+ * HmiMain's own has to go back (or ours up again); 2 it has and ours is still the one shown. */
+#define CPL_L1END_NONE 0
+#define CPL_L1END_BACK 1
+#define CPL_L1END_OURS 2
 
 /* cicplay_input(kind, a, b) kinds (plugin -> libcicplay). Queued: the call
  * returns at once, a libcicplay thread sends it to the phone. */
@@ -383,6 +391,7 @@
 /* cicplay_last_end(): how the last session ended. Bit CICPLAY_END_WIRELESS: it was a wireless session; the low byte
  * one of CICPLAY_END_*. Set as the session ends, back to CICPLAY_END_NONE when the next one starts. */
 #define CICPLAY_END_WIRELESS 0x100
+#define CICPLAY_END_WHY_MASK 0xff /* the CICPLAY_END_* below, without CICPLAY_END_WIRELESS */
 #define CICPLAY_END_NONE 0             /* no session has ended yet */
 #define CICPLAY_END_STOPPED 1          /* asked to stop (CICPLAY_IN_BYEBYE) */
 #define CICPLAY_END_DONGLE_UNPLUGGED 2 /* the Wi-Fi dongle was unplugged */
@@ -413,6 +422,13 @@
  * -1: the phone gives no list); recents_gen is another number for every state of the list, and goes with a row to
  * CICPLAY_IN_DIAL so that a row of a list that has changed since is not called. Names and numbers are for the
  * cluster's screen only: never log them. */
+#define CPL_PV_CALL_SENDING 1
+#define CPL_PV_CALL_RINGING 2
+#define CPL_PV_CALL_CONNECTING 3
+#define CPL_PV_CALL_ACTIVE 4
+#define CPL_PV_CALL_HELD 5
+#define CPL_PV_CALL_DISCONNECTING 6
+#define CPL_PV_DIR_INCOMING 1
 #define CPL_VIEW_WHO_BYTES 64
 #define CPL_VIEW_RECENTS 12
 struct cpl_phone_view {

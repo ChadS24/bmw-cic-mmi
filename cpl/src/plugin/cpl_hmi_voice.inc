@@ -99,7 +99,7 @@ static void voice_unanswered(long now) {
     typedef int (*Connection)(void*, unsigned short, unsigned short);
     unsigned h = iba_handle();
     if (iba_before("take back 0x31"))
-        clog_val("voice: 0x31 taken back, rc", ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_VOICE));
+        clog_val("voice: 0x31 taken back, rc", ((Connection)iba_a(kIbaCmRemove))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_VOICE));
     voice_refused(now);
 }
 /* Sends one request through the audio connection proxy; 1 if the call accepted it. */
@@ -108,8 +108,8 @@ static int voice_issue(int st, int conn, long now) {
     if (!iba_before(tag)) return 0;
     unsigned h = iba_handle();
     typedef int (*Connection)(void*, unsigned short, unsigned short);
-    int rc = st == V_REL ? ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, (unsigned short)conn)
-                         : ((Connection)iba_a(0x08b9d308UL))(iba_cm(CM_BUILD), (unsigned short)h, (unsigned short)conn);
+    int rc = st == V_REL ? ((Connection)iba_a(kIbaCmRemove))(iba_cm(CM_REMOVE), (unsigned short)h, (unsigned short)conn)
+                         : ((Connection)iba_a(kIbaCmBuild))(iba_cm(CM_BUILD), (unsigned short)h, (unsigned short)conn);
     clog_val(tag, rc);
     if (!rc) return 0;
     g_v.st = st; g_v.handle = h; g_v.since = now;
@@ -222,8 +222,8 @@ static int prompt_issue(int st, long now) {
     if (!iba_before(tag)) return 0;
     unsigned h = iba_handle();
     typedef int (*Connection)(void*, unsigned short, unsigned short);
-    int rc = st == P_REL ? ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_PROMPT)
-                         : ((Connection)iba_a(0x08b9d308UL))(iba_cm(CM_BUILD), (unsigned short)h, CONN_PROMPT);
+    int rc = st == P_REL ? ((Connection)iba_a(kIbaCmRemove))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_PROMPT)
+                         : ((Connection)iba_a(kIbaCmBuild))(iba_cm(CM_BUILD), (unsigned short)h, CONN_PROMPT);
     clog_val(tag, rc);
     if (!rc) return 0;
     g_p.st = st; g_p.handle = h; g_p.since = now;
@@ -253,7 +253,7 @@ static void prompt_unanswered(long now) {
     typedef int (*Connection)(void*, unsigned short, unsigned short);
     unsigned h = iba_handle();
     if (iba_before("take back 0x58"))
-        clog_val("prompts: 0x58 taken back, rc", ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_PROMPT));
+        clog_val("prompts: 0x58 taken back, rc", ((Connection)iba_a(kIbaCmRemove))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_PROMPT));
     clog("prompts: 0x58 given up for this prompt (it expires unheard)");
 }
 /* From the audio connection listeners (see iba_audio_ack): 1 if the answer was ours. */

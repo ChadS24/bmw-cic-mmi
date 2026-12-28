@@ -6,6 +6,7 @@
  * mileage, location and language come by BMW's request models (CPPlugin.cpp) in every build. HmiMain follows the fuel
  * signal itself while vehicle.tankrange is asked for; to be told of the top and the trunk is asked for here, once.
  * The fuel level is in litres (HmiMain's own sensors.fuel.tanklevel). */
+enum { CAR_CODE_VEHICLE, CAR_CODE_CLUSTER, CAR_CODE_VALID, CAR_CODE_NOTIFY, CAR_CODE_CODING, CAR_CODE_CODING_SET };
 static const DarkCode kCarCode1123L[] = {
     {0x08cc72e8UL, 0x3a, 0x983eb645u},    /* the vehicle proxy, 0 if there is none */
     {0x08be0bd8UL, 0x3a, 0xf3ddadc0u},    /* the instrument cluster's */
@@ -36,7 +37,7 @@ static const CarBuild kCarBuilds[] = {
     {"B1107-501-1123S (F30 Rev 76617)", kCarCode1123S},
 };
 static const DarkCode* g_cc = kCarCode1123L;               /* this HmiMain's (car_install) */
-enum { CAR_COD_CONVERTIBLE = 0x717, CAR_READ_MS = 2000 };
+enum { CAR_COD_CONVERTIBLE = 0x717, CAR_READ_MS = 2000, CAR_TOP_OPEN_RAW = 2 /* the top fully open (car_take) */ };
 struct CarSignal { int cluster, at, value_at, bytes; const char *vtable, *name; unsigned long vptr; int raw; char* told; };
 static CarSignal g_car_s[3] = {
     {1, 4320, 132, 1, "_ZTVN18CPxyKombiInterface16CRangeTankStatusE", "car: fuel level", 0, -1, 0},
@@ -84,29 +85,29 @@ static void car_take(int k, int raw) {
     if (k == 0) { if (raw > 0 && raw < 255) g_cp_car(CP_CAR_FUEL, raw); return; }
     /* What is known of the numbers: the top is fully open with 2 (HmiMain's air conditioning goes by it). The rest,
      * and all of the trunk's, has yet to be read in a car: not known until then. */
-    if (k == 2) g_cp_car(CP_CAR_TOP, raw == 2 ? CP_CAR_OPEN : -1);
+    if (k == 2) g_cp_car(CP_CAR_TOP, raw == CAR_TOP_OPEN_RAW ? CP_CAR_OPEN : -1);
 }
 static void car_tick(long now) {
     if (!g_car_ok || (g_car_read && now - g_car_read < CAR_READ_MS)) return;
     g_car_read = now ? now : 1;
     if (g_car_top < 0) {
-        void* cod = ((void* (*)())g_cc[4].at)();
+        void* cod = ((void* (*)())g_cc[CAR_CODE_CODING].at)();
         if (cod) {
-            g_car_top = (((int (*)(void*, int))g_cc[5].at)(cod, CAR_COD_CONVERTIBLE) & 0xff) != 0;
+            g_car_top = (((int (*)(void*, int))g_cc[CAR_CODE_CODING_SET].at)(cod, CAR_COD_CONVERTIBLE) & 0xff) != 0;
             g_cp_car(CP_CAR_HAS_TOP, g_car_top); clog_val("car: coded as a convertible", g_car_top);
         }
     }
     char* p[2];
     for (int i = 0; i < 2; ++i) {
         p[i] = (char*)((void* (*)(int))g_cc[i].at)(0);
-        if (p[i] && (*(unsigned long*)p[i] != g_car_vptr[i] || *(int*)(p[i] + 88) != 2 || !*(void**)(p[i] + 52))) p[i] = 0;
+        if (p[i] && (*(unsigned long*)p[i] != g_car_vptr[i] || *(int*)(p[i] + PROXY_STATE_AT) != PROXY_CONNECTED || !*(void**)(p[i] + PROXY_LINK_AT))) p[i] = 0;
     }
     for (int k = 0; k < 3; ++k) {
         CarSignal& s = g_car_s[k];
         char* q = p[s.cluster]; char* sig = q ? q + s.at : 0;
         if (!sig || *(unsigned long*)sig != s.vptr || *(char**)(sig + 20) != q) { s.told = 0; continue; }
-        if (!s.cluster && s.told != sig) { s.told = sig; ((int (*)(void*))g_cc[3].at)(sig); }
-        if (!((int (*)(void*))g_cc[2].at)(sig)) continue;
+        if (!s.cluster && s.told != sig) { s.told = sig; ((int (*)(void*))g_cc[CAR_CODE_NOTIFY].at)(sig); }
+        if (!((int (*)(void*))g_cc[CAR_CODE_VALID].at)(sig)) continue;
         for (int i = 0; !k && i < 2; ++i) {                  /* only logged: perhaps the tank's size, or percent */
             int x = *(unsigned char*)(sig + 133 + i);
             if (x == g_car_x[i] || g_car_x_logged >= 100) continue;
@@ -125,8 +126,8 @@ static void car_tick(long now) {
         CarMore& m = g_car_m[i];
         char* q = p[0]; char* sig = q && m.vptr ? q + m.at : 0;
         if (!sig || *(unsigned long*)sig != m.vptr || *(char**)(sig + 20) != q) { m.told = 0; continue; }
-        if (m.ask && m.told != sig) { m.told = sig; ((int (*)(void*))g_cc[3].at)(sig); }
-        if (!((int (*)(void*))g_cc[2].at)(sig)) continue;
+        if (m.ask && m.told != sig) { m.told = sig; ((int (*)(void*))g_cc[CAR_CODE_NOTIFY].at)(sig); }
+        if (!((int (*)(void*))g_cc[CAR_CODE_VALID].at)(sig)) continue;
         int raw = m.bytes == 1 ? (int)*(unsigned char*)(sig + m.value_at) : *(int*)(sig + m.value_at);
         if (raw == m.raw) continue;
         m.raw = raw;
@@ -150,19 +151,19 @@ static void car_install(void* self) {
     int ok = vt[0] && vt[1];
     for (int k = 0; ok && k < 3; ++k) {
         unsigned long* st = (unsigned long*)dlsym(self, g_car_s[k].vtable);
-        ok = st && st[15] == g_cc[3].at;
-        if (ok) g_car_s[k].vptr = (unsigned long)(st + 2);
+        ok = st && st[PROP_SLOT_NOTIFY] == g_cc[CAR_CODE_NOTIFY].at;
+        if (ok) g_car_s[k].vptr = (unsigned long)(st + VTABLE_HEAD_WORDS);
     }
     for (unsigned i = 0; ok && i < (unsigned)CAR_CODE_N; ++i)
         ok = dark_fnv((const unsigned char*)g_cc[i].at, g_cc[i].bytes) == g_cc[i].fnv;
-    if (ok) { g_car_vptr[0] = (unsigned long)(vt[0] + 2); g_car_vptr[1] = (unsigned long)(vt[1] + 2); }
+    if (ok) { g_car_vptr[0] = (unsigned long)(vt[0] + VTABLE_HEAD_WORDS); g_car_vptr[1] = (unsigned long)(vt[1] + VTABLE_HEAD_WORDS); }
     g_car_ok = ok;
     clog_val("car: fuel, trunk and top are read", ok);
     g_car_more = 0;
     for (unsigned i = 0; i < IBA_N(g_car_m); ++i) {       /* each for itself: a signal that is not there costs only its row */
         CarMore& m = g_car_m[i];
         unsigned long* st = ok && g_cc == kCarCode1123S ? (unsigned long*)dlsym(self, m.vtable) : 0;
-        m.vptr = st && st[15] == g_cc[3].at ? (unsigned long)(st + 2) : 0;
+        m.vptr = st && st[PROP_SLOT_NOTIFY] == g_cc[CAR_CODE_NOTIFY].at ? (unsigned long)(st + VTABLE_HEAD_WORDS) : 0;
         m.raw = CAR_NO_RAW; m.told = 0;
         if (m.vptr) ++g_car_more;
     }

@@ -4,6 +4,8 @@
  * Backend is the real IBA adapter or the deterministic host test adapter.
  * From AAPlugin, on CarPlay's own state machine (cpl_state.h): no longer AAPlugin's file. */
 enum AutoPhase { AUTO_IDLE, AUTO_STARTING, AUTO_PLAYING, AUTO_STOPPING, AUTO_BLOCKED };
+/* Backend::helper_status(): the helper (cicaalive) still runs, ended, or failed (or is not there). */
+enum { HELPER_RUNNING = 0, HELPER_ENDED = 1, HELPER_FAILED = 2 };
 struct AutoPlayer {
  int phase,mode,last_op,error;
  long since,step_since,playing_since;
@@ -43,7 +45,7 @@ struct AutoPlayer {
   if(s.failed){fail(b,s.pending()?CPL_MSG_PLAYER_CONFIRM_TIMEOUT:b.last_message(),now);return;}
   if(phase==AUTO_PLAYING){
    int child=b.helper_status();
-   if(child>0){if(child==2)fail(b,CPL_MSG_PLAYER_HELPER_ERROR,now);else stop(b,now);return;}
+   if(child>0){if(child==HELPER_FAILED)fail(b,CPL_MSG_PLAYER_HELPER_ERROR,now);else stop(b,now);return;}
    if(!b.unlimited()&&(unsigned long)(now-playing_since)>60000UL){stop(b,now);return;}
    if(s.next()==CPL_OP_AUDIO)b.step(0,now);   // a start under 0x31: the audio comes after the picture
    return;

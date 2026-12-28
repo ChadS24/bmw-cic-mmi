@@ -21,7 +21,8 @@
 enum { OBC_FBLOCK = 0xE0, OBC_FKT_ARRIVAL = 0x517, OBC_FKT_OPERATION = 0x505,
        OBC_NO_DISTANCE = 0x8937,      /* (0xffffffff / 1000) & 0xffff: what BMW's code sends without a destination */
        OBC_KM_MOST = 0x8936,          /* a real distance stays below that */
-       OBC_TIME_BYTES = 4, OBC_DISTANCE_BYTES = 11 };
+       OBC_TIME_BYTES = 4, OBC_DISTANCE_BYTES = 11,
+       OBC_NO_CHANGE = 0x0e, OBC_NO_ACTION = 2, OBC_SET_LIMIT = 4094 };   /* OperationBordcomputer's parameters (above) */
 
 /* The arrival's clock time: the cluster's own time plus what the phone says is left, to the minute. 0: none (no time
  * left told, or a clock that is none). */
@@ -45,10 +46,10 @@ static unsigned obc_time_bytes(unsigned char* b, int hour, int minute) {
 }
 static unsigned obc_distance_bytes(unsigned char* b, unsigned km) {
     b[0] = 0; b[1] = 0;                                    /* position */
-    b[2] = 0x0e; b[3] = 0x0e; b[4] = 2;                    /* on-board computer 1, 2: no change; limit: no action */
+    b[2] = OBC_NO_CHANGE; b[3] = OBC_NO_CHANGE; b[4] = OBC_NO_ACTION;                    /* on-board computer 1, 2: no change; limit: no action */
     b[5] = (unsigned char)(km >> 8); b[6] = (unsigned char)km;
-    b[7] = 4094 >> 8; b[8] = 4094 & 0xff;                  /* set limit */
-    b[9] = 0x0e; b[10] = 2;                                /* stop watch: no change; memo: no action */
+    b[7] = OBC_SET_LIMIT >> 8; b[8] = OBC_SET_LIMIT & 0xff;                  /* set limit */
+    b[9] = OBC_NO_CHANGE; b[10] = OBC_NO_ACTION;                                /* stop watch: no change; memo: no action */
     return OBC_DISTANCE_BYTES;
 }
 #endif

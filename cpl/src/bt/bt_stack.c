@@ -1785,7 +1785,7 @@ void bt_phones_pairing_ui(int on)
     pthread_mutex_unlock(&g_live_lock);
 }
 
-int bt_phones_pairing(char code[7], char name[BT_PHONE_NAME])
+int bt_phones_pairing(char code[BT_PAIR_DIGITS + 1], char name[BT_PHONE_NAME])
 {
     int request = 0;
     pthread_mutex_lock(&g_live_lock);

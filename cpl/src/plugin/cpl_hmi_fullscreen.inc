@@ -14,7 +14,7 @@
  * B1103 has the class with one virtual less before all of these: every entry is one word lower (fs_lookup). B1009 and
  * older do not have it, so nothing is hooked: on 1019C and 0947B the page's background paints with the base class's
  * method anyway (0920E's was not looked at). */
-enum { FS_PAGE = 410, TUI_PROP_FULLSCREEN = 13, FS_SIZE_SLOT = 25, FS_BMP_ALPHA = 9, FS_TOP2 = 61 };
+enum { FS_PAGE = 410, TUI_PROP_FULLSCREEN = 13, FS_SIZE_SLOT = 25, FS_BMP_ALPHA = 9, FS_TOP2 = 61, FS_PICTURES = 4 };
 enum { FS_LAYOUT, FS_FREE, FS_LOAD, FS_ALPHA, FS_PAINT, FS_SLOTS };
 /* [0] the primary part, [1] the second base's; from the vtable symbol (offset-to-top and typeinfo first) */
 static const int kFsSlot[2][FS_SLOTS] = {{26, 27, 28, 31, 42}, {117, 118, 119, 101, 72}};
@@ -47,24 +47,24 @@ static int fs_pictures(void* self, unsigned char** out) {
     int size = ((PeerSizeFn)g_fs.vt[FS_SIZE_SLOT])(self);
     if (size < 0x400 || size > 0x4000) { fs_pic_log("object size refused", self, size); return 0; }
     const unsigned long* w = (const unsigned long*)self;
-    int at[4], n = 0;
+    int at[FS_PICTURES], n = 0;
     for (int i = 0; i < size / 4; ++i) {
         if (w[i] != g_fs.bmp_vptr) continue;
-        if (n == 4) { at[0] = at[1]; at[1] = at[2]; at[2] = at[3]; n = 3; }
+        if (n == FS_PICTURES) { at[0] = at[1]; at[1] = at[2]; at[2] = at[3]; n = FS_PICTURES - 1; }
         at[n++] = i * 4;
     }
-    int stride = n == 4 ? at[1] - at[0] : 0;
-    if (n != 4 || stride <= 0 || at[2] - at[1] != stride || at[3] - at[2] != stride || at[3] + stride > size) {
+    int stride = n == FS_PICTURES ? at[1] - at[0] : 0;
+    if (n != FS_PICTURES || stride <= 0 || at[2] - at[1] != stride || at[3] - at[2] != stride || at[3] + stride > size) {
         fs_pic_log("four pictures not found, members", self, n);
         return 0;
     }
-    for (int i = 0; i < 4; ++i) out[i] = (unsigned char*)self + at[i];
+    for (int i = 0; i < FS_PICTURES; ++i) out[i] = (unsigned char*)self + at[i];
     return 1;
 }
 static void fs_pictures_alpha(void* self, unsigned alpha) {
-    unsigned char* pic[4];
+    unsigned char* pic[FS_PICTURES];
     if (!fs_pictures(self, pic)) return;
-    for (int i = 0; i < 4; ++i) ((BmpAlphaFn)((*(unsigned long**)pic[i])[FS_BMP_ALPHA]))(pic[i], alpha);
+    for (int i = 0; i < FS_PICTURES; ++i) ((BmpAlphaFn)((*(unsigned long**)pic[i])[FS_BMP_ALPHA]))(pic[i], alpha);
     fs_pic_log("alpha set to", self, (int)alpha);
 }
 static void fs_hide(void* self) {
@@ -132,7 +132,7 @@ static unsigned long fs_thunk_target(unsigned long t, long top, unsigned long go
 /* Called at bind, before page 410 is first shown in this session. */
 static void fs_lookup() {
     g_fs.looked = 1;
-    void* self = dlopen(0, 2);
+    void* self = dlopen(0, RTLD_NOW);
     if (!self) return;
     g_fs_parcel = (ParcelFromBool)dlsym(self, "_ZN3bmw6ParcelC1Eb");
     g_fs_parcel_dtor = (ParcelDtor)dlsym(self, "_ZN3bmw6ParcelD1Ev");
@@ -142,7 +142,7 @@ static void fs_lookup() {
     unsigned long* base = (unsigned long*)dlsym(self, "_ZTV21CPeerL6ToolBackground");
     unsigned long* bmp = (unsigned long*)dlsym(self, "_ZTV10CGfxBitmap");
     if (!tui) { clog("popups.on: no TUI background class in this HmiMain (B1009 and older): no side panels to hide"); return; }
-    if (bmp && tui_code_ptr(bmp[2 + FS_BMP_ALPHA])) g_fs.bmp_vptr = (unsigned long)(bmp + 2);   /* objects point 8 in */
+    if (bmp && tui_code_ptr(bmp[VTABLE_HEAD_WORDS + FS_BMP_ALPHA])) g_fs.bmp_vptr = (unsigned long)(bmp + VTABLE_HEAD_WORDS);   /* objects point 8 in */
     else clog("popups.on: CGfxBitmap's vtable not found: pictures not made transparent");
     int ok = base != 0;
     /* B1103: the second base's offset-to-top is at 60, not 61. Both tables are then read from a word earlier, which
@@ -190,7 +190,7 @@ static void fs_request(int on) {
     g_fs_set(g_app, FS_PAGE, TUI_PROP_FULLSCREEN, parcel);
     g_fs_parcel_dtor(parcel);
     g_fs.on = on;
-    if (!on && g_fs.hidden) { fs_pictures_alpha(g_fs.hidden, 255); g_fs.hidden = 0; }
+    if (!on && g_fs.hidden) { fs_pictures_alpha(g_fs.hidden, ALPHA_OPAQUE); g_fs.hidden = 0; }
     clog_val("popups.on: TERMINALUI_FULLSCREEN asked for, value", on);
 }
 static void fs_off() { if (g_fs.on) fs_request(0); }
@@ -208,8 +208,9 @@ static void fs_page_open() {
     fs_visible(1);
 }
 /* ---- TerminalUI hardkeys: the hook (tui_key_hook), install, restore ---- */
+enum { TUI_KEY_HANDLER_WORD = 5 };   /* handleKeyCode: _ZTV23CTerminalUIInputHandler word 5 (+0x14) */
 static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int* steps) {
-    unsigned k = key & 0xffffu;
+    unsigned k = key & TUI_KEY_MASK;
     int btn = cpl_button_from_tui_key(k);
     if (btn < 0) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
     TuiKeySlot& sl = g_tui_slots[btn];
@@ -306,8 +307,8 @@ static void tui_key_install(void* self) {
         if (arc == TUI_SCAN_OK && tui_code_ptr(get_inst)) {
             typedef void* (*GetAppMgr)();
             void* mgr = ((GetAppMgr)get_inst)();
-            appmgr_vptr = (unsigned long)(appvt + 2);
-            unsigned long set_fn = mgr && *(unsigned long*)mgr == appmgr_vptr ? appvt[2 + iba_lay()->appmgr_set] : 0;
+            appmgr_vptr = (unsigned long)(appvt + VTABLE_HEAD_WORDS);
+            unsigned long set_fn = mgr && *(unsigned long*)mgr == appmgr_vptr ? appvt[VTABLE_HEAD_WORDS + iba_lay()->appmgr_set] : 0;
             if (tui_code_ptr(set_fn)) appmgr_ok = 1;
             else {
                 n = put_str(t, 0, "[cpl.tui_key.no_appmgr] CIC Home disabled: mgr=");
@@ -333,7 +334,7 @@ static void tui_key_install(void* self) {
         return;
     }
     unsigned long* vt = self ? (unsigned long*)dlsym(self, kTuiKeyVtable) : 0;
-    unsigned long* slot = vt ? vt + 5 : 0;                 /* _ZTV23CTerminalUIInputHandler + 0x14 */
+    unsigned long* slot = vt ? vt + TUI_KEY_HANDLER_WORD : 0;   /* _ZTV23CTerminalUIInputHandler + 0x14 */
     unsigned long h = slot ? *slot : 0;
     if (!tui_code_ptr(h)) {
         n = put_str(t, 0, "[cpl.tui_key.no_vtable] tui key hook disabled: vt="); n = put_hex(t, n, (unsigned long)vt);

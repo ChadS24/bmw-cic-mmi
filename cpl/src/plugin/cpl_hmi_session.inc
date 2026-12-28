@@ -91,21 +91,24 @@ static void ao_done(int shown, int cut) {
 /* Patched DSP image linked once per boot (RAM link; a CIC reboot restores stock).
  * CarPlay's own dspload and image in /mnt/hbdebug/cpl: "linked" only checks, "on" links and reboots
  * the DSP, so "on" is never run while a cicaalive that is not ours drives the DSP. */
+/* A wait status has the exit code above its low 8 bits; dspload "on" exits 2 or 3 when the DSP's reboot fails. */
+enum { WAIT_EXIT_SHIFT = 8, DSPLOAD_REBOOT_FAIL_A = 2, DSPLOAD_REBOOT_FAIL_B = 3 };
 static int g_dsp_stale = 0;        /* the link is there but the DSP needs a reboot: the reboot failed (it runs BMW's image,
                                     * whatever "linked" says), or cicaalive left it stuck (live_exit_seen) */
 static void live_exit_seen(int st) {
-    if (st != (CPL_LIVE_EXIT_DSP_STUCK << 8)) return;   /* exited with it (a wait status, as dspload's below) */
+    if (st != (CPL_LIVE_EXIT_DSP_STUCK << WAIT_EXIT_SHIFT)) return;   /* exited with it (a wait status, as dspload's below) */
     g_dsp_stale = 1;
     clog("cpl.dsp.stuck: cicaalive left the DSP stuck (cicaalive.log has why): the next session reboots it");
 }
 static int g_dspload_pid = 0;      /* a dspload that had not ended in 20 s: waited for, never a second one beside it */
 /* dspload on / off, up to 20 s: its wait status, -1 not started or not ended. */
+enum { DSPLOAD_WAIT_MS = 20000, DSPLOAD_POLL_NS = 250000000 };
 static int dspload_wait() {
     int st = -1;
-    for (int i = 0; i < 80; ++i) {
+    for (int i = 0; i < DSPLOAD_WAIT_MS / (DSPLOAD_POLL_NS / 1000000); ++i) {
         int r = waitpid(g_dspload_pid, &st, WNOHANG);
         if (r == g_dspload_pid || r < 0) { g_dspload_pid = 0; return r < 0 ? -1 : st; }
-        struct timespec t = {0, 250000000}; nanosleep(&t, 0);
+        struct timespec t = {0, DSPLOAD_POLL_NS}; nanosleep(&t, 0);
     }
     return -1;
 }
@@ -136,7 +139,7 @@ static int dsp_patch_ensure() {
     }
     st = dspload_run("on");
     /* dspload links, then reboots the DSP: 2 and 3 are the reboot's failures */
-    g_dsp_stale = st == (2 << 8) || st == (3 << 8);
+    g_dsp_stale = st == (DSPLOAD_REBOOT_FAIL_A << WAIT_EXIT_SHIFT) || st == (DSPLOAD_REBOOT_FAIL_B << WAIT_EXIT_SHIFT);
     clog_val("DSP patch status", st);
     return st == 0;
 }
@@ -165,12 +168,13 @@ static void dsp_release() {
  * 0x80) waits for its result. One at a time across sessions: a session that ends before it finishes leaves it to the
  * next. Its priority is its own (9r, auxsrc.c). */
 static int g_aux_pid = 0;                        /* auxsrc dec2 running; 0 none */
+enum { AUXSRC_LATE_MS = 60000 };
 static long g_aux_ms = 0;                        /* mono_ms() when it was started */
 static int g_aux_late = 0;                       /* it ran over 60 s: said once, this session failed */
 static int g_aux_ahead = 0;                      /* started by ao_trigger, ahead of the session: a failure is tried again once */
 static void aux_start();
 static void aux_failed(const char* why) {
-    g_aux = -1;
+    g_aux = AUX_FAILED;
     clog(why);
     clog("[cpl.audio.auxsrc_failed] auxsrc dec2 failed (auxsrc.log): no display start in this session");
 }
@@ -187,10 +191,10 @@ static void aux_poll() {
             g_aux_ahead = 0; clog("auxsrc dec2: the one started ahead of Connect failed, run again"); aux_start(); return;
         }
         g_aux_ahead = 0;
-        if (st == 0) g_aux = 2; else aux_failed("auxsrc dec2: exit code in auxsrc.log's result line");
+        if (st == 0) g_aux = AUX_DEC2; else aux_failed("auxsrc dec2: exit code in auxsrc.log's result line");
     } else if (r < 0) {
         g_aux_pid = 0; aux_failed("auxsrc dec2: waitpid failed");
-    } else if (ms > 60000 && !g_aux_late) {
+    } else if (ms > AUXSRC_LATE_MS && !g_aux_late) {
         g_aux_late = 1; aux_failed("auxsrc: did not end in 60 s (still waited for, never started twice)");
     }
 }
@@ -212,6 +216,7 @@ static void aux_start() {
  * or voice. Once it succeeds in this boot (g_apnnav_done) it is not spawned again; on a non-zero exit a later
  * session may try once more (never in a loop within one session). */
 static int g_apnnav_pid = 0;                     /* auxsrc apnnav running; 0 none */
+enum { APNNAV_LATE_MS = 15000 };
 static long g_apnnav_ms = 0;                     /* mono_ms() when it was started */
 static int g_apnnav_late = 0;                    /* it ran over 15 s: logged once */
 static int g_apnnav_done = 0;                    /* succeeded once in this boot */
@@ -233,7 +238,7 @@ static void apnnav_poll() {
     } else if (r < 0) {
         g_apnnav_pid = 0;
         clog("[cpl.audio.apnnav_failed] apnnav.on: waitpid failed");
-    } else if (ms > 15000 && !g_apnnav_late) {
+    } else if (ms > APNNAV_LATE_MS && !g_apnnav_late) {
         g_apnnav_late = 1;
         clog("[cpl.audio.apnnav_failed] apnnav.on: auxsrc apnnav did not end in 15 s (still waited for, never started twice)");
     }
@@ -263,7 +268,7 @@ static void dra_probe() {
     int rc = g_cp_dra_probe ? g_cp_dra_probe() : -1;
     clog_val("DRA300: decoder 3 probe (0 = opened and started)", rc);
     if (rc == 0) return;
-    g_dra_fail = 1; g_dra_note = CPL_MSG_NOTE_DECODER_NO_START;
+    g_dra_fail = DRA_PROBE_FAILED; g_dra_note = CPL_MSG_NOTE_DECODER_NO_START;
     clog("[cpl.audio.dra300_probe_failed] decoder 3 did not open or start (cicplay.log has why): no CarPlay sound, no "
          "other path; the picture goes on, libcicplay tries decoder 3 again with the media");
 }
@@ -272,7 +277,7 @@ static void dra_watch() {
     if (!g_cp_audio_state) return;
     int st = g_cp_audio_state();
     if (st == CPL_AUDIO_DRA300_FAILED && !g_dra_fail) {
-        g_dra_fail = 2; g_dra_note = CPL_MSG_NOTE_DECODER_FAILED;
+        g_dra_fail = DRA_FAILED; g_dra_note = CPL_MSG_NOTE_DECODER_FAILED;
         clog("[cpl.audio.dra300_failed] decoder 3 failed 3 times in a row (cicplay.log has why): no CarPlay sound, no other "
              "path; the picture goes on, libcicplay tries again with the next media (at most every 30 s)");
     } else if (st == CPL_AUDIO_DRA300 && g_dra_fail) {
@@ -327,20 +332,21 @@ static void aux_ensure() {
 }
 /* ---- the status line, the poll thread and Connect ---- */
 /* The notes are appended while there is room for 64 more characters: a longer note would overrun the line. */
-typedef char cpl_notes_fit_in_64[(sizeof(CPL_MSG_NOTE_NO_CAMERA_GUARD) <= 64 && sizeof(CPL_MSG_NOTE_MIC_REFUSED) <= 64 &&
-                                  sizeof(CPL_MSG_NOTE_SOUND_LOST) <= 64 && sizeof(CPL_MSG_NOTE_DECODER_NO_START) <= 64 &&
-                                  sizeof(CPL_MSG_NOTE_DECODER_FAILED) <= 64) ? 1 : -1];
+enum { CPL_NOTE_MAX = 64 };
+typedef char cpl_notes_fit_in_64[(sizeof(CPL_MSG_NOTE_NO_CAMERA_GUARD) <= CPL_NOTE_MAX && sizeof(CPL_MSG_NOTE_MIC_REFUSED) <= CPL_NOTE_MAX &&
+                                  sizeof(CPL_MSG_NOTE_SOUND_LOST) <= CPL_NOTE_MAX && sizeof(CPL_MSG_NOTE_DECODER_NO_START) <= CPL_NOTE_MAX &&
+                                  sizeof(CPL_MSG_NOTE_DECODER_FAILED) <= CPL_NOTE_MAX) ? 1 : -1];
 static void status_show(void* app, const char* cp) {
     char line[480], v[160];   /* cp (< 160) + " | " + v (< 160) + " | " + two notes (< 64 each) */
     pthread_mutex_lock(g_auto_mtx); copy_str(v, g_auto_text, sizeof v); pthread_mutex_unlock(g_auto_mtx);
     unsigned n = put_str(line, 0, cp ? cp : "");
     if (v[0] && !str_eq(v, CPL_MSG_PLAYER_STARTED)) { n = put_str(line, n, " | "); n = put_str(line, n, v); }
     const char* note = g_voice_note;
-    if (note[0] && n + 3 + 64 < sizeof line) { n = put_str(line, n, " | "); n = put_str(line, n, note); }
+    if (note[0] && n + 3 + CPL_NOTE_MAX < sizeof line) { n = put_str(line, n, " | "); n = put_str(line, n, note); }
     note = g_cam_note;
-    if (note[0] && n + 3 + 64 < sizeof line) { n = put_str(line, n, " | "); n = put_str(line, n, note); }
+    if (note[0] && n + 3 + CPL_NOTE_MAX < sizeof line) { n = put_str(line, n, " | "); n = put_str(line, n, note); }
     note = g_dra_note;
-    if (note[0] && n + 3 + 64 < sizeof line) { n = put_str(line, n, " | "); n = put_str(line, n, note); }
+    if (note[0] && n + 3 + CPL_NOTE_MAX < sizeof line) { n = put_str(line, n, " | "); n = put_str(line, n, note); }
     line[n] = 0;
     ui(app, MODEL_STATUS, line);
 }
@@ -352,10 +358,11 @@ static void keys_install();
 static void keys_restore();
 /* The poll thread's second. While the display start waits only for the phone's video or for auxsrc, it ends as soon as both
  * are there. */
+enum { POLL_STEPS = 10, POLL_STEP_NS = 100000000 };   /* the poll thread's second, in steps */
 static void poll_wait(int starting) {
     if (!starting) { sleep(1); return; }
-    for (int i = 0; i < 10; ++i) {
-        struct timespec t = {0, 100000000}; nanosleep(&t, 0);
+    for (int i = 0; i < POLL_STEPS; ++i) {
+        struct timespec t = {0, POLL_STEP_NS}; nanosleep(&t, 0);
         if (!g_cp_busy()) return;
         if (!g_cp_video()) continue;
         aux_poll();
@@ -401,16 +408,16 @@ static void* cp_poll_thread(void*) {
         } else if (want && !live_req && g_cp_video()) {
             if (!dsp_ok) dsp_ok = dsp_patch_ensure();
             live_req = 1; hidden_req = 0; clog("CarPlay video -> start display");
-            auto_request(1);
+            auto_request(AUTO_CMD_START);
         } else if (want && live_req && hidden_req) {
-            hidden_req = 0; clog("user back -> show the hidden picture"); auto_request(6);
+            hidden_req = 0; clog("user back -> show the hidden picture"); auto_request(AUTO_CMD_BACK);
         } else if (!want && live_req && !hidden_req) {
             /* Background audio: hide the picture and keep the sound if the CIC gave us an
                audio source (auto_tick decides again on the HMI thread and stops if not). */
             /* Left for another source (RADIO): its audio goes too, so the whole display stops. */
-            if (src_away()) { live_req = 0; clog("user left CarPlay for another audio source -> stop display"); auto_request(4); }
-            else if (bg_audio_ok()) { hidden_req = 1; clog("user left CarPlay -> hide picture, keep audio"); auto_request(5); }
-            else { live_req = 0; clog("user left CarPlay -> stop display"); auto_request(4); }
+            if (src_away()) { live_req = 0; clog("user left CarPlay for another audio source -> stop display"); auto_request(AUTO_CMD_STOP); }
+            else if (bg_audio_ok()) { hidden_req = 1; clog("user left CarPlay -> hide picture, keep audio"); auto_request(AUTO_CMD_LEAVE); }
+            else { live_req = 0; clog("user left CarPlay -> stop display"); auto_request(AUTO_CMD_STOP); }
         }
         ao_alive(&pic_ms);
         if (g_ao_running && g_live_disp && g_session_shown && (unsigned long)(mono_ms() - g_live_disp_ms) > (unsigned long)CPL_AUTO_OK_MS) ao_done(1, 0);
@@ -422,7 +429,7 @@ static void* cp_poll_thread(void*) {
         if (!g_cp_busy()) break;
     }
     /* also with no request of ours open: Connect asks for the display too (do_connect) */
-    if (live_req || close_left()) { clog("CarPlay ended -> stop display"); auto_request(4); }
+    if (live_req || close_left()) { clog("CarPlay ended -> stop display"); auto_request(AUTO_CMD_STOP); }
     /* 0x31 still held (voice with the picture hidden): the worker releases it once it
        sees the session gone; wake it in case it is idle. */
     if ((g_v.st != V_IDLE || g_p.st != P_IDLE) && !auto_busy_control()) hmi_post(JOB_VOICE);
@@ -442,7 +449,7 @@ static void* cp_poll_thread(void*) {
         clog("Wi-Fi dongle unplugged: CarPlay connects again when it is back (10 min)");
     }
     int end = g_cp_last_end ? g_cp_last_end() : CICPLAY_END_NONE;
-    int why = end & 0xff;
+    int why = end & CICPLAY_END_WHY_MASK;
     clog_val("[cpl.session.end] how it ended (CICPLAY_END_*, +256 wireless)", end);
     if ((end & CICPLAY_END_WIRELESS) && !g_bye &&
         (why == CICPLAY_END_DONGLE_FAILED || why == CICPLAY_END_OPEN_FAILED || why == CICPLAY_END_NO_AIRPLAY ||
@@ -480,7 +487,7 @@ static int do_connect(void* app, int automatic) {
         if (g_auto_player.phase == AUTO_BLOCKED && close_retry(app)) return 0;
         /* As AAPlugin: also ask for the display here, in case the poll thread's request
            was dropped while the previous close was still running. */
-        if (!g_live_disp && g_aux && g_cp_video && g_cp_video()) auto_request(1);   /* not before auxsrc's result */
+        if (!g_live_disp && g_aux && g_cp_video && g_cp_video()) auto_request(AUTO_CMD_START);   /* not before auxsrc's result */
         /* Left less than a second ago: the poll thread has not seen it, so nothing hides the picture or shows it again. */
         else if (g_live_disp && !g_cam) { clog("back before the picture was hidden -> open the page"); cam_event(app, EVENT_OPEN_CP); }
         return 0;
@@ -595,6 +602,7 @@ static const long kPosOnlyAfterMs = 15000;
 static long g_gps_hooked_ms = 0;     /* when the CPos_Position hook went in */
 static long g_pos_only_ms = 0;       /* the last position pos_hook() sent */
 static int g_pos_only_pace = 0;      /* its pace: 2 driving, 1 slow, 0 stopped */
+enum { POS_PACE_STOPPED = 0, POS_PACE_SLOW = 1, POS_PACE_DRIVING = 2 };
 static int g_pos_only = 0;           /* pos_hook() has sent one in this session */
 /* The Asian programs: the car's navigation (Alpine's apnnav) has no CGPS_RawData. It has its dead-reckoned position under
  * CPos_Position's function id (0x243), in the same message, but HmiMain asks for that one only when something in it
@@ -603,6 +611,10 @@ static int g_pos_only = 0;           /* pos_hook() has sent one in this session 
 static int g_pos_asn = 0;            /* this CIC runs an Asian program (gps_install) */
 static long g_pos_ask_ms = 0;        /* pos_ask()'s last try */
 static int g_pos_ask_said = 0;       /* its outcome + 1, as logged */
+/* Positions sent from the hooks (pos_hook's position alone, gps_hook's 1 Hz backstop): at most every kLocGapMs; the
+ * backstop only when onLocation() has been quiet kOnLocQuietMs (see LocSent). */
+static const long kLocGapMs = 900, kOnLocQuietMs = 1300;
+static const long kLocDupMs = 250;   /* back-to-back CLocationProvider bursts (LocSent) */
 static const long kPosAskMs = 30000; /* no CPos_Position for this long: asked (again); the answer is the current one */
 /* 1/9216000 degree -> CIC units (2^32 = 360 degrees): 2^32 / (360 * 9216000) = 65536 / 50625. */
 static int asn_to_cic(int v) { return (int)(unsigned)((long long)v * 65536 / 50625); }
@@ -722,7 +734,7 @@ static void hmi_on_location(const char* text) {
                          pos_ok, pos_hold, pos_spd, pos_hdg,
                          raw_ok, fix, hdop, spd, hdg, alt10, yr, mo, dy, hr, mn, sc);
             g_loc_sent.onloc_ms = now;
-            int dup = g_loc_sent.valid && (unsigned long)(now - g_loc_sent.at_ms) < 250UL &&
+            int dup = g_loc_sent.valid && (unsigned long)(now - g_loc_sent.at_ms) < (unsigned long)kLocDupMs &&
                       loc_same(&g_loc_sent.loc, &loc);
             if (!dup) {
                 g_loc_sent.valid = 1;

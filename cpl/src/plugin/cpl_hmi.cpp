@@ -17,6 +17,7 @@
 #include "cpl_meta_hmi.h"
 #include "cpl_meta.h"      /* the phone's Now Playing (Clamp R's pause): outside the anonymous namespace */
 #include "asn_program.h"
+#include "hmi_object.h"
 #ifndef CPL_HMI_HOST_TEST
 #include "cpl_paths.h"
 #include "cpl_hmi_api.h"
@@ -64,6 +65,24 @@ int* __get_errno_ptr(void);
 #define O_APPEND 0x0008
 #define O_CREAT  0x0100
 #define O_TRUNC  0x0200
+#ifndef RTLD_NOW
+#define RTLD_NOW 2
+#endif
+#ifndef O_RDONLY
+#define O_RDONLY 0
+#endif
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#endif
+#ifndef SEEK_END
+#define SEEK_END 2
+#endif
+#ifndef CLOCK_REALTIME
+#define CLOCK_REALTIME 0
+#endif
+#ifndef MAP_SHARED
+#define MAP_SHARED 1
+#endif
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -226,7 +245,7 @@ static volatile int g_logs = 0;
 static int clog(const char* s) {
     if (!g_logs) return 1;
     int f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (f >= 0 && lseek(f, 0, 2 /* SEEK_END */) > CPL_LOG_MAX && cpl_log_aside(CPL_LOGDIR "/plugin.log")) {
+    if (f >= 0 && lseek(f, 0, SEEK_END) > CPL_LOG_MAX && cpl_log_aside(CPL_LOGDIR "/plugin.log")) {
         close(f); f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
     }
     if (f < 0) return 1;
@@ -454,6 +473,8 @@ static volatile int g_disp_closed = 0;    /* HMI thread -> poll thread: the play
  * as a return that left a black page and started CarPlay again, which took the audio back from the radio. A key on the
  * page, the CarPlay entry or Connect still bring CarPlay back. */
 enum { CPL_SRC_AWAY_MS = 8000 };
+/* A focus or visibility loss this soon after the picture came on is not a leave (visible_event: but a hide after a show). */
+enum { CPL_LEAVE_GRACE_MS = 2000 };
 static volatile long g_src_away_ms = 0;   /* mono_ms() of it, 0 none */
 static volatile int g_src_app_pre = -1;   /* HmiMain's active application at the RADIO press, -1 not known */
 static volatile int g_src_app = -1;       /* the one RADIO switched to (read after the stock handler), -1 not known */
@@ -482,7 +503,7 @@ static int load_lib(void* app) {
     if (!ok) {
         if (!file_exists(CPL_LIB)) { clog("install: " CPL_LIB " missing"); ui(app, MODEL_STATUS, CPL_MSG_LIB_MISSING); }
         else {
-            void* h = dlopen(CPL_LIB, 2 /* RTLD_NOW */);
+            void* h = dlopen(CPL_LIB, RTLD_NOW);
             if (!h) { clog("install: dlopen " CPL_LIB " failed"); ui(app, MODEL_STATUS, CPL_MSG_LIB_LOAD_FAILED); }
             else {
                 fn_int start = (fn_int)dlsym(h, "cicplay_start");
@@ -632,7 +653,7 @@ static void tilt_key(int key, int down) {
     static const int tx[4] = {0, 0, -1, 1}, ty[4] = {-1, 1, 0, 0};
     if (!down) { if (key == g_tilt_key) tilt_release("key up"); return; }
     if (key == g_tilt_key) return;
-    int rc = g_cp_input(CICPLAY_IN_TILT, tx[key - 9], ty[key - 9]);
+    int rc = g_cp_input(CICPLAY_IN_TILT, tx[key - CIC_KEY_NORTH], ty[key - CIC_KEY_NORTH]);
     if (rc == 0) g_tilt_key = key;
     else clog_val("tilt not taken, rc", rc);
 }
@@ -642,28 +663,28 @@ static void tilt_key(int key, int down) {
  * deflection from its down to its up); without field 12 it is not a down. buttons.txt can give each another action. */
 static int page_key(unsigned key, int steps, int down);      /* buttons.txt, beside the steering-wheel buttons */
 static void cp_forward_key(const unsigned* v, unsigned valid) {
-    unsigned key = (valid & (1u << 11)) ? v[11] & 0xffff : 0;
-    int dir = key >= 9 && key <= 12;
+    unsigned key = (valid & (1u << TUI_FIELD_KEY)) ? v[TUI_FIELD_KEY] & TUI_KEY_MASK : 0;
+    int dir = key >= CIC_KEY_NORTH && key <= CIC_KEY_EAST;
     if (g_cam) { tilt_release("camera view"); tui_keys_release("camera view"); return; }   /* nothing of ours is on screen */
-    if (!g_live_disp || !g_cp_input || !(valid & (1u << 11))) {
+    if (!g_live_disp || !g_cp_input || !(valid & (1u << TUI_FIELD_KEY))) {
         if (dir) clog_val("KEY not sent, display off", (int)key);
-        const char* why = (valid & (1u << 11)) ? "display off" : "key not decoded";
+        const char* why = (valid & (1u << TUI_FIELD_KEY)) ? "display off" : "key not decoded";
         tilt_release(why);
         tui_keys_release(why);
         return;
     }
-    unsigned steps = v[11] >> 16; if (!steps) steps = 1;
-    unsigned f12 = (valid & (1u << 12)) ? v[12] : !dir;
+    unsigned steps = v[TUI_FIELD_KEY] >> TUI_DETENTS_SHIFT; if (!steps) steps = 1;
+    unsigned f12 = (valid & (1u << TUI_FIELD_DOWN)) ? v[TUI_FIELD_DOWN] : !dir;
     int down = f12 != 0;
     if (g_logs) {
         char b[80]; unsigned n = put_str(b, 0, "KEY "); n = put_int(b, n, (int)key);
         n = put_str(b, n, " steps="); n = put_int(b, n, (int)steps); n = put_str(b, n, " down="); n = put_int(b, n, down); b[n] = 0; clog(b);
     }
     if (page_key(key, (int)steps, down)) return;
-    if (key == 13) g_cp_input(CICPLAY_IN_KNOB, (int)steps, 0);
-    else if (key == 14) g_cp_input(CICPLAY_IN_KNOB, -(int)steps, 0);
-    else if (key == 8) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SELECT, down);
-    else if (key == 2) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_BACK, down);
+    if (key == CIC_KEY_ROTARY_PLUS) g_cp_input(CICPLAY_IN_KNOB, (int)steps, 0);
+    else if (key == CIC_KEY_ROTARY_MINUS) g_cp_input(CICPLAY_IN_KNOB, -(int)steps, 0);
+    else if (key == CIC_KEY_PUSH) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SELECT, down);
+    else if (key == CIC_KEY_BACK) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_BACK, down);
     else if (dir) tilt_key((int)key, down);
 }
 
@@ -680,7 +701,7 @@ static void focus_event(int gained, int has_val) {
     if (has_val && (g_live_disp ? gained != 0 : gained == 0)) return;
     /* MENU / leaving our page while CarPlay is shown -> back to the car UI (session keeps running). */
     if (g_live_disp) {
-        if ((unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("focus lost -> leave CarPlay display"); }
+        if ((unsigned long)(mono_ms() - g_live_disp_ms) > (unsigned long)CPL_LEAVE_GRACE_MS) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("focus lost -> leave CarPlay display"); }
         return;
     }
     /* Focus came back to the CarPlay page (end of PDC, BACK from the menu...): resume. */
@@ -702,8 +723,8 @@ static void key_event(int focus, const unsigned* values, unsigned valid) {
         cp_forward_key(values, valid);
         return;
     }
-    int has_val = (valid & (1u << 4)) != 0;
-    focus_event(has_val ? (values[4] != 0) : -1, has_val);
+    int has_val = (valid & (1u << TUI_FIELD_FOCUS)) != 0;
+    focus_event(has_val ? (values[TUI_FIELD_FOCUS] != 0) : -1, has_val);
 }
 /* Visibility of page 410 (component 410, event 11, parameter 23 = bool visible).
  * Emitted by CAbstractContainer::onContainerVisible on both B1009 (1-byte Parcel) and B1107 (Map Variant 19),
@@ -717,7 +738,7 @@ static void visible_event(int vis) {
     if (!vis) { tilt_release("page hidden"); tui_keys_release("page hidden"); }
     if (cam_page_event(vis, 1)) return;
     if (g_live_disp) {
-        if (!vis && (hidden_now || (unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL)) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
+        if (!vis && (hidden_now || (unsigned long)(mono_ms() - g_live_disp_ms) > (unsigned long)CPL_LEAVE_GRACE_MS)) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
         return;
     }
     if (vis && g_focus_left && g_cp_polling) {
@@ -784,7 +805,7 @@ static void hmi_destroy() {
     /* DSP told to stop writing; the surfaces are not freed (it may still be mid-picture), they go with HmiMain. */
     if (g_cp_rgb_stop && (g_rgb_active || g_rgb_pending)) { clog("destroy: native route enable 0"); g_cp_rgb_stop(); }
     if (g_iba_target_live && pthread_self() == g_iba_tid) {
-        typedef void (*Dtor)(void*); ((Dtor)iba_a(0x08d6ed6cUL))(g_iba_target); g_iba_target_live = 0;
+        typedef void (*Dtor)(void*); ((Dtor)iba_a(kIbaTargetDtor))(g_iba_target); g_iba_target_live = 0;
     }
     cpl_meta_hmi_stop();   /* the entertainment page's and status bar's texts put back */
     g_app = 0;

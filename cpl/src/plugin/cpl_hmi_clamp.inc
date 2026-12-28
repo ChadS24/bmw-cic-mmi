@@ -58,7 +58,7 @@ static int pause_playing_locked(int allow_unknown) {
 /* offdelay.txt: at each Connect and Disconnect, and when the hook goes in. */
 static void clamp_delay_load() {
     char b[16]; int n = 0;
-    int fd = open(CPL_OFF_DELAY_TXT, 0 /* O_RDONLY */, 0);
+    int fd = open(CPL_OFF_DELAY_TXT, O_RDONLY, 0);
     if (fd >= 0) { n = read(fd, b, sizeof b - 1); close(fd); }
     b[n > 0 ? n : 0] = 0;
     int s = cpl_clamp_delay_s(fd >= 0 && n > 0 ? b : 0, CPL_OFF_DELAY_DEFAULT_S, CPL_OFF_DELAY_MAX_S);
@@ -94,13 +94,14 @@ static void clamp_act(int act) {
                                     : "[cpl.clamp.drive] Clamp R on with no session: CarPlay connects (Auto-open)");
     }
 }
+enum { CLAMP_VALUE_AT = 4 };   /* Clamp R: the int after the property's first field (above) */
 static int clamp_hook(void* self, void* msg) {
     int rc = ((MsgHandler)g_clamp_orig)(self, msg);
-    if (rc != 1 || !self || !msg || *((const unsigned char*)msg + 8) != 0x0c || !g_auto_ready) return rc;
+    if (rc != 1 || !self || !msg || *((const unsigned char*)msg + MSG_OP_AT) != MSG_OP_STATUS || !g_auto_ready) return rc;
     const unsigned char* p = (const unsigned char*)self;
     const IbaLayout* l = iba_lay();
     if (*(const int*)(p + l->prop_valid) == 0) return rc;
-    int value = *(const int*)(p + l->prop_data + 4);
+    int value = *(const int*)(p + l->prop_data + CLAMP_VALUE_AT);
     if (value != g_clamp_raw) { g_clamp_raw = value; clog_val("[cpl.clamp] Clamp R (1 on, 0 off, other: not valid)", value); }
     int busy = clamp_busy();
     int call = busy && tel_call_state() != CPL_CALL_IDLE;
@@ -133,7 +134,7 @@ static void clamp_user() {
 static void clamp_install(void* self) {
     if (g_clamp_slot || g_clamp_said || !self || !iba_profile_select()) return;   /* the proxy does not change: once */
     unsigned long* vt = (unsigned long*)dlsym(self, kClampVtable);
-    unsigned long* slot = vt ? vt + 8 : 0;           /* vtable symbol + 32 bytes */
+    unsigned long* slot = vt ? vt + PROP_HANDLER_SLOT : 0;           /* vtable symbol + 32 bytes */
     unsigned long h = slot ? *slot : 0;
     if (!h || !tui_code_ptr(h)) {                    /* no such proxy, or not HmiMain's handler there */
         g_clamp_said = 1;
@@ -152,7 +153,7 @@ static void clamp_restore() {
 /* ---- every hook of a session: in at Connect (keys_install), back at its end (keys_restore) ---- */
 static void keys_install() {
     buttons_load();
-    void* self = dlopen(0, 2);
+    void* self = dlopen(0, RTLD_NOW);
     tui_key_install(self);                                 /* needs no HmiMain profile; resolves appmgr first */
     ptt_install(self);                                     /* needs no HmiMain profile */
     tel_install(self);                                     /* needs no HmiMain profile */
@@ -169,7 +170,7 @@ static void keys_install() {
             continue;
         }
         unsigned long* vt = self ? (unsigned long*)dlsym(self, h.vtable) : 0;
-        unsigned long* slot = vt ? vt + 8 : 0;             /* vtable symbol + 32 bytes */
+        unsigned long* slot = vt ? vt + PROP_HANDLER_SLOT : 0;             /* vtable symbol + 32 bytes */
         const unsigned long* g = (const unsigned long*)h.getter;
         unsigned long cur = slot ? *slot : 0;
         /* HmiMain's handler, ours (left in place by a hook that went in front of ours and then gave the entry back:
@@ -180,7 +181,7 @@ static void keys_install() {
         int ok = slot && (cur == h.orig || mine || other) &&
                  g[0] == kKeyGetterSig[0] && g[1] == kKeyGetterSig[1] && g[2] == kKeyGetterSig[2];
         if (ok) {
-            key_quiet_find(&g_kq[k], h.orig, 3, k ? "keys panel" : "keys mfl");   /* before the hook can run */
+            key_quiet_find(&g_kq[k], h.orig, PTT_DEC_STD, k ? "keys panel" : "keys mfl");   /* before the hook can run */
             if (!mine) g_kh_next[k] = other ? cur : 0;
             g_kh_in_next[k] = 0;
             h.slot = slot;

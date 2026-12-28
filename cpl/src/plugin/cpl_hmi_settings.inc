@@ -12,6 +12,7 @@ enum {
     SET_M_TITLE = 550, SET_M_LOGS = 551, SET_M_AUTO = 552, SET_M_NOTE = 553, SET_M_DARK = 554,   /* texts */
     SET_M_POPUPS = 555,
     SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_POPUPS = 566,                    /* ticks */
+    SET_I_PAGE = 0, SET_I_LOGS = 1, SET_I_AUTO = 2, SET_I_DARK = 3, SET_I_POPUPS = 4,   /* cicplay_hmi_settings' i */
     SET_EV_PAGE = 524                                                          /* actionEvent 524 -> hmiAction 523 -> page 600 */
 };
 static volatile int g_set_auto = 0;      /* auto-open's tick */
@@ -109,7 +110,7 @@ static int popups_set(int on) {
 /* CPPlugin.so's onSetting: i 0..2 = action - 520, 3 = action 525, 4 = 526. Returns 1 when CPPlugin.so is to switch logging (its
  * file and flag). */
 static int set_action(void* app, int i) {
-    if (i == 0) {
+    if (i == SET_I_PAGE) {
         set_read();
         dark_set(dark_file());
         g_set_auto = !ao_is_off(); g_set_failed = 0; g_set_shown = 1;
@@ -118,13 +119,13 @@ static int set_action(void* app, int i) {
         return 0;
     }
     if (!g_set_shown) return 0;   /* a row of a page CPPlugin's 520 never filled in */
-    if (i == 1) return 1;         /* then hmi_on_logs */
-    if (i == 3) {                 /* Dark mode: its page */
+    if (i == SET_I_LOGS) return 1;         /* then hmi_on_logs */
+    if (i == SET_I_DARK) {                 /* Dark mode: its page */
         hmi_on_dark(app, CPL_DARK_SHOW);
         host_trigger(app, DARK_EV_PAGE);
         return 0;
     }
-    if (i == 4) {                 /* CIC messages */
+    if (i == SET_I_POPUPS) {                 /* CIC messages */
         g_set_failed = !popups_set(!file_exists(CPL_POPUPS_ON));
         if (g_set_failed) clog("settings: popups.on NOT written");
         set_show(app);
@@ -149,7 +150,7 @@ static void hmi_on_page_open(void* app) {
  * one (Main phone, Connect, Remove) and the page that asks before one is removed. HMI thread only. ---- */
 static bt_phone g_ph[CPL_PHONE_ROWS];
 static int g_ph_n;              /* how many of g_ph are phones */
-static char g_ph_mac[18];       /* the phone whose page is open */
+static char g_ph_mac[sizeof ((bt_phone*)0)->mac];       /* the phone whose page is open */
 
 #define PHONE_TEXT_MAX (BT_PHONE_NAME + 64)   /* a name and the texts around it */
 static int phone_same(const char* a, const char* b) { while (*a && *a == *b) { ++a; ++b; } return *a == *b; }
@@ -248,7 +249,7 @@ static volatile int g_pair_polled_named;
 static int g_pair_shown;                  /* the request on the page, 0: none (HMI thread) */
 
 static void pair_poll() {
-    char code[7], name[BT_PHONE_NAME];
+    char code[BT_PAIR_DIGITS + 1], name[BT_PHONE_NAME];
     int r = bt_phones_pairing(code, name), named = r && name[0];
     if (r == g_pair_polled && named == g_pair_polled_named) return;
     g_pair_polled = r; g_pair_polled_named = named;
@@ -256,7 +257,7 @@ static void pair_poll() {
 }
 /* The page for the code waiting now; open: bring it on screen if it is a new one. */
 static void pair_show(void* app, int open) {
-    char code[7], name[BT_PHONE_NAME], t[BT_PHONE_NAME + 128];   /* the name and the texts around it */
+    char code[BT_PAIR_DIGITS + 1], name[BT_PHONE_NAME], t[BT_PHONE_NAME + 128];   /* the name and the texts around it */
     int r = bt_phones_pairing(code, name);
     if (!r) {
         if (g_pair_shown) {   /* gone unanswered: no answer in time, or the iPhone ended it */
@@ -276,7 +277,7 @@ static void pair_show(void* app, int open) {
     t[n] = 0;
     ui(app, MODEL_PAIR_TEXT, t);
     n = put_str(t, 0, CPL_MSG_PAIR_CODE);
-    for (int i = 0; i < 6 && code[i]; ++i) { if (i == 3) t[n++] = ' '; t[n++] = code[i]; }
+    for (int i = 0; i < BT_PAIR_DIGITS && code[i]; ++i) { if (i == 3) t[n++] = ' '; t[n++] = code[i]; }
     t[n] = 0;
     ui(app, MODEL_PAIR_CODE, t);
     ui(app, MODEL_PAIR_YES, CPL_MSG_PAIR_YES);

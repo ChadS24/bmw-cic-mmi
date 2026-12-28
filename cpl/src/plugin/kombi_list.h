@@ -44,8 +44,10 @@
  * What a number makes the cluster draw is the cluster's own; none of this has been seen in a car from this plugin. */
 #ifndef CPL_KOMBI_LIST_H
 #define CPL_KOMBI_LIST_H
+#include "cpl_paths.h"   /* CPL_PV_CALL_* */
 
 /* No C library here: the plugin's car build has none of its headers. */
+enum { KL_END_ROW = 0xffff, KL_END_BYTE = 255 };   /* the end row's number and its bytes (above) */
 enum { KL_ROWS_MOST = 12, KL_TEXT_MOST = 25,
        KL_FBLOCK = 0xCA, KL_FKT_INFO = 0xC01, KL_FKT_CONTENT = 0xC02, KL_FKT_POSITION = 0xC03, KL_OP_STATUS = 0x0C,
        KL_AT_INFO = 920, KL_AT_CONTENT = 1016, KL_AT_POSITION = 1092 };
@@ -199,9 +201,9 @@ static unsigned kl_content(const KlList* l, unsigned id, KlItem* out) {
         it = kl_put(it, KL_BYTE, r->type, 0); it = kl_put(it, KL_BYTE, r->fmt1, 0); it = kl_put(it, KL_BYTE, r->fmt2, 0);
         it = kl_put(it, KL_TEXT, 0, r->text); it = kl_put(it, KL_BYTE, r->symbol, 0);
     }
-    it = kl_put(it, KL_WORD, 0xffff, 0); it = kl_put(it, KL_BYTE, id, 0);
-    it = kl_put(it, KL_BYTE, 255, 0); it = kl_put(it, KL_BYTE, 255, 0); it = kl_put(it, KL_BYTE, 255, 0);
-    it = kl_put(it, KL_TEXT, 0, none); it = kl_put(it, KL_BYTE, 255, 0);
+    it = kl_put(it, KL_WORD, KL_END_ROW, 0); it = kl_put(it, KL_BYTE, id, 0);
+    it = kl_put(it, KL_BYTE, KL_END_BYTE, 0); it = kl_put(it, KL_BYTE, KL_END_BYTE, 0); it = kl_put(it, KL_BYTE, KL_END_BYTE, 0);
+    it = kl_put(it, KL_TEXT, 0, none); it = kl_put(it, KL_BYTE, KL_END_BYTE, 0);
     return (unsigned)(it - out);
 }
 static unsigned kl_position(const KlList* l, unsigned id, KlItem* out) {
@@ -403,7 +405,9 @@ static int kl_decide_songs(KlState* st, long now, int lang, const KlPhone* ph, c
         if (ph->call) {
             st->list = 0; st->ended = 0; st->songs = 0;
             /* 1: ours is being sent; 3, connecting: ours going out, or one that came in and was accepted (no screen) */
-            int kind = ph->call == 2 ? KL_CALL_INCOMING : ph->call == 1 || (ph->call == 3 && ph->direction != 1) ? KL_CALL_DIALLING : 0;
+            int kind = ph->call == CPL_PV_CALL_RINGING ? KL_CALL_INCOMING
+                     : ph->call == CPL_PV_CALL_SENDING || (ph->call == CPL_PV_CALL_CONNECTING && ph->direction != CPL_PV_DIR_INCOMING)
+                     ? KL_CALL_DIALLING : 0;
             if (kind && kl_call(out, kind, ph->who, kl_word(lang, kind == KL_CALL_INCOMING ? KL_WORD_INCOMING : KL_WORD_DIALLING)))
                 return KL_SHOW_CALL;
             kl_closed(out);

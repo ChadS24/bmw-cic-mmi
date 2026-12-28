@@ -1,5 +1,6 @@
 #ifndef TUI_KEY_SCAN_H
 #define TUI_KEY_SCAN_H
+#include "hmi_object.h"
 /* Runtime discovery and verification for CPPlugin's TerminalUI hardkey hook (MENU -> CarPlay Home,
  * OPTION -> CIC Main Menu, NAV -> CarPlay Maps), with no per-build address tables:
  *
@@ -181,7 +182,7 @@ static int tui_key_scan_appmgr_at(const unsigned char* code, unsigned long len, 
 
         if (is_call) {
             /* Delay slot is at i + 1; check instructions starting at i + 2. */
-            if (have_target && target >= 0x08000000UL && target < 0x0a000000UL && (target & 1UL) == 0 &&
+            if (have_target && target >= HMI_CODE_LO && target < HMI_CODE_HI && (target & 1UL) == 0 &&
                 tui_is_vcall_on_r0(code, len, i + 2, disp)) {
                 if (matches == 0) found = target;
                 else if (found != target) return TUI_SCAN_AMBIG_APPMGR;
