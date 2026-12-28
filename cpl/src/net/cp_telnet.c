@@ -4,7 +4,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
+#include <sys/poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
