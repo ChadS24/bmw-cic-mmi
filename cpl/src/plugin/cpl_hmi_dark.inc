@@ -1,4 +1,5 @@
-/* cpl_hmi_dark.inc: CarPlay dark with the car (the "Dark mode" page).
+/* cpl_hmi_dark.inc: CarPlay dark with the car: the dipped beam and day / night signals, the saved choice, the
+ * "Dark mode" page's line (the page itself: cpl_hmi_settings.inc).
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
 /* ---- CarPlay dark with the car ("Dark mode" page) ---- */
 /* dark_mode.h. The car reports every change of both signals to whoever asked to be told (MOST Notification). HmiMain's

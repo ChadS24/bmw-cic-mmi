@@ -2,9 +2,13 @@
  *
  * Moved out of CPPlugin.so (NOR flash) so CPPlugin.so stays a small shim (~12-16 KB)
  * on tight /mnt/EFS_RO partitions. Contains everything that runs once libcicplay.so
- * is loaded: HmiMain build profiles, IBA display/audio/voice/L1 state machine,
- * key/PTT/Tel/TUI/GPS hooks and SH4 scanners, HSCT connection table resolver,
- * camera/PDC guard, and the auto-open / USB-hang reconnect loop.
+ * is loaded. This file has the shared helpers, logging, the page language and the
+ * status line, libcicplay's exports, the iDrive knob, page 410's focus and visibility,
+ * and the ops CPPlugin.so calls. The rest is in the parts it includes, in order:
+ * services, l1, voice, background, session, keys, dark, arrows, car, obc, cardata,
+ * buttons, fullscreen, gps, clamp, autoopen and settings (cpl_hmi_<part>.inc; each
+ * says what it holds). cpl_meta_hmi.cpp, included at the end, puts CarPlay's track on
+ * the entertainment page.
  *
  * No bmw:: C++ types, no new/delete, no exceptions/RTTI: libcicplay.so keeps its
  * pure C runtime dependencies (libusbdi, libm, libc only). */
@@ -245,7 +249,7 @@ static cpl_hmi_host g_host;
 static void* g_app = 0;
 static int g_hmi_tid = -1;
 
-/* ---------------- page language (cpl_i18n.h) ---------------- */
+/* ---------------- page texts: the page language (cpl_i18n.h), the status line, host calls ---------------- */
 /* CPPlugin.so tells us the CIC's mmi.language number (cicplay_hmi_lang). Everything inside keeps working with the
  * English texts; tr_append() swaps them for the page only. The status line is made of parts joined by " | ", each
  * looked up on its own. */
@@ -363,7 +367,7 @@ static void status_resend(void* app) {
     } while (!str_eq(now, sent));
 }
 static void set_auto_changed();
-/* ---------------- libcicplay ---------------- */
+/* ---------------- libcicplay's exports ---------------- */
 typedef int (*fn_int)(void);
 typedef void (*fn_void)(void);
 typedef int (*fn_int1)(int);
@@ -421,6 +425,7 @@ static fn_void1 g_cp_screen_vis = 0;     /* optional: tell libcicplay when CarPl
 static unsigned long g_lib_mtx[16];
 static int g_lib_ready = 0;
 #endif
+/* ---------------- the display's state, and another audio source taking over ---------------- */
 static volatile int g_cp_polling = 0;
 static volatile int g_live_disp = 0;      /* CarPlay video on screen */
 static void fs_off();                     /* page 410 back in its frame (popups.on); HMI thread */
@@ -439,8 +444,8 @@ static volatile int g_focus_left = 0;     /* picture left by a focus loss (MENU,
 static long g_live_disp_ms = 0;
 static volatile int g_session_shown = 0;  /* a DSP picture was on screen in this session */
 static volatile int g_bye = 0;            /* Disconnect pressed since the last Connect */
-/* Background audio (MENU keeps the sound). See "background audio" below. */
 static int g_cam = 0;                         /* camera guard: a camera / PDC view has the screen, nothing of ours is shown */
+/* Background audio (MENU keeps the sound). See "background audio" (cpl_hmi_background.inc). */
 static volatile int g_disp_hidden = 0;    /* HMI thread: picture hidden, route, 0x80 and cicaalive kept */
 static volatile int g_disp_closed = 0;    /* HMI thread -> poll thread: the player ended (any reason) */
 /* The user left CarPlay for another audio source: the stock RADIO key on the CarPlay page, or another source picked
@@ -468,6 +473,7 @@ static void src_away_clear() { g_src_away_ms = 0; g_src_app_pre = -1; g_src_app 
 static void src_page_back();   /* page 410 shown again while away: the application RADIO picked set again (HMI job) */
 
 
+/* ---------------- libcicplay bound (hmi_bind_cicplay; load_lib in the host test) ---------------- */
 #ifdef CPL_HMI_HOST_TEST
 /* app = 0: no status text (auto-open thread before the page was ever shown). */
 static int load_lib(void* app) {
@@ -661,6 +667,7 @@ static void cp_forward_key(const unsigned* v, unsigned valid) {
     else if (dir) tilt_key((int)key, down);
 }
 
+/* ---------------- page 410's focus and visibility ---------------- */
 static int cam_page_event(int shown, int is_vis);
 static void focus_event(int gained, int has_val) {
     if (g_logs && has_val) clog_val("focus event, gained", gained);
@@ -737,6 +744,7 @@ static void visible_event(int vis) {
 #include "cpl_hmi_clamp.inc"
 #include "cpl_hmi_autoopen.inc"
 #include "cpl_hmi_settings.inc"
+/* ---------------- the ops CPPlugin.so calls, destroy, cicplay_hmi_bind ---------------- */
 static void hmi_on_keys(const unsigned* values, unsigned valid) {
     key_event(0, values, valid);
 }

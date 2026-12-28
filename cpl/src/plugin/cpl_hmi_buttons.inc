@@ -1,5 +1,6 @@
-/* cpl_hmi_buttons.inc: steering-wheel single-button hooks (PTT, telephone), the shared pause, and inputs with two
- * directions, the scroll wheel's push and the keys of CarPlay's page.
+/* cpl_hmi_buttons.inc: steering-wheel single-button hooks (PTT, telephone), the pause shared by the mute and Clamp R,
+ * inputs with two directions, the scroll wheel's push and the keys of CarPlay's page, and the TerminalUI hardkeys'
+ * state, CIC Home and RADIO (their hook: cpl_hmi_fullscreen.inc).
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
 /* ---- steering-wheel single-button hooks (CPTTButton1 + CTelephoneButton) ----
  * Both proxies share the same SH4 handler layout (ptt_scan.h, no build table):
@@ -32,6 +33,7 @@ static const char kTelVtable[] = "_ZTVN22CPxyControlElementsMFL16CTelephoneButto
 static MflBtnState g_ptt;
 static MflBtnState g_tel;
 static int tel_call_state() { return g_cp_call_state ? g_cp_call_state() : CPL_CALL_IDLE; }
+/* ---- one pause for the mute and Clamp R (pause_hold, pause_release, mute_pause_seen) ---- */
 /* Shared pause state for HSCT mute (0x08 / 0x12) and Clamp R off-delay (under g_auto_mtx when ready).
  * Both can fire for the same car-off / quick off-on in either order: the first reason to hold sends Pause once,
  * and Play is sent once only when every hold reason has cleared (so Clamp R coming back neither sends a second Play
@@ -98,6 +100,7 @@ static void mute_pause_seen() {
         else if (resumed) clog("mute over: CarPlay plays again");
     }
 }
+/* ---- the single buttons: when CarPlay takes them, press, release, hook, install ---- */
 static int tui_code_ptr(unsigned long a) {
 #ifdef __SH__
     if (a & 1UL) return 0;
@@ -410,7 +413,7 @@ static void page_keys_release(const char* why) {
     }
 }
 
-/* ---- TerminalUI hardkeys (MENU, OPTION, MEDIA, RADIO, TEL, NAV) ----
+/* ---- TerminalUI hardkeys (MENU, OPTION, MEDIA, RADIO, TEL, NAV): state, CIC Home, RADIO (the hook: cpl_hmi_fullscreen.inc) ----
  * Runtime-resolved with no per-build address tables (tui_key_scan.h):
  *   - _ZTV23CTerminalUIInputHandler word 5 (+0x14): CTerminalUIInputHandler::handleKeyCode(
  *       this, keyCode, bPressed, bLong, int* steps), verified by tui_key_check_handler().
@@ -516,6 +519,7 @@ static int tui_active_app() {
     typedef int (*GetActiveApp)(void*);
     return fn ? ((GetActiveApp)fn)(mgr) : -1;
 }
+/* ---- the stock RADIO key: CarPlay left, the radio's application kept ---- */
 /* The stock RADIO key on the CarPlay page (HMI thread, before the stock handler runs). Stock RADIO is
  * setActiveApp(5) (the radio; 15 in a state not looked into) and the radio takes the audio, so CarPlay is left here,
  * before the source changes: the whole display stops (no background audio), and HmiMain showing page 410 again in

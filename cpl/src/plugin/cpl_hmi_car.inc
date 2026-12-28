@@ -1,6 +1,7 @@
-/* cpl_hmi_car.inc: the car for the status page: fuel, trunk, convertible top.
+/* cpl_hmi_car.inc: the car for the status page: fuel and its reserve, trunk, convertible top, doors, windows, tyres,
+ * battery, parking brake, engine.
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
-/* ---- the car for the status page (net/cp_carstatus.h): fuel, trunk, convertible top ---- */
+/* ---- the car for the status page (net/cp_carstatus.h): fuel, trunk, convertible top, and HmiMain's CarData signals ---- */
 /* Only read, every 2 s on the HMI thread, and only in the build whose code was read (fingerprints, vtables); range,
  * mileage, location and language come by BMW's request models (CPPlugin.cpp) in every build. HmiMain follows the fuel
  * signal itself while vehicle.tankrange is asked for; to be told of the top and the trunk is asked for here, once.

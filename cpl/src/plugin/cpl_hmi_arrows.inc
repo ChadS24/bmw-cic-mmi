@@ -1,6 +1,6 @@
 /* cpl_hmi_arrows.inc: the phone's turn arrows, road, lanes and distance bar in the instrument cluster.
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
-/* ---- the phone's turn arrows in the instrument cluster ---- */
+/* ---- the phone's guidance in the instrument cluster: arrows, road, distance, lanes, bar ---- */
 /* hud_arrow.h. Sent through HmiMain's own proxy of the cluster's drawing terminal (CPxyHUD_Terminal, FBlock 0x82, which
  * HmiMain uses for the HUD's settings): a message is made and addressed as its setters do, then gets our function number.
  * Operation 6 (start with result), whose sender handle is the area's number: that is how BMW's navigation here sends it
@@ -108,6 +108,7 @@ __asm__(".text\n\t.align 2\n\t.globl cpl_hud_unknown\n\t.type cpl_hud_unknown,@f
 #else
 extern "C" int cpl_hud_unknown(void* self, unsigned fkt) { return cpl_hud_answer(self, fkt, 0, 0); }
 #endif
+/* ---- the gateway: our drawing commands sent with the area kept ---- */
 /* Every MOST message of HmiMain comes by here, on its way to the gateway and under the caller's lock. Only our drawing
  * commands are sent by us, with the area kept (hud_gate_message); all others go on as they were. */
 enum { HUD_GATE_CHANNEL = 2320 };                  /* the channel, in CSvcPlatformHB */
@@ -266,6 +267,7 @@ static int hud_needs_tick() {
     struct cpl_guidance g;
     return g_hud_ok && (g_hud_shown || g_hud_q.n || g_hud_test || g_hud_dirty || (cicplay_guidance(&g) && g.active));
 }
+/* ---- the cluster's areas, read in BMW's navigation (another process) ---- */
 /* The areas' numbers, from the memory of BMW's navigation (another process): only read, once per Connect, on a thread of
  * its own. 0 not looked yet, 1 looking, 2 done. The object's place is kept for the next Connect. */
 static volatile int g_hud_look = 0;
@@ -509,6 +511,7 @@ static void* hud_watch_thread(void*) {
     }
     return 0;
 }
+/* ---- the tick: the phone's guidance to the cluster (hud_lanes_tick, hud_tick) ---- */
 /* HMI thread, every tick. */
 /* The lanes before the maneuver, or the test's three with its ruler: drawn when they are others than those on show.
  * Called with nothing else waiting to be sent: a picture can take most of the queue. */
@@ -716,6 +719,7 @@ static void hud_tick(long now) {
         t[n] = 0; clog(t);
     }
 }
+/* ---- install at Connect, restore at the session's end ---- */
 static void hud_install(void* self) {
     g_hud_why = -1;
     if (!self || !file_exists(CPL_ARROWS_ON)) { g_hud_ok = 0; clog("cluster arrows: off (no arrows.on)"); return; }

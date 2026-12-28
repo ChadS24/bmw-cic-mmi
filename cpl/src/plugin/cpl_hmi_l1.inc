@@ -1,4 +1,6 @@
-/* cpl_hmi_l1.inc: the native 1280x480 picture route (L1) and the automatic flow (start -> playing -> stop).
+/* cpl_hmi_l1.inc: the native 1280x480 picture route (L1), the native flow's steps (iba_do), our jobs on HmiMain's
+ * HMI executor (iba_capture_pu, iba_queue), route_set, and the automatic flow's state and HMI job flags (its tick and
+ * worker: cpl_hmi_background.inc).
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
 /* ======================= native 1280x480 route (L1) ======================= */
 /* The only way to the screen.
@@ -167,6 +169,7 @@ static const char* rgb_tick() {
 /* Display stop (or the player ended): L1 handed back and enable 0 now, the surfaces freed when the DSP is idle. */
 static void rgb_end(const char* why) { if (g_rgb_active) rgb_stop_lib(why); }
 
+/* ---------------- one step of the native flow: 0x80, picture, release (iba_do) ---------------- */
 /* One step of the native flow (HMI thread only). */
 static void iba_do(void* app, int stopping) {
     if (pthread_self() != g_iba_tid) { iba_ui(app, CPL_MSG_ACTION_THREAD); return; }
@@ -240,6 +243,7 @@ static void iba_restart() {
     g_iba_msg = "";   /* the last display's reason is not this one's */
 }
 
+/* ---------------- HmiMain's HMI executor: our jobs on the HMI thread ---------------- */
 /* HmiMain services are per thread: every native step is queued to the HMI ProcUnit
  * of the thread that ran plugin create, through the factory executor (as IBA does). */
 static int g_iba_marshal_ok = 0;   /* g_iba_pu: above iba_handle */
@@ -371,7 +375,7 @@ static void route_set(int on) {
     clog_val("route ours", on);
 }
 
-/* ---------------- automatic flow (start -> playing -> stop) ---------------- */
+/* ---------------- automatic flow: its state and the HMI jobs (auto_tick: cpl_hmi_background.inc) ---------------- */
 #include "auto_player.h"
 #include "auto_wait.h"
 static unsigned long g_auto_mtx[16];

@@ -1,6 +1,9 @@
-/* cpl_hmi_session.inc: the CarPlay session: Connect, its poll thread and the display's start and end.
+/* cpl_hmi_session.inc: the CarPlay session: auto-open's shared state, the patched DSP image, auxsrc and apnnav.on,
+ * decoder 3, the steps run ahead of Connect, the status line, the poll thread and Connect (do_connect); the location
+ * caches and hmi_on_location.
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
 /* ======================= CarPlay session ======================= */
+/* ---- auto-open's state, and how an automatic start ends (ao_cancel, ao_done) ---- */
 /* Auto-open state (see the auto-open section below). */
 enum { AO_WAIT, AO_ON, AO_OFF, AO_CRASH, AO_NOHMI, AO_NOLIB, AO_PAUSED };
 static volatile int g_ao_state = AO_WAIT;
@@ -84,6 +87,7 @@ static void ao_done(int shown, int cut) {
     clog_val(shown ? "auto start ok" : "auto start without picture, in a row", g_ao_fails);
 }
 
+/* ---- the patched DSP image (dspload): linked, released ---- */
 /* Patched DSP image linked once per boot (RAM link; a CIC reboot restores stock).
  * CarPlay's own dspload and image in /mnt/hbdebug/cpl: "linked" only checks, "on" links and reboots
  * the DSP, so "on" is never run while a cicaalive that is not ours drives the DSP. */
@@ -148,6 +152,7 @@ static void dsp_release() {
     if (pid > 0) { for (int i = 0; i < 40 && waitpid(pid, &st, WNOHANG) != pid; ++i) { struct timespec t = {0, 50000000}; nanosleep(&t, 0); } }
     clog_val("Android Auto installed: DSP link given back, status", st);
 }
+/* ---- AuxIn's input (auxsrc dec2), apnnav.on, decoder 3 ---- */
 /* Once per session: AuxIn's input is named DEC2 (decoder 3) by the helper auxsrc in its own process, and the DRA300's
  * decoder 3 is probed (libcicplay opens it once and closes it again). Not undone at the end of a session: nothing else is
  * thought to use 0x80, and each change is one more write into a running BMW process. A CIC restart undoes it (or
@@ -320,6 +325,7 @@ static void aux_ensure() {
     apnnav_poll();
     dra_watch();
 }
+/* ---- the status line, the poll thread and Connect ---- */
 /* The notes are appended while there is room for 64 more characters: a longer note would overrun the line. */
 typedef char cpl_notes_fit_in_64[(sizeof(CPL_MSG_NOTE_NO_CAMERA_GUARD) <= 64 && sizeof(CPL_MSG_NOTE_MIC_REFUSED) <= 64 &&
                                   sizeof(CPL_MSG_NOTE_SOUND_LOST) <= 64 && sizeof(CPL_MSG_NOTE_DECODER_NO_START) <= 64 &&
@@ -528,6 +534,7 @@ static volatile int g_ao_crash = 0;        /* autostart.run was found at arm */
 static volatile int g_ao_lib_failed = 0;   /* libcicplay or (io-usb up) its USB watch did not come up */
 static volatile int g_ao_usb_tries = 0;    /* failed USB watches in a row while io-usb is up */
 
+/* ---- location: the CGPS_RawData and CPos_Position caches, onLocation (hmi_on_location) ---- */
 /* Passive CPxyNavigation::CGPS_RawData & CPos_Position caches (updated in
  * gps_hook / pos_hook, read in onLocation). CPos_Position carries the CIC's
  * dead-reckoned (gyro + wheel-speed) position, heading (0..255 CCW from North),

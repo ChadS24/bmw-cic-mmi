@@ -1,4 +1,4 @@
-/* cpl_hmi_settings.inc: the Settings page, the phones pages and pairing.
+/* cpl_hmi_settings.inc: the Settings page, the Dark mode page, the Phones pages, Add a phone and pairing.
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
 /* ---------------- Settings button and its page (CPPlugin.xml 520..526, 550..561, 566, 600..606) ---------------- */
 /* Main page: Settings (action 520) opens page 600 with its actionEvent (triggerEvent, as page 410 is): Logging (521)
@@ -97,6 +97,7 @@ static void hmi_on_dark(void* app, int what) {
     dark_page(app);
     if (g_set_shown) set_show(app);   /* Settings' Dark mode row */
 }
+/* ---- the Settings rows pressed (set_action): CIC messages, logging; the main page opened ---- */
 /* CIC messages: popups.on made or removed. It is read each time CarPlay's picture is shown, which it is not while the
  * Settings page is, so a session that is running follows when CarPlay is back on screen. 1 ok, 0 it stays as it is. */
 static int popups_set(int on) {
@@ -293,6 +294,7 @@ static void pair_answer(void* app, int yes) {
     if (ok && yes) host_trigger(app, EVENT_MAIN);
     else add_open(app, ADD_AGAIN);
 }
+/* ---- CPPlugin.so's events for the Phones, Add a phone and pairing pages (hmi_on_phones) ---- */
 static void hmi_on_phones(void* app, int what) {
     if (!app) return;
     if (what == CPL_PAIR_SHOW) { pair_show(app, 0); return; }

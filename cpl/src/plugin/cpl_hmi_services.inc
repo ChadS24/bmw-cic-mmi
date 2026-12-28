@@ -1,5 +1,6 @@
-/* cpl_hmi_services.inc: native HMI services: HmiMain's build profiles, the IBA executor and audio connections, the connection
- * table (HSCT), the camera / PDC guard and the menu layer.
+/* cpl_hmi_services.inc: native HMI services: HmiMain's build profiles, the audio connection listeners and the
+ * firmware check (iba_check), the connection table (HSCT) and 0x80's entertainment connections, cicaalive's start and
+ * end, the camera / PDC guard, the menu layer and the CIC's system log.
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
 /* ======================= native HMI services ======================= */
 /* AAPlugin's, with its checks, without its video route: CarPlay's differences are the
@@ -335,6 +336,7 @@ static void hsct_subscribe(int need) {
         hsct_log("start");
     }
 }
+/* ---- the firmware check and the listeners (iba_check), request handles ---- */
 static int iba_check(void* app) {
     if (g_iba_checked) return g_iba.ready;
     if (g_iba_tid == -1) g_iba_tid = pthread_self();
@@ -364,6 +366,7 @@ static unsigned iba_handle() {
     unsigned h = ((role & 0xffffU) << 4) | 0xf000U;
     return (h + (g_iba_sequence++ & 15U)) & 0xffffU;
 }
+/* ---- cicaalive: another one on a ring, its start and its end ---- */
 static int g_dsp_pid = 0;
 static int g_dsp_attempted = 0;
 /* Another cicaalive attached to a video ring: CarPlay's own ring (an earlier HmiMain's cicaalive) or Android Auto's
@@ -456,6 +459,7 @@ static int live_reap() {
     if (r == g_dsp_pid || r < 0) { g_dsp_pid = 0; clog_val("cicaalive exit status", st); if (r > 0) live_exit_seen(st); return 1; }
     return 0;
 }
+/* ---- the menu layer and the show list: state, the layermanager ---- */
 /* While CarPlay is shown the layermanager's list is {CPL_L1_CID_NONE} (nothing of the HMI on display 0; our
  * picture is on L1 below) and the logical layer of the HMI menu (cid 256) has alpha 0. */
 typedef int (*LmgrShow)(int*, int, int);
@@ -697,6 +701,7 @@ static void cam_event(void* app, unsigned e) {
     }
     g_cam_open = 0; host_trigger(app, e);
 }
+/* ---- the menu layer hidden under CarPlay, held, given back; the CIC's system log ---- */
 /* Menu alpha 0 and the show list {CPL_L1_CID_NONE}, each followed by cicplay_l1_assert (a list without cid 28 disables
  * gf 6). menu_hold re-applies it at most every 500 ms only after HmiMain issues its own list (applyLayerSetup replaces
  * ours); unconditionally re-sending every 500 ms blanks L1 until the re-assert and causes a periodic black flash on

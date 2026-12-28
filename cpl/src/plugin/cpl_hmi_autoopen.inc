@@ -1,4 +1,6 @@
-/* cpl_hmi_autoopen.inc: auto-open, and the owner's manual sync paused while CarPlay starts.
+/* cpl_hmi_autoopen.inc: auto-open and its thread's loop (with the reconnects after a USB hang, the Wi-Fi dongle's
+ * return, a failed wireless session and Clamp R), the owner's manual sync paused while CarPlay starts, Connect and
+ * Disconnect, and Auto-open as the settings page sets it.
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
 /* ======================= auto-open ======================= */
 /* A thread started at create (CPPlugin.cpp ao_thread) asks the starter for io-usb, waits CPL_AUTO_EARLY_DELAY_S when
@@ -303,6 +305,7 @@ static void mme_stop(const char* why) {
     pthread_mutex_unlock(g_mme_mtx);
 }
 
+/* ---- the auto-open thread's loop (hmi_ao_loop) ---- */
 /* The auto-open thread's second, cut short as soon as io-usb is there (waiting for it: usb_ms 0) or the settle is over. */
 static int ao_settled(long armed, long usb_ms) {
     long now = mono_ms();
@@ -475,6 +478,7 @@ static void hmi_ao_loop(volatile int* quit_flag) {
     if ((watching || dwatch) && g_cp_watch_stop) g_cp_watch_stop();
 }
 
+/* ---- Connect and Disconnect; Auto-open as the settings page sets it ---- */
 static void hmi_on_connect(void* app) {
     do_connect(app, 0);
 }

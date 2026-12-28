@@ -1,4 +1,6 @@
-/* cpl_hmi_background.inc: background audio: the picture hidden, the sound kept.
+/* cpl_hmi_background.inc: the player's backend and the executor's tick: background audio (picture hidden, sound
+ * kept), 0x80 requests and releases without an answer, another source or an aborted sleep taking 0x80, the display's
+ * prep and start, the phone's requestUI, auto_tick and its worker (auto_worker, auto_request, hmi_post).
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
 /* ======================= background audio ======================= */
 /* MENU (any focus loss) hides only the picture (HMI list and menu layer back) while 0x80 is ours and listed: the RGB
@@ -36,6 +38,7 @@ static int disp_show(void* app, long now) {
     fs_page_open();
     return 1;
 }
+/* ---- the player's backend (NativeBackend, auto_player.h) ---- */
 struct NativeBackend {
     void* app;
     explicit NativeBackend(void* a) : app(a) {}
@@ -107,6 +110,7 @@ struct NativeBackend {
         return r < 0 || st != 0 ? 2 : 1;
     }
 };
+/* ---- 0x80 requests and releases without an answer; a close left over ---- */
 /* HMI thread, every executor tick while the player runs (background audio). */
 static int g_show_pending = 0;   /* show asked (command 1 / 6) */
 /* The state machine keeps an unanswered or refused request indefinitely, and while it holds audio Connect is refused.
@@ -181,6 +185,7 @@ static int close_retry(void* app) {
     ui(app, MODEL_STATUS, close_left_text());
     return 1;
 }
+/* ---- another source picked, 0x80 renewed after an aborted sleep (bg_tick) ---- */
 /* Entertainment source (0x80), hidden or shown: another source picked -> 1. Another one listed instead for two ticks,
  * or ours gone for 3 s; not while 0x31 is in use or our source still has to come back after it. */
 static int ent_lost(long now) {
@@ -249,6 +254,7 @@ static void bg_tick(void* app, NativeBackend& b, long now) {
     if (!g_disp_hidden) g_show_pending = 0;
     else if (g_show_pending && disp_show(app, now)) g_show_pending = 0;
 }
+/* ---- the display's prep and start: a 0x80 already up released first ---- */
 /* HMI thread: a 0x80 in the connection table that is not ours released (its answer is nobody's). 0 if not sent. */
 static int ent_release_foreign(const char* why) {
     typedef int (*Connection)(void*, unsigned short, unsigned short);
@@ -306,6 +312,7 @@ static void display_begin(NativeBackend& b, long now) {
     if (g_v.st != V_ON) return;
     g_iba.audio_later = 1; clog("display start while 0x31 is in use: picture first, audio 0x80 after it");
 }
+/* ---- the phone's requestUI and the executor's tick (auto_tick) ---- */
 static int do_connect(void* app, int automatic);
 static void clamp_user();
 static void recall_send(int what, const char* why);
@@ -455,6 +462,7 @@ static void auto_tick(void* app) {
     g_auto_phase_seen = g_auto_player.phase;
     pthread_mutex_unlock(g_auto_mtx);
 }
+/* ---- the executor's worker: auto_worker, auto_request, hmi_post ---- */
 /* A job of ours not run for 15 s: give up (status text, the late job closes: auto_tick), except while the player was
  * playing at the last tick. While playing, nothing waits on the tick: the route, cicaalive and the audio run without
  * the HMI thread, and a late tick under heavy SH4 load is harmless (the player has no request in flight while playing;

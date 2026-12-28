@@ -1,5 +1,7 @@
-/* cpl_hmi_gps.inc: passive GPS hooks: CGPS_RawData and CPos_Position.
+/* cpl_hmi_gps.inc: the GPS hooks (CGPS_RawData, CPos_Position) and, on the Asian programs, CPos_Position asked for
+ * (pos_ask); their caches and hmi_on_location are in cpl_hmi_session.inc.
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
+/* ---- GPS hooks: CGPS_RawData and CPos_Position (vtable slot 8) ---- */
 /* Passive GPS hooks:
  *  - CPxyNavigation::CGPS_RawData vtable slot 8 (+0x20): raw satellite fix, HDOP,
  *    speed, course, altitude (10 m units), and GPS UTC time.
@@ -323,6 +325,7 @@ static int gps_hook(void* self, void* msg) {
     }
     return rc;
 }
+/* ---- CPos_Position asked for (Asian programs); install and restore ---- */
 /* HMI thread: has HmiMain ask the navigation for CPos_Position, which then comes at once and at every change. As
  * HmiMain's own CLocationProvider does for CGPS_RawData, without a listener: the property's own request (vtable entry 15,
  * what its first listener would call; sent only while the navigation is up), and pos_hook() sees every message. HmiMain

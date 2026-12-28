@@ -1,4 +1,5 @@
-/* cpl_hmi_clamp.inc: Clamp R: the session ends with the car's accessory power.
+/* cpl_hmi_clamp.inc: Clamp R: the session ends with the car's accessory power; and every hook of a session, put in
+ * at Connect and given back at its end (keys_install, keys_restore).
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
 /* ---- Clamp R: the session ends with the car's accessory power, as BMW's own Bluetooth phones do (cpl_clamp.h) ----
  * HmiMain's CPxyVehicle::CClampStatus handler (vtable slot 8) is hooked for the plugin's life, sessions or not. HmiMain's
@@ -148,6 +149,7 @@ static void clamp_restore() {
     if (g_clamp_slot && *g_clamp_slot == (unsigned long)&clamp_hook) *g_clamp_slot = g_clamp_orig;
     g_clamp_slot = 0;
 }
+/* ---- every hook of a session: in at Connect (keys_install), back at its end (keys_restore) ---- */
 static void keys_install() {
     buttons_load();
     void* self = dlopen(0, 2);

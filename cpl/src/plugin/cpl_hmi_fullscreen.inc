@@ -1,5 +1,7 @@
-/* cpl_hmi_fullscreen.inc: popups.on: TUI full screen for page 410, and the TUI video guard (B1009).
+/* cpl_hmi_fullscreen.inc: popups.on: page 410 full screen (TERMINALUI_FULLSCREEN); the TerminalUI hardkeys' hook;
+ * the TUI video guard (the builds in kTuiVideoBuilds).
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
+/* ---- popups.on: page 410 full screen, the TUI's side panels hidden ---- */
 /* popups.on: while page 410 is shown it asks HmiMain for TERMINALUI_FULLSCREEN, the stock TUI's whole-screen mode, so
  * the desktop puts no level column and title beside it. CPeerL6ToolTUIBackground is CPeerL6ToolBackground plus four
  * CGfxBitmap members, the stock TUI's side panels: one method lays them out, one frees and one loads them, one passes
@@ -205,6 +207,7 @@ static void fs_page_open() {
     clog("popups.on: page 410 already shows as the picture comes on");
     fs_visible(1);
 }
+/* ---- TerminalUI hardkeys: the hook (tui_key_hook), install, restore ---- */
 static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int* steps) {
     unsigned k = key & 0xffffu;
     int btn = cpl_button_from_tui_key(k);
@@ -357,6 +360,7 @@ static void tui_key_restore() {
     }
     tui_keys_release("session end");
 }
+/* ---- TUI video guard: page 410's request for TUI video dropped while our route is held ---- */
 /* TUI video guard (B1009): showing page 410 makes CTerminalUIState::onTUIContainerVisible
  * (0x08ced57c) call CTerminalUIService::requestVideoChannel (0x08917ac8), which asks
  * CHmiVideoService::requestVideoConnection (0x08900b38) for source 9; that tears down the

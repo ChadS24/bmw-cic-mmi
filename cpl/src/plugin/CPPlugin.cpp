@@ -2,12 +2,16 @@
  *
  * Lives on /mnt/EFS_RO/Hmi/data/ro/Plugins/CPL/CPPlugin.so so HmiMain always finds and
  * loads the plugin at boot regardless of HDD spin-up timing. Keeps only HmiMain's C++
- * PluginApp / Parcel / KeyMap glue, early-boot hooks (HMI ProcUnit capture, nosvs.on),
- * and a single dlopen/dlsym of cicplay_hmi_bind() from /mnt/hbdebug/cpl/libcicplay.so.
+ * glue: PluginApp, Parcel and KeyMap handlers, page texts in UTF-16, lists and tick
+ * boxes, the page language, the RHMI data models (location, mmi.language, mileage,
+ * range, units); the deferred menu load (CPPlugin.xml on the HDD); the early-boot steps
+ * (HMI ProcUnit capture, HmiMain's voice-key handler remembered, nosvs.on, the early
+ * io-usb request, the last automatic start's marker judged) and the auto-open thread;
+ * and the loading of /mnt/hbdebug/cpl/libcicplay.so (cicplay_hmi_bind and its optional
+ * exports).
  *
- * All heavy HMI logic (IBA build profiles, display/audio/voice/L1 state machine,
- * key/PTT/Tel/TUI/GPS hooks and SH4 scanners, HSCT resolver, camera guard, auto-open
- * loop) lives in src/plugin/cpl_hmi.cpp inside libcicplay.so on HDD. */
+ * All heavy HMI logic lives in src/plugin/cpl_hmi.cpp and its parts (cpl_hmi_*.inc)
+ * inside libcicplay.so on HDD. */
 namespace bmw {
 class IDispatcher;
 class Bundle;
@@ -346,7 +350,7 @@ static void sh_bool(void* a, unsigned m, int on) {
     sh_list.flag(static_cast<bmw::PluginApp*>(a), m, on != 0);
 }
 
-/* ---------------- page language (cpl_i18n.h) ---------------- */
+/* ---------------- button labels in the page language; events, threads, handlers ---------------- */
 static volatile int sh_lang = CPL_LANG_EN;   /* column, from sh_cic_lang */
 static volatile int sh_cic_lang = 0;         /* the CIC's language number, 0 until one is read */
 static void sh_buttons(void* a) {
@@ -369,7 +373,7 @@ static void sh_add(bmw::PluginApp* app, unsigned id, bool (*stub)(void*, const b
     Handler h; h.object = app; h.stub = stub; app->addHandler(id, h);
 }
 
-/* ---------------- GPS RHMI data-model glue ---------------- */
+/* ---------------- RHMI data models: location, mileage, range, units ---------------- */
 typedef void (*AddDataUpdateHandler)(bmw::PluginApp*, unsigned, const Handler&);
 typedef void (*ActivateDataUpdate)(bmw::PluginApp*, unsigned, bool);
 typedef bool (*ReadWString)(const bmw::Parcel*, void*);
@@ -684,7 +688,7 @@ static void capture_hmi_pu() {
     }
 }
 
-/* ---------------- iDrive Map / Parcel unpacking -> cpl_hmi ---------------- */
+/* ---------------- page 410's keys, focus and visibility: Map / Parcel unpacking -> cpl_hmi ---------------- */
 typedef bmw::Map<unsigned, bmw::Variant> KeyMap;
 typedef bmw::Delegate<bool, const KeyMap&, void, void, void> KeyHandler;
 typedef bool (*ParcelReadU8)(const bmw::Parcel*, unsigned char&);
@@ -931,6 +935,7 @@ static bool onPhoneRow(void* obj, const bmw::Parcel& p) {
 template <int What> static bool onPhonesFocus(void* obj, const KeyMap&) { if (sh_hmi) sh_hmi->on_phones(obj, What); return false; }
 template <int What> static bool onPhonesParcel(void* obj, const bmw::Parcel&) { if (sh_hmi) sh_hmi->on_phones(obj, What); return false; }
 
+/* ---------------- the main page opened ---------------- */
 static void sh_page_open(void* obj) {
     sh_language_request(obj);
     sh_lang_sync(obj);
@@ -944,7 +949,7 @@ static void sh_page_open(void* obj) {
 static bool onPageFocus(void* obj, const KeyMap&) { sh_page_open(obj); return false; }
 static bool onPageParcel(void* obj, const bmw::Parcel&) { sh_page_open(obj); return false; }
 
-/* ---------------- RHMI buttons & location ---------------- */
+/* ---------------- RHMI buttons, Settings rows, location ---------------- */
 static bool onConnect(void* obj, const bmw::Parcel&) {
     sh_language_request(obj);
     if (load_hmi(obj)) sh_hmi->on_connect(obj);
@@ -987,6 +992,7 @@ static bool onLocation(void*, const bmw::Parcel& parcel) {
     return true;
 }
 
+/* ---------------- the car's mileage, range and units ---------------- */
 /* Both are one unsigned number; HmiMain hands on what the car sends, always in km. */
 static bool car_number(const bmw::Parcel& parcel, int what, const char* name, int* last) {
     unsigned v = 0;
@@ -1015,6 +1021,7 @@ static bool onUnits(void*, const bmw::Parcel& parcel) {
 }
 static bool onRange(void*, const bmw::Parcel& parcel) { static int last = -1; return car_number(parcel, CP_CAR_RANGE, "vehicle.tankrange", &last); }
 
+/* ---------------- handlers put in: keys, focus, visibility, pages; data models ---------------- */
 static void key_handlers(bmw::PluginApp* app) {
     typedef void (*AddMap)(bmw::PluginApp*, unsigned, const KeyHandler&);
     typedef void (*AddMapSub)(bmw::PluginApp*, unsigned, unsigned, const KeyHandler&);
@@ -1130,7 +1137,7 @@ static int ptt_stock_write() {
     return 1;
 }
 
-/* ---------------- early-boot nosvs.on + auto-open thread ---------------- */
+/* ---------------- early-boot nosvs.on ---------------- */
 /* Runs at ~9-10 s after boot (before the auto-open thread's wait and well before iSpeech starts). */
 static void nosvs_apply() {
     if (!sh_file_exists(CPL_NOSVS_ON)) return;
@@ -1239,6 +1246,7 @@ static int early_request() {
     return r;
 }
 
+/* ---------------- the auto-open thread (ao_thread) and the last automatic start's marker ---------------- */
 /* The marker of an automatic start that the last CIC run did not finish (cpl_paths.h). 1: taken for a crash, the marker
  * stays and Auto-open is off. 0: no marker, or the first one cut short: it is taken away and Auto-open goes on.
  * CPL_AUTO_RETRY is on the HDD before the marker goes: cut short in between, the next CIC start finds both, so off. */
@@ -1303,6 +1311,7 @@ static void* ao_thread(void*) {
 
 } /* anonymous namespace */
 
+/* ---------------- the plugin's entry points: cpl_create, cpl_destroy, pluginAppInfo ---------------- */
 extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
                             const bmw::Bundle& dependencies, const bmw::Bundle& parameters) {
     if (!name || !*name) return 0;

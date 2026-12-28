@@ -1,4 +1,5 @@
-/* cpl_hmi_keys.inc: steering-wheel and panel skip keys, buttons.txt, the scroll wheel.
+/* cpl_hmi_keys.inc: steering-wheel and panel skip keys, buttons.txt, the scroll wheel, the voice key's early 0x31
+ * (voice_ptt_kick); put in by keys_install (cpl_hmi_clamp.inc).
  * Part of cpl_hmi.cpp (included there, in its anonymous namespace): not built on its own. */
 /* ======================= steering-wheel / panel skip keys -> phone ======================= */
 /* AAPlugin's hook (see its notes): HmiMain exports the key proxy classes by name and
@@ -197,6 +198,7 @@ static int btn_action_ui(int act) {
     default: return -1;
     }
 }
+/* ---- the voice key's 0x31 from the press (voice_ptt_kick) ---- */
 static void voice_ptt_kick() {
     /* 0x31 from the press on (voice_ptt_wanted); the executor worker may be idle (picture hidden): wake it.
        On the HMI thread (where the executor's jobs run) issue the 0x31 request immediately from the key handler
@@ -226,6 +228,7 @@ static void clog_btn_action(const char* src, const char* act_name, const char* e
     b[n] = 0; clog(b);
 }
 
+/* ---- the skip keys' hook (key_hook) ---- */
 static int dir_ready(int pair, int source);                /* below, beside the steering-wheel buttons */
 static void key_send(int which, int v);
 static int key_hook(int which, void* self, void* msg) {
